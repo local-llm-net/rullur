@@ -16,6 +16,9 @@ parking_lot = { workspace = true }
 # For now, we'll use FFI directly in Phase 1
 libc = "0.2"
 
+# FP16 support for Tensor Cores
+half = "2.3"
+
 [build-dependencies]
 cc = "1.0"
 

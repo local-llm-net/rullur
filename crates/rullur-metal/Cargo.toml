@@ -1,0 +1,40 @@
+[package]
+name = "rullur-metal"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rullur-core = { path = "../rullur-core" }
+rullur-micro-ops = { path = "../rullur-micro-ops" }
+
+# Metal bindings
+metal = "0.27"
+objc = "0.2"
+cocoa = "0.25"
+core-foundation = "0.9"
+
+# Utilities
+thiserror = { workspace = true }
+parking_lot = { workspace = true }
+half = "2.3"
+
+[build-dependencies]
+cc = "1.0"
+
+[dev-dependencies]
+criterion = { workspace = true }
+
+[features]
+default = []
+# Enable Metal Performance Shaders
+mps = []
+
+[[bench]]
+name = "metal_benchmarks"
+harness = false
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Metal is macOS/iOS only

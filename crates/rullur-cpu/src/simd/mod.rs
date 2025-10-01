@@ -12,6 +12,10 @@ pub enum SimdLevel {
     Avx512,
     /// AVX2 (256-bit registers, 8x f32)
     Avx2,
+    /// ARM SVE2 (scalable vectors, 2-16x f32)
+    ArmSve2,
+    /// ARM SVE (scalable vectors, 2-16x f32)
+    ArmSve,
     /// ARM NEON (128-bit registers, 4x f32)
     Neon,
     /// Scalar fallback (no SIMD)
@@ -23,6 +27,8 @@ impl fmt::Display for SimdLevel {
         match self {
             SimdLevel::Avx512 => write!(f, "AVX-512 (16x f32)"),
             SimdLevel::Avx2 => write!(f, "AVX2 (8x f32)"),
+            SimdLevel::ArmSve2 => write!(f, "ARM SVE2 (scalable)"),
+            SimdLevel::ArmSve => write!(f, "ARM SVE (scalable)"),
             SimdLevel::Neon => write!(f, "NEON (4x f32)"),
             SimdLevel::Fallback => write!(f, "Scalar (1x f32)"),
         }
@@ -35,6 +41,18 @@ impl SimdLevel {
         match self {
             SimdLevel::Avx512 => 16,
             SimdLevel::Avx2 => 8,
+            SimdLevel::ArmSve2 | SimdLevel::ArmSve => {
+                // SVE has runtime-determined width
+                // Query actual width on ARM platforms
+                #[cfg(target_arch = "aarch64")]
+                {
+                    sve::get_vector_length_f32()
+                }
+                #[cfg(not(target_arch = "aarch64"))]
+                {
+                    4  // Fallback to NEON width
+                }
+            }
             SimdLevel::Neon => 4,
             SimdLevel::Fallback => 1,
         }
@@ -60,6 +78,16 @@ pub fn detect_simd_level() -> SimdLevel {
 
     #[cfg(target_arch = "aarch64")]
     {
+        // Check for SVE2 (requires runtime detection on Linux)
+        if sve::is_sve2_available() {
+            return SimdLevel::ArmSve2;
+        }
+
+        // Check for SVE
+        if sve::is_sve_available() {
+            return SimdLevel::ArmSve;
+        }
+
         // NEON is always available on aarch64
         return SimdLevel::Neon;
     }
@@ -89,6 +117,9 @@ pub mod avx512;
 pub mod avx2;
 
 #[cfg(target_arch = "aarch64")]
+pub mod sve;
+
+#[cfg(target_arch = "aarch64")]
 pub mod neon;
 
 pub mod fallback;
@@ -111,7 +142,7 @@ mod tests {
         // Should always detect something
         assert!(matches!(
             level,
-            SimdLevel::Avx512 | SimdLevel::Avx2 | SimdLevel::Neon | SimdLevel::Fallback
+            SimdLevel::Avx512 | SimdLevel::Avx2 | SimdLevel::ArmSve2 | SimdLevel::ArmSve | SimdLevel::Neon | SimdLevel::Fallback
         ));
     }
 

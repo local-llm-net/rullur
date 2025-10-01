@@ -8,6 +8,9 @@ rullur-core = { path = "../rullur-core" }
 libc = "0.2"
 parking_lot = "0.12"
 
+# FP16 support for Matrix Cores
+half = "2.3"
+
 [build-dependencies]
 cc = "1.0"
 

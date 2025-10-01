@@ -1,0 +1,33 @@
+#version 450
+
+// GEMM: C = alpha * A @ B + beta * C
+// A: [M, K], B: [K, N], C: [M, N]
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(binding = 0) readonly buffer  BufferA { float A[]; };
+layout(binding = 1) readonly buffer  BufferB { float B[]; };
+layout(binding = 2) buffer           BufferC { float C[]; };
+
+layout(push_constant) uniform PushConstants {
+    uint M;
+    uint N;
+    uint K;
+    float alpha;
+    float beta;
+} params;
+
+void main() {
+    uint row = gl_GlobalInvocationID.y;
+    uint col = gl_GlobalInvocationID.x;
+
+    if (row >= params.M || col >= params.N) return;
+
+    float sum = 0.0;
+    for (uint k = 0; k < params.K; k++) {
+        sum += A[row * params.K + k] * B[k * params.N + col];
+    }
+
+    uint idx = row * params.N + col;
+    C[idx] = params.alpha * sum + params.beta * C[idx];
+}

@@ -32,10 +32,26 @@ pub mod fused;
 pub mod rope;
 pub mod cuda_context;
 
+// New micro-ops for feature parity
+pub mod awq;
+
+// Hardware-specific accelerations
+pub mod tensor_cores;
+pub mod flash_attention_v2;
+
 pub use flash_attention::{FlashAttention, FlashAttentionConfig};
 pub use fused::{FusedGemmBiasGelu, LayerNorm, RmsNorm};
 pub use rope::{RoPE, RoPECache};
 pub use cuda_context::{CudaContext, CudaStream};
+pub use awq::{AwqDequantize, AwqGemm};
+
+// Tensor Core exports
+pub use tensor_cores::{
+    TensorCoreCapability, TensorCoreGemm, TensorCoreGemmBiasGelu, init_tensor_cores,
+};
+
+// Flash Attention V2 exports
+pub use flash_attention_v2::{FlashAttentionV2, FlashAttentionV2Config, FlashAttentionComparison};
 
 use std::ffi::CStr;
 use std::fmt;

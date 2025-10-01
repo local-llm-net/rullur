@@ -22,8 +22,14 @@ fn main() {
 
     // Rerun if CUDA files change
     println!("cargo:rerun-if-changed=src/flash_attention.cu");
+    println!("cargo:rerun-if-changed=src/flash_attention_v2.cu");
     println!("cargo:rerun-if-changed=src/fused_kernels.cu");
     println!("cargo:rerun-if-changed=src/rope_kernel.cu");
+    println!("cargo:rerun-if-changed=src/int8_gemm.cu");
+    println!("cargo:rerun-if-changed=src/awq_kernels.cu");
+    println!("cargo:rerun-if-changed=src/vision_kernels.cu");
+    println!("cargo:rerun-if-changed=src/multimodal_kernels.cu");
+    println!("cargo:rerun-if-changed=src/tensor_cores.cu");
 }
 
 fn has_cuda() -> bool {
@@ -82,29 +88,30 @@ fn compile_cuda_kernels(cuda_path: &PathBuf) {
     ];
 
     // Compile each CUDA file
-    compile_cuda_file(
-        &nvcc,
-        "src/flash_attention.cu",
-        &out_dir.join("flash_attention.o"),
-        &common_flags,
-    );
+    let kernels = vec![
+        "flash_attention",
+        "flash_attention_v2",
+        "fused_kernels",
+        "rope_kernel",
+        "int8_gemm",
+        "awq_kernels",
+        "vision_kernels",
+        "multimodal_kernels",
+        "tensor_cores",
+    ];
 
-    compile_cuda_file(
-        &nvcc,
-        "src/fused_kernels.cu",
-        &out_dir.join("fused_kernels.o"),
-        &common_flags,
-    );
+    let mut object_files = Vec::new();
 
-    compile_cuda_file(
-        &nvcc,
-        "src/rope_kernel.cu",
-        &out_dir.join("rope_kernel.o"),
-        &common_flags,
-    );
+    for kernel in &kernels {
+        let source = format!("src/{}.cu", kernel);
+        let output = out_dir.join(format!("{}.o", kernel));
+
+        compile_cuda_file(&nvcc, &source, &output, &common_flags);
+        object_files.push(output);
+    }
 
     // Link all object files into a static library
-    link_cuda_library(&out_dir);
+    link_cuda_library(&out_dir, &object_files);
 }
 
 fn compile_cuda_file(nvcc: &PathBuf, source: &str, output: &PathBuf, flags: &[String]) {
@@ -124,18 +131,18 @@ fn compile_cuda_file(nvcc: &PathBuf, source: &str, output: &PathBuf, flags: &[St
     }
 }
 
-fn link_cuda_library(out_dir: &PathBuf) {
+fn link_cuda_library(out_dir: &PathBuf, object_files: &[PathBuf]) {
     println!("cargo:warning=Linking CUDA library");
 
     // Use ar to create static library
     let lib_path = out_dir.join("librullur_cuda_kernels.a");
 
     let mut cmd = std::process::Command::new("ar");
-    cmd.arg("rcs")
-        .arg(&lib_path)
-        .arg(out_dir.join("flash_attention.o"))
-        .arg(out_dir.join("fused_kernels.o"))
-        .arg(out_dir.join("rope_kernel.o"));
+    cmd.arg("rcs").arg(&lib_path);
+
+    for obj in object_files {
+        cmd.arg(obj);
+    }
 
     let status = cmd.status().expect("Failed to run ar");
 

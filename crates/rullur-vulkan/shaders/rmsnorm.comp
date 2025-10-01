@@ -1,0 +1,50 @@
+#version 450
+
+// RMSNorm: output = input / sqrt(mean(input^2) + eps) * weight
+
+layout(local_size_x = 256) in;
+
+layout(binding = 0) readonly buffer  Input  { float input_data[]; };
+layout(binding = 1) readonly buffer  Weight { float weight[]; };
+layout(binding = 2) buffer           Output { float output_data[]; };
+
+layout(push_constant) uniform PushConstants {
+    uint hidden_dim;
+    float eps;
+} params;
+
+shared float shared_sum[256];
+
+void main() {
+    uint gid = gl_WorkGroupID.x;  // Which row
+    uint lid = gl_LocalInvocationID.x;
+
+    uint offset = gid * params.hidden_dim;
+
+    // Compute sum of squares
+    float sum_sq = 0.0;
+    for (uint i = lid; i < params.hidden_dim; i += gl_WorkGroupSize.x) {
+        float val = input_data[offset + i];
+        sum_sq += val * val;
+    }
+
+    shared_sum[lid] = sum_sq;
+    barrier();
+
+    // Reduce sum across workgroup
+    for (uint s = gl_WorkGroupSize.x / 2; s > 0; s >>= 1) {
+        if (lid < s) {
+            shared_sum[lid] += shared_sum[lid + s];
+        }
+        barrier();
+    }
+
+    // Compute RMS
+    float rms = sqrt(shared_sum[0] / float(params.hidden_dim) + params.eps);
+
+    // Normalize and scale
+    for (uint i = lid; i < params.hidden_dim; i += gl_WorkGroupSize.x) {
+        uint idx = offset + i;
+        output_data[idx] = (input_data[idx] / rms) * weight[i];
+    }
+}

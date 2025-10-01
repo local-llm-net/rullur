@@ -5,6 +5,10 @@
 //! - Fused kernels (GEMM+Bias+GELU, RMSNorm, LayerNorm)
 //! - RoPE (Rotary Position Embedding)
 //! - INT8/INT4 quantized GEMM
+//! - AWQ quantization operations
+//! - Vision operations (patch embedding, Conv2D)
+//! - Audio operations (Conv1D, mel filterbank)
+//! - Perceiver resampler (cross-attention)
 //!
 //! # Features
 //!
@@ -26,11 +30,26 @@
 
 pub mod ffi;
 pub mod hip_context;
+pub mod new_ops;
+
+// Hardware-specific accelerations
+pub mod matrix_cores;
 
 pub use hip_context::{HipContext, HipDeviceMemory, HipStreamHandle, RocblasHandleWrapper};
 
 // Re-export for convenience
 pub use ffi::{HipError, RocblasStatus};
+
+// New micro-ops exports
+pub use new_ops::{
+    AwqDequantizeHip, AwqGemmHip, Conv1dHip, Conv2dHip, GeluHip, HipOpError, HipOpResult,
+    PatchEmbedHip, PerceiverCrossAttentionHip,
+};
+
+// Matrix Core exports
+pub use matrix_cores::{
+    MfmaCapability, MfmaGemm, MfmaGemmBiasGelu, init_matrix_cores,
+};
 
 #[cfg(test)]
 mod tests {

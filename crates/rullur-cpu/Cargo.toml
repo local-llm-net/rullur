@@ -24,6 +24,10 @@ thiserror = { workspace = true }
 criterion = { workspace = true }
 approx = { workspace = true }
 
+[features]
+# Enable ARM SVE intrinsics (requires nightly Rust + target-feature=+sve)
+sve = []
+
 [[bench]]
 name = "simd_benchmarks"
 harness = false

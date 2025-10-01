@@ -1,0 +1,36 @@
+[package]
+name = "rullur-vulkan"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rullur-core = { path = "../rullur-core" }
+rullur-micro-ops = { path = "../rullur-micro-ops" }
+
+# Vulkan bindings
+ash = "0.37"  # Low-level Vulkan bindings
+gpu-allocator = "0.25"  # Memory allocation
+
+# Utilities
+thiserror = { workspace = true }
+parking_lot = { workspace = true }
+half = "2.3"
+bytemuck = "1.14"
+
+[build-dependencies]
+shaderc = "0.8"  # Compile GLSL to SPIR-V
+
+[dev-dependencies]
+criterion = { workspace = true }
+
+[features]
+default = []
+# Enable validation layers (debug mode)
+validation = []
+
+[[bench]]
+name = "vulkan_benchmarks"
+harness = false

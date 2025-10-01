@@ -1,0 +1,63 @@
+#version 450
+
+// Flash Attention (simplified version)
+// O = softmax(Q @ K^T / scale) @ V
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(binding = 0) readonly buffer  Q_buf { float Q[]; };
+layout(binding = 1) readonly buffer  K_buf { float K[]; };
+layout(binding = 2) readonly buffer  V_buf { float V[]; };
+layout(binding = 3) buffer           O_buf { float O[]; };
+
+layout(push_constant) uniform PushConstants {
+    uint seq_len;
+    uint head_dim;
+    float scale;
+    uint causal;  // 1 for true, 0 for false
+} params;
+
+void main() {
+    uint q_idx = gl_GlobalInvocationID.x;
+    uint d_idx = gl_GlobalInvocationID.y;
+
+    if (q_idx >= params.seq_len || d_idx >= params.head_dim) return;
+
+    // Compute attention scores
+    float max_score = -1.0 / 0.0;  // -inf
+    float scores[256];  // Max sequence length
+
+    for (uint k_idx = 0; k_idx < params.seq_len; k_idx++) {
+        // Causal mask
+        if (params.causal == 1 && k_idx > q_idx) {
+            scores[k_idx] = -1.0 / 0.0;
+            continue;
+        }
+
+        // Q @ K^T
+        float score = 0.0;
+        for (uint d = 0; d < params.head_dim; d++) {
+            score += Q[q_idx * params.head_dim + d] * K[k_idx * params.head_dim + d];
+        }
+
+        score *= params.scale;
+        scores[k_idx] = score;
+        max_score = max(max_score, score);
+    }
+
+    // Softmax
+    float sum_exp = 0.0;
+    for (uint k_idx = 0; k_idx < params.seq_len; k_idx++) {
+        scores[k_idx] = exp(scores[k_idx] - max_score);
+        sum_exp += scores[k_idx];
+    }
+
+    // Attention @ V
+    float output_val = 0.0;
+    for (uint k_idx = 0; k_idx < params.seq_len; k_idx++) {
+        float attn_weight = scores[k_idx] / sum_exp;
+        output_val += attn_weight * V[k_idx * params.head_dim + d_idx];
+    }
+
+    O[q_idx * params.head_dim + d_idx] = output_val;
+}
