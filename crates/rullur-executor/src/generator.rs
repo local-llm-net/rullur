@@ -1,6 +1,6 @@
 //! Text generation with autoregressive decoding
 
-use crate::{sample_token, InferenceSession, KVCache, SamplingStrategy};
+use crate::{sample_token, InferenceSession, KVCache, LoRAManager, SamplingStrategy};
 use rullur_core::{Result, RullurError};
 use std::sync::Arc;
 
@@ -40,6 +40,7 @@ pub struct TextGenerator {
     session: Arc<InferenceSession>,
     config: GenerationConfig,
     kv_cache: Option<KVCache>,
+    lora_manager: Option<LoRAManager>,
 }
 
 impl TextGenerator {
@@ -55,7 +56,43 @@ impl TextGenerator {
             session,
             config,
             kv_cache,
+            lora_manager: None,
         }
+    }
+
+    /// Create a new text generator with LoRA support
+    pub fn with_lora(
+        session: Arc<InferenceSession>,
+        config: GenerationConfig,
+        lora_manager: LoRAManager,
+    ) -> Self {
+        let kv_cache = if config.use_kv_cache {
+            Some(KVCache::new(config.max_seq_len))
+        } else {
+            None
+        };
+
+        Self {
+            session,
+            config,
+            kv_cache,
+            lora_manager: Some(lora_manager),
+        }
+    }
+
+    /// Set the LoRA manager
+    pub fn set_lora_manager(&mut self, manager: LoRAManager) {
+        self.lora_manager = Some(manager);
+    }
+
+    /// Get the LoRA manager
+    pub fn lora_manager(&self) -> Option<&LoRAManager> {
+        self.lora_manager.as_ref()
+    }
+
+    /// Get mutable reference to LoRA manager
+    pub fn lora_manager_mut(&mut self) -> Option<&mut LoRAManager> {
+        self.lora_manager.as_mut()
     }
 
     /// Generate text autoregressively
@@ -112,6 +149,13 @@ impl TextGenerator {
     }
 
     /// Single forward pass for one token
+    ///
+    /// If LoRA adapters are active, they will be applied during the inference.
+    /// The LoRA application happens inside the executor when processing GEMM operations:
+    /// 1. Standard GEMM: output = input @ W
+    /// 2. LoRA application: for each active adapter, call adapter.apply(input, output, batch_size)
+    ///
+    /// This adds the LoRA delta: output += scaling * (input @ A @ B)
     fn forward_step(&mut self, token_id: u32) -> Result<Vec<f32>> {
         // Convert token ID to bytes for session input
         let token_f32 = token_id as f32;
@@ -121,6 +165,8 @@ impl TextGenerator {
         self.session.set_input(0, &token_bytes)?;
 
         // Run inference
+        // Note: LoRA adapters would be applied here inside the executor
+        // when processing each GEMM operation in the compute graph
         self.session.run()?;
 
         // Get output logits

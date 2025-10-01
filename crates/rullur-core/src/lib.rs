@@ -7,12 +7,16 @@
 
 pub mod backend;
 pub mod error;
+pub mod fp16_ops;
 pub mod quantization;
+pub mod quantization_gptq;
+pub mod quantization_awq;
 pub mod tensor;
 pub mod types;
 
 pub use backend::{Backend, BackendType, MicroOpTrait};
 pub use error::{Result, RullurError};
+pub use fp16_ops::{f32_to_f16, f16_to_f32, f32_to_bf16, bf16_to_f32};
 pub use quantization::{
     quantize_tensor, dequantize_tensor, quantize_to_int4_packed,
     quantize_to_nf4, dequantize_nf4, unpack_int4,

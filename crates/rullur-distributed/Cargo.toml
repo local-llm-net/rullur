@@ -1,0 +1,45 @@
+[package]
+name = "rullur-distributed"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+# Core dependencies
+rullur-core = { path = "../rullur-core" }
+rullur-executor = { path = "../rullur-executor" }
+rullur-cpu = { path = "../rullur-cpu" }
+
+# Async runtime
+tokio = { workspace = true }
+async-trait = { workspace = true }
+
+# Serialization
+serde = { workspace = true }
+serde_json = { workspace = true }
+bincode = { workspace = true }
+
+# Error handling
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+
+# Utilities
+parking_lot = { workspace = true }
+dashmap = { workspace = true }
+uuid = { workspace = true }
+ndarray = { workspace = true }
+
+# Distributed communication via NNG (nanomsg-next-generation)
+# Lightweight, fast, and simpler than gRPC for multi-node messaging
+nng = "1.0"
+bytes = "1.5"
+futures = "0.3"
+
+# Tracing
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util", "macros"] }
+approx = { workspace = true }

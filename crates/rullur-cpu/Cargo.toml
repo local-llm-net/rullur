@@ -23,3 +23,15 @@ thiserror = { workspace = true }
 [dev-dependencies]
 criterion = { workspace = true }
 approx = { workspace = true }
+
+[[bench]]
+name = "simd_benchmarks"
+harness = false
+
+[[bench]]
+name = "fusion_benchmarks"
+harness = false
+
+[[bench]]
+name = "flash_attention_benchmark"
+harness = false

@@ -273,6 +273,92 @@ pub enum MicroOpType {
         n: usize,
         k: usize,
     },
+
+    // ==========================================
+    // AWQ QUANTIZATION OPS
+    // ==========================================
+
+    /// AWQ Dequantization with group-wise scales and zero-points
+    /// Input: quantized weights [out_features * in_features / 2] (INT4 packed)
+    ///        scales [out_features, in_features / group_size]
+    ///        zeros [out_features, in_features / group_size] (optional)
+    /// Output: dequantized weights [out_features, in_features] (FP16/FP32)
+    AwqDequantize {
+        size: usize,           // Total elements
+        bits: u8,              // 4 or 8
+        group_size: usize,     // 128 typical
+    },
+
+    /// Fused AWQ GEMM: Dequantize + GEMM in one kernel
+    /// Faster than separate dequant + gemm
+    AwqGemm {
+        m: usize,
+        n: usize,
+        k: usize,
+        bits: u8,              // 4 or 8
+        group_size: usize,     // 128
+    },
+
+    // ==========================================
+    // VISION ENCODER OPS
+    // ==========================================
+
+    /// Patch Embedding: Convert image patches to embeddings
+    /// Input: [batch, channels, height, width]
+    /// Output: [batch, num_patches, hidden_dim]
+    PatchEmbed {
+        image_size: usize,     // 224
+        patch_size: usize,     // 16
+        in_channels: usize,    // 3 (RGB)
+        hidden_dim: usize,     // 768
+    },
+
+    /// 2D Convolution (for CNNs/hybrid vision models)
+    Conv2d {
+        in_channels: usize,
+        out_channels: usize,
+        kernel_size: usize,
+        stride: usize,
+        padding: usize,
+    },
+
+    // ==========================================
+    // AUDIO ENCODER OPS
+    // ==========================================
+
+    /// Mel-Spectrogram: Waveform → Mel-spectrogram
+    /// Input: [batch, channels, samples]
+    /// Output: [batch, n_mels, time_frames]
+    MelSpectrogram {
+        sample_rate: usize,    // 16000
+        n_fft: usize,          // 400
+        hop_length: usize,     // 160
+        n_mels: usize,         // 80
+    },
+
+    /// 1D Convolution (for audio processing)
+    Conv1d {
+        in_channels: usize,
+        out_channels: usize,
+        kernel_size: usize,
+        stride: usize,
+        padding: usize,
+    },
+
+    // ==========================================
+    // MULTI-MODAL PROJECTION OPS
+    // ==========================================
+
+    /// Perceiver Resampler (Flamingo-style)
+    /// Reduces vision/audio tokens using cross-attention
+    /// Input: [batch, num_tokens_in, dim]
+    /// Output: [batch, num_queries, dim]
+    PerceiverResampler {
+        num_queries: usize,    // 64
+        dim: usize,            // 768
+        num_heads: usize,      // 12
+        num_layers: usize,     // 6
+    },
 }
 
 /// Reduction operation types

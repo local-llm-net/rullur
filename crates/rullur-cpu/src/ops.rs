@@ -51,23 +51,10 @@ pub fn gemm_f32(
     Ok(())
 }
 
-/// RMS Normalization
+/// RMS Normalization (SIMD-optimized)
 pub fn rms_norm_f32(x: ArrayView2<f32>, eps: f32) -> Array2<f32> {
-    let mut output = Array2::zeros(x.dim());
-
-    for (i, row) in x.outer_iter().enumerate() {
-        // Compute RMS
-        let sum_squares: f32 = row.iter().map(|&v| v * v).sum();
-        let rms = (sum_squares / row.len() as f32).sqrt();
-
-        // Normalize
-        let scale = 1.0 / (rms + eps);
-        for (j, &val) in row.iter().enumerate() {
-            output[[i, j]] = val * scale;
-        }
-    }
-
-    output
+    // Use SIMD-optimized version
+    crate::simd::gemm::rmsnorm_f32(x, eps)
 }
 
 /// RoPE (Rotary Position Embedding)

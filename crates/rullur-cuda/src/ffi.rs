@@ -1,0 +1,240 @@
+//! CUDA FFI bindings
+//!
+//! Low-level FFI declarations for CUDA kernels.
+
+use std::os::raw::{c_float, c_int, c_void};
+
+// Opaque types for CUDA handles
+#[repr(C)]
+pub struct CudaStream {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct CublasHandle {
+    _private: [u8; 0],
+}
+
+pub type CudaStreamT = *mut CudaStream;
+pub type CublasHandleT = *mut CublasHandle;
+
+extern "C" {
+    // ========================================================================
+    // Flash Attention
+    // ========================================================================
+
+    /// Launch Flash Attention kernel (FP32)
+    pub fn launch_flash_attention_fp32(
+        q: *const c_float,
+        k: *const c_float,
+        v: *const c_float,
+        o: *mut c_float,
+        batch_size: c_int,
+        num_heads: c_int,
+        seq_len: c_int,
+        head_dim: c_int,
+        scale: c_float,
+        causal: bool,
+        stream: CudaStreamT,
+    );
+
+    /// Launch Flash Attention kernel (FP16)
+    pub fn launch_flash_attention_fp16(
+        q: *const c_void,
+        k: *const c_void,
+        v: *const c_void,
+        o: *mut c_void,
+        batch_size: c_int,
+        num_heads: c_int,
+        seq_len: c_int,
+        head_dim: c_int,
+        scale: c_float,
+        causal: bool,
+        stream: CudaStreamT,
+    );
+
+    // ========================================================================
+    // Fused Kernels
+    // ========================================================================
+
+    /// GEMM + Bias + GELU (FP32)
+    pub fn gemm_bias_gelu_fp32(
+        handle: CublasHandleT,
+        m: c_int,
+        n: c_int,
+        k: c_int,
+        alpha: c_float,
+        a: *const c_float,
+        b: *const c_float,
+        bias: *const c_float,
+        c: *mut c_float,
+        stream: CudaStreamT,
+    );
+
+    /// GEMM + Bias + GELU (FP16)
+    pub fn gemm_bias_gelu_fp16(
+        handle: CublasHandleT,
+        m: c_int,
+        n: c_int,
+        k: c_int,
+        alpha: c_float,
+        a: *const c_void,
+        b: *const c_void,
+        bias: *const c_void,
+        c: *mut c_void,
+        stream: CudaStreamT,
+    );
+
+    /// RMSNorm (FP32)
+    pub fn launch_rmsnorm_fp32(
+        input: *const c_float,
+        weight: *const c_float,
+        output: *mut c_float,
+        batch_size: c_int,
+        seq_len: c_int,
+        hidden_size: c_int,
+        eps: c_float,
+        stream: CudaStreamT,
+    );
+
+    /// LayerNorm (FP32)
+    pub fn launch_layernorm_fp32(
+        input: *const c_float,
+        weight: *const c_float,
+        bias: *const c_float,
+        output: *mut c_float,
+        batch_size: c_int,
+        seq_len: c_int,
+        hidden_size: c_int,
+        eps: c_float,
+        stream: CudaStreamT,
+    );
+
+    // ========================================================================
+    // RoPE (Rotary Position Embedding)
+    // ========================================================================
+
+    /// Precompute RoPE cache (FP32)
+    pub fn precompute_rope_cache_fp32_launch(
+        cos_cache: *mut c_float,
+        sin_cache: *mut c_float,
+        max_seq_len: c_int,
+        head_dim: c_int,
+        base: c_float,
+        stream: CudaStreamT,
+    );
+
+    /// Precompute RoPE cache (FP16)
+    pub fn precompute_rope_cache_fp16_launch(
+        cos_cache: *mut c_void,
+        sin_cache: *mut c_void,
+        max_seq_len: c_int,
+        head_dim: c_int,
+        base: c_float,
+        stream: CudaStreamT,
+    );
+
+    /// Apply RoPE (FP32)
+    pub fn launch_rope_fp32(
+        input: *const c_float,
+        output: *mut c_float,
+        cos_cache: *const c_float,
+        sin_cache: *const c_float,
+        batch_size: c_int,
+        seq_len: c_int,
+        num_heads: c_int,
+        head_dim: c_int,
+        stream: CudaStreamT,
+    );
+
+    /// Apply RoPE (FP16)
+    pub fn launch_rope_fp16(
+        input: *const c_void,
+        output: *mut c_void,
+        cos_cache: *const c_void,
+        sin_cache: *const c_void,
+        batch_size: c_int,
+        seq_len: c_int,
+        num_heads: c_int,
+        head_dim: c_int,
+        stream: CudaStreamT,
+    );
+
+    // ========================================================================
+    // CUDA Runtime API
+    // ========================================================================
+
+    pub fn cudaMalloc(devPtr: *mut *mut c_void, size: usize) -> c_int;
+    pub fn cudaFree(devPtr: *mut c_void) -> c_int;
+    pub fn cudaMemcpy(
+        dst: *mut c_void,
+        src: *const c_void,
+        count: usize,
+        kind: c_int,
+    ) -> c_int;
+    pub fn cudaMemcpyAsync(
+        dst: *mut c_void,
+        src: *const c_void,
+        count: usize,
+        kind: c_int,
+        stream: CudaStreamT,
+    ) -> c_int;
+    pub fn cudaStreamCreate(pStream: *mut CudaStreamT) -> c_int;
+    pub fn cudaStreamDestroy(stream: CudaStreamT) -> c_int;
+    pub fn cudaStreamSynchronize(stream: CudaStreamT) -> c_int;
+    pub fn cudaGetLastError() -> c_int;
+    pub fn cudaGetErrorString(error: c_int) -> *const i8;
+    pub fn cudaDeviceSynchronize() -> c_int;
+
+    // ========================================================================
+    // cuBLAS API
+    // ========================================================================
+
+    pub fn cublasCreate_v2(handle: *mut CublasHandleT) -> c_int;
+    pub fn cublasDestroy_v2(handle: CublasHandleT) -> c_int;
+    pub fn cublasSetStream_v2(handle: CublasHandleT, stream: CudaStreamT) -> c_int;
+
+    pub fn cublasSgemm_v2(
+        handle: CublasHandleT,
+        transa: c_int,
+        transb: c_int,
+        m: c_int,
+        n: c_int,
+        k: c_int,
+        alpha: *const c_float,
+        a: *const c_float,
+        lda: c_int,
+        b: *const c_float,
+        ldb: c_int,
+        beta: *const c_float,
+        c: *mut c_float,
+        ldc: c_int,
+    ) -> c_int;
+
+    pub fn cublasHgemm(
+        handle: CublasHandleT,
+        transa: c_int,
+        transb: c_int,
+        m: c_int,
+        n: c_int,
+        k: c_int,
+        alpha: *const c_void,
+        a: *const c_void,
+        lda: c_int,
+        b: *const c_void,
+        ldb: c_int,
+        beta: *const c_void,
+        c: *mut c_void,
+        ldc: c_int,
+    ) -> c_int;
+}
+
+// CUDA constants
+pub const CUDA_SUCCESS: c_int = 0;
+pub const CUDA_MEMCPY_HOST_TO_DEVICE: c_int = 1;
+pub const CUDA_MEMCPY_DEVICE_TO_HOST: c_int = 2;
+pub const CUDA_MEMCPY_DEVICE_TO_DEVICE: c_int = 3;
+
+pub const CUBLAS_STATUS_SUCCESS: c_int = 0;
+pub const CUBLAS_OP_N: c_int = 0;
+pub const CUBLAS_OP_T: c_int = 1;

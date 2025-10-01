@@ -1,0 +1,107 @@
+//! Scalar fallback implementation (no SIMD)
+//!
+//! Used when no SIMD instructions are available or as a reference implementation.
+
+use ndarray::{ArrayView2, ArrayViewMut2};
+
+/// Scalar GEMM: C = alpha * A @ B + beta * C
+pub fn gemm_f32_scalar(
+    a: ArrayView2<f32>,
+    b: ArrayView2<f32>,
+    mut c: ArrayViewMut2<f32>,
+    alpha: f32,
+    beta: f32,
+) {
+    let m = a.nrows();
+    let n = b.ncols();
+    let k = a.ncols();
+
+    // Scale C by beta
+    if beta == 0.0 {
+        c.fill(0.0);
+    } else if beta != 1.0 {
+        c.mapv_inplace(|x| x * beta);
+    }
+
+    // C += alpha * A @ B
+    for i in 0..m {
+        for j in 0..n {
+            let mut sum = 0.0;
+            for p in 0..k {
+                sum += a[[i, p]] * b[[p, j]];
+            }
+            c[[i, j]] += alpha * sum;
+        }
+    }
+}
+
+/// Scalar RMSNorm
+pub fn rmsnorm_f32_scalar(x: ArrayView2<f32>, eps: f32) -> ndarray::Array2<f32> {
+    let (rows, cols) = x.dim();
+    let mut output = ndarray::Array2::zeros((rows, cols));
+
+    for i in 0..rows {
+        // Compute sum of squares
+        let mut sum_sq = 0.0;
+        for j in 0..cols {
+            let val = x[[i, j]];
+            sum_sq += val * val;
+        }
+
+        // Compute RMS
+        let rms = (sum_sq / cols as f32).sqrt();
+        let scale = 1.0 / (rms + eps);
+
+        // Normalize
+        for j in 0..cols {
+            output[[i, j]] = x[[i, j]] * scale;
+        }
+    }
+
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::Array2;
+
+    #[test]
+    fn test_gemm_scalar() {
+        let a = Array2::from_shape_vec((2, 3), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+        let b = Array2::from_shape_vec((3, 2), vec![7.0, 8.0, 9.0, 10.0, 11.0, 12.0]).unwrap();
+        let mut c = Array2::zeros((2, 2));
+
+        gemm_f32_scalar(a.view(), b.view(), c.view_mut(), 1.0, 0.0);
+
+        // Expected: [58, 64], [139, 154]
+        assert!((c[[0, 0]] - 58.0).abs() < 1e-5);
+        assert!((c[[0, 1]] - 64.0).abs() < 1e-5);
+        assert!((c[[1, 0]] - 139.0).abs() < 1e-5);
+        assert!((c[[1, 1]] - 154.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn test_rmsnorm_scalar() {
+        let x = Array2::from_shape_vec((2, 4), vec![
+            1.0, 2.0, 3.0, 4.0,
+            2.0, 4.0, 6.0, 8.0,
+        ]).unwrap();
+
+        let result = rmsnorm_f32_scalar(x.view(), 1e-6);
+
+        // Check output shape
+        assert_eq!(result.dim(), (2, 4));
+
+        // Check that each row has approximately unit RMS
+        for i in 0..2 {
+            let mut sum_sq = 0.0;
+            for j in 0..4 {
+                let val = result[[i, j]];
+                sum_sq += val * val;
+            }
+            let rms = (sum_sq / 4.0).sqrt();
+            assert!((rms - 1.0).abs() < 0.1); // Approximately normalized
+        }
+    }
+}

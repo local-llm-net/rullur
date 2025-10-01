@@ -1,1 +1,223 @@
-// rullur-cuda
+//! CUDA Backend for Rullur
+//!
+//! This crate provides CUDA implementations of performance-critical operations:
+//! - Flash Attention
+//! - Fused kernels (GEMM+Bias+GELU, LayerNorm, etc.)
+//! - RoPE (Rotary Position Embedding)
+//! - FP16 operations with tensor cores
+//!
+//! # Features
+//!
+//! All CUDA functionality is gated behind the `cuda` feature flag.
+//!
+//! # Example
+//!
+//! ```rust,no_run
+//! use rullur_cuda::{FlashAttention, FlashAttentionConfig};
+//! use rullur_core::DataType;
+//!
+//! let config = FlashAttentionConfig {
+//!     causal: true,
+//!     scale: 0.125, // 1/sqrt(64)
+//! };
+//!
+//! let flash_attn = FlashAttention::new(config, DataType::F32);
+//! ```
+
+#![allow(dead_code)]
+
+pub mod ffi;
+pub mod flash_attention;
+pub mod fused;
+pub mod rope;
+pub mod cuda_context;
+
+pub use flash_attention::{FlashAttention, FlashAttentionConfig};
+pub use fused::{FusedGemmBiasGelu, LayerNorm, RmsNorm};
+pub use rope::{RoPE, RoPECache};
+pub use cuda_context::{CudaContext, CudaStream};
+
+use std::ffi::CStr;
+use std::fmt;
+use thiserror::Error;
+
+/// CUDA error type
+#[derive(Error, Debug)]
+pub enum CudaError {
+    #[error("CUDA runtime error: {0}")]
+    Runtime(String),
+
+    #[error("cuBLAS error: {0}")]
+    Cublas(String),
+
+    #[error("Unsupported data type: {0}")]
+    UnsupportedDataType(String),
+
+    #[error("Invalid argument: {0}")]
+    InvalidArgument(String),
+
+    #[error("Memory allocation failed")]
+    OutOfMemory,
+
+    #[error("Kernel launch failed")]
+    KernelLaunch,
+}
+
+pub type CudaResult<T> = Result<T, CudaError>;
+
+/// Check last CUDA error
+pub fn check_cuda_error() -> CudaResult<()> {
+    unsafe {
+        let error = ffi::cudaGetLastError();
+        if error != ffi::CUDA_SUCCESS {
+            let msg_ptr = ffi::cudaGetErrorString(error);
+            let msg = CStr::from_ptr(msg_ptr)
+                .to_str()
+                .unwrap_or("Unknown CUDA error");
+            return Err(CudaError::Runtime(msg.to_string()));
+        }
+    }
+    Ok(())
+}
+
+/// CUDA device memory buffer
+pub struct CudaBuffer<T> {
+    ptr: *mut T,
+    len: usize,
+}
+
+impl<T> CudaBuffer<T> {
+    /// Allocate device memory
+    pub fn new(len: usize) -> CudaResult<Self> {
+        let size = len * std::mem::size_of::<T>();
+        let mut ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+
+        unsafe {
+            let result = ffi::cudaMalloc(&mut ptr, size);
+            if result != ffi::CUDA_SUCCESS {
+                return Err(CudaError::OutOfMemory);
+            }
+        }
+
+        Ok(Self {
+            ptr: ptr as *mut T,
+            len,
+        })
+    }
+
+    /// Copy from host to device
+    pub fn copy_from_host(&mut self, src: &[T]) -> CudaResult<()> {
+        if src.len() != self.len {
+            return Err(CudaError::InvalidArgument(format!(
+                "Source length {} doesn't match buffer length {}",
+                src.len(),
+                self.len
+            )));
+        }
+
+        let size = self.len * std::mem::size_of::<T>();
+
+        unsafe {
+            let result = ffi::cudaMemcpy(
+                self.ptr as *mut std::ffi::c_void,
+                src.as_ptr() as *const std::ffi::c_void,
+                size,
+                ffi::CUDA_MEMCPY_HOST_TO_DEVICE,
+            );
+
+            if result != ffi::CUDA_SUCCESS {
+                return Err(CudaError::Runtime("cudaMemcpy failed".to_string()));
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Copy from device to host
+    pub fn copy_to_host(&self, dst: &mut [T]) -> CudaResult<()> {
+        if dst.len() != self.len {
+            return Err(CudaError::InvalidArgument(format!(
+                "Destination length {} doesn't match buffer length {}",
+                dst.len(),
+                self.len
+            )));
+        }
+
+        let size = self.len * std::mem::size_of::<T>();
+
+        unsafe {
+            let result = ffi::cudaMemcpy(
+                dst.as_mut_ptr() as *mut std::ffi::c_void,
+                self.ptr as *const std::ffi::c_void,
+                size,
+                ffi::CUDA_MEMCPY_DEVICE_TO_HOST,
+            );
+
+            if result != ffi::CUDA_SUCCESS {
+                return Err(CudaError::Runtime("cudaMemcpy failed".to_string()));
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Get raw device pointer
+    pub fn as_ptr(&self) -> *const T {
+        self.ptr
+    }
+
+    /// Get mutable raw device pointer
+    pub fn as_mut_ptr(&mut self) -> *mut T {
+        self.ptr
+    }
+
+    /// Get buffer length
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Check if buffer is empty
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+impl<T> Drop for CudaBuffer<T> {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe {
+                ffi::cudaFree(self.ptr as *mut std::ffi::c_void);
+            }
+        }
+    }
+}
+
+unsafe impl<T> Send for CudaBuffer<T> {}
+unsafe impl<T> Sync for CudaBuffer<T> {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore] // Only run when CUDA is available
+    fn test_cuda_buffer_allocation() {
+        let buffer: CudaBuffer<f32> = CudaBuffer::new(1024).expect("Failed to allocate");
+        assert_eq!(buffer.len(), 1024);
+        assert!(!buffer.is_empty());
+    }
+
+    #[test]
+    #[ignore]
+    fn test_cuda_buffer_copy() {
+        let mut buffer: CudaBuffer<f32> = CudaBuffer::new(10).expect("Failed to allocate");
+
+        let host_data = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
+        buffer.copy_from_host(&host_data).expect("Failed to copy to device");
+
+        let mut result = vec![0.0; 10];
+        buffer.copy_to_host(&mut result).expect("Failed to copy from device");
+
+        assert_eq!(host_data, result);
+    }
+}

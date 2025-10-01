@@ -14,6 +14,9 @@ rullur-model-loader = { path = "../rullur-model-loader" }
 thiserror = { workspace = true }
 parking_lot = { workspace = true }
 tokio = { workspace = true }
+rand = { workspace = true }
+ndarray = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 rullur-cpu = { path = "../rullur-cpu" }

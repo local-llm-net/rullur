@@ -27,6 +27,7 @@ members = [
     "crates/rullur-core",
     "crates/rullur-micro-ops",
     "crates/rullur-cuda",
+    "crates/rullur-rocm",
     "crates/rullur-cpu",
     "crates/rullur-model-loader",
     "crates/rullur-decomposer",
@@ -36,6 +37,9 @@ members = [
     # Phase 2 crates
     "crates/rullur-format",
     "crates/rullur-cli",
+
+    # Phase 3 crates
+    "crates/rullur-distributed",
 ]
 
 [workspace.package]
@@ -74,6 +78,7 @@ uuid = { version = "1.6", features = ["v4", "serde"] }
 dashmap = "5.5"
 parking_lot = "0.12"
 memmap2 = "0.9"
+rand = "0.8"
 
 # CPU backend dependencies
 rayon = "1.8"
