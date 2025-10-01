@@ -1,0 +1,40 @@
+[package]
+name = "rullur-format"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+# Zero-copy serialization
+rkyv = { version = "0.7", features = ["validation"] }
+
+# Memory mapping
+memmap2 = { workspace = true }
+
+# Fast hashing
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+
+# Byte order utilities
+byteorder = "1.5"
+
+# Workspace crates
+rullur-core = { path = "../rullur-core" }
+
+# Error handling
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+
+# Serialization (for converters)
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+tempfile = "3.10"
+approx = { workspace = true }
+
+[[bench]]
+name = "loading_benchmark"
+harness = false

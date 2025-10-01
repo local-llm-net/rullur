@@ -1,0 +1,31 @@
+[package]
+name = "rullur-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "rullur"
+path = "src/main.rs"
+
+[dependencies]
+# CLI framework
+clap = { version = "4.5", features = ["derive"] }
+
+# Progress bars
+indicatif = "0.17"
+
+# Workspace crates
+rullur-format = { path = "../rullur-format" }
+rullur-core = { path = "../rullur-core" }
+
+# Error handling
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+
+# Formatting
+colored = "2.1"
+humansize = "2.1"
+chrono = "0.4"

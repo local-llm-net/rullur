@@ -1,0 +1,25 @@
+[package]
+name = "rullur-micro-ops"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rullur-core = { path = "../rullur-core" }
+serde = { workspace = true }
+thiserror = { workspace = true }
+dashmap = { workspace = true }
+parking_lot = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+
+[[bench]]
+name = "dispatch"
+harness = false
+
+[[bench]]
+name = "dispatch_vs_jit"
+harness = false

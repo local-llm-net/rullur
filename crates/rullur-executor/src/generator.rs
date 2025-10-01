@@ -1,0 +1,231 @@
+//! Text generation with autoregressive decoding
+
+use crate::{sample_token, InferenceSession, KVCache, SamplingStrategy};
+use rullur_core::{Result, RullurError};
+use std::sync::Arc;
+
+/// Configuration for text generation
+#[derive(Debug, Clone)]
+pub struct GenerationConfig {
+    /// Maximum number of new tokens to generate
+    pub max_new_tokens: usize,
+
+    /// Maximum total sequence length
+    pub max_seq_len: usize,
+
+    /// Sampling strategy
+    pub sampling_strategy: SamplingStrategy,
+
+    /// Stop token IDs (e.g., EOS token)
+    pub stop_token_ids: Vec<u32>,
+
+    /// Whether to use KV cache (highly recommended for efficiency)
+    pub use_kv_cache: bool,
+}
+
+impl Default for GenerationConfig {
+    fn default() -> Self {
+        Self {
+            max_new_tokens: 50,
+            max_seq_len: 2048,
+            sampling_strategy: SamplingStrategy::Greedy,
+            stop_token_ids: vec![2], // Common EOS token
+            use_kv_cache: true,
+        }
+    }
+}
+
+/// Text generator for autoregressive generation
+pub struct TextGenerator {
+    session: Arc<InferenceSession>,
+    config: GenerationConfig,
+    kv_cache: Option<KVCache>,
+}
+
+impl TextGenerator {
+    /// Create a new text generator
+    pub fn new(session: Arc<InferenceSession>, config: GenerationConfig) -> Self {
+        let kv_cache = if config.use_kv_cache {
+            Some(KVCache::new(config.max_seq_len))
+        } else {
+            None
+        };
+
+        Self {
+            session,
+            config,
+            kv_cache,
+        }
+    }
+
+    /// Generate text autoregressively
+    ///
+    /// Takes initial token IDs and generates new tokens one at a time.
+    ///
+    /// # Arguments
+    /// * `input_token_ids` - Initial prompt tokens
+    ///
+    /// # Returns
+    /// Complete sequence including prompt and generated tokens
+    pub fn generate(&mut self, input_token_ids: &[u32]) -> Result<Vec<u32>> {
+        if input_token_ids.is_empty() {
+            return Err(RullurError::Backend("Empty input tokens".to_string()));
+        }
+
+        let mut generated_tokens = input_token_ids.to_vec();
+
+        // Clear KV cache for new generation
+        if let Some(ref mut cache) = self.kv_cache {
+            cache.clear();
+        }
+
+        // Prefill phase: process prompt tokens (all at once or in chunks)
+        // For simplicity, we'll process one token at a time
+        // In production, you'd batch the prompt for efficiency
+
+        // Generate new tokens autoregressively
+        for _step in 0..self.config.max_new_tokens {
+            // Check if we've hit max sequence length
+            if generated_tokens.len() >= self.config.max_seq_len {
+                break;
+            }
+
+            // Get the last token to process
+            let current_token = generated_tokens[generated_tokens.len() - 1];
+
+            // Run inference for current token
+            let logits = self.forward_step(current_token)?;
+
+            // Sample next token
+            let next_token = sample_token(&logits, &self.config.sampling_strategy)?;
+
+            // Check for stop tokens
+            if self.config.stop_token_ids.contains(&(next_token as u32)) {
+                break;
+            }
+
+            // Add to sequence
+            generated_tokens.push(next_token as u32);
+        }
+
+        Ok(generated_tokens)
+    }
+
+    /// Single forward pass for one token
+    fn forward_step(&mut self, token_id: u32) -> Result<Vec<f32>> {
+        // Convert token ID to bytes for session input
+        let token_f32 = token_id as f32;
+        let token_bytes = token_f32.to_le_bytes().to_vec();
+
+        // Set token as input (input index 0)
+        self.session.set_input(0, &token_bytes)?;
+
+        // Run inference
+        self.session.run()?;
+
+        // Get output logits
+        // Assuming vocab_size logits per position
+        let vocab_size = 32000; // Llama-2 default, should be configurable
+        let mut output_bytes = vec![0u8; vocab_size * 4]; // f32 = 4 bytes
+        self.session.get_output(0, &mut output_bytes)?;
+
+        // Convert bytes to f32 logits
+        let logits: Vec<f32> = output_bytes
+            .chunks_exact(4)
+            .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+            .collect();
+
+        Ok(logits)
+    }
+
+    /// Get the current KV cache (if enabled)
+    pub fn kv_cache(&self) -> Option<&KVCache> {
+        self.kv_cache.as_ref()
+    }
+
+    /// Get mutable reference to KV cache
+    pub fn kv_cache_mut(&mut self) -> Option<&mut KVCache> {
+        self.kv_cache.as_mut()
+    }
+
+    /// Clear the KV cache
+    pub fn clear_cache(&mut self) {
+        if let Some(ref mut cache) = self.kv_cache {
+            cache.clear();
+        }
+    }
+
+    /// Get generation statistics
+    pub fn stats(&self) -> GenerationStats {
+        GenerationStats {
+            kv_cache_enabled: self.kv_cache.is_some(),
+            kv_cache_memory: self
+                .kv_cache
+                .as_ref()
+                .map(|c| c.memory_usage())
+                .unwrap_or(0),
+            kv_cache_seq_len: self.kv_cache.as_ref().map(|c| c.len()).unwrap_or(0),
+        }
+    }
+}
+
+/// Generation statistics
+#[derive(Debug, Clone)]
+pub struct GenerationStats {
+    pub kv_cache_enabled: bool,
+    pub kv_cache_memory: usize,
+    pub kv_cache_seq_len: usize,
+}
+
+impl GenerationStats {
+    /// Format memory usage as human-readable string
+    pub fn format_memory(&self) -> String {
+        let mb = self.kv_cache_memory as f64 / (1024.0 * 1024.0);
+        format!("{:.2} MB", mb)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_generation_config_default() {
+        let config = GenerationConfig::default();
+        assert_eq!(config.max_new_tokens, 50);
+        assert_eq!(config.max_seq_len, 2048);
+        assert!(config.use_kv_cache);
+        assert!(config.stop_token_ids.contains(&2));
+    }
+
+    #[test]
+    fn test_generation_config_custom() {
+        let config = GenerationConfig {
+            max_new_tokens: 100,
+            max_seq_len: 4096,
+            sampling_strategy: SamplingStrategy::TopK {
+                k: 50,
+                temperature: 0.8,
+            },
+            stop_token_ids: vec![2, 3],
+            use_kv_cache: false,
+        };
+
+        assert_eq!(config.max_new_tokens, 100);
+        assert_eq!(config.max_seq_len, 4096);
+        assert!(!config.use_kv_cache);
+    }
+
+    #[test]
+    fn test_generation_stats_format_memory() {
+        let stats = GenerationStats {
+            kv_cache_enabled: true,
+            kv_cache_memory: 1024 * 1024 * 5, // 5 MB
+            kv_cache_seq_len: 100,
+        };
+
+        let formatted = stats.format_memory();
+        assert!(formatted.contains("5.00"));
+        assert!(formatted.contains("MB"));
+    }
+}

@@ -1,0 +1,25 @@
+[package]
+name = "rullur-api"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rullur-core = { path = "../rullur-core" }
+rullur-executor = { path = "../rullur-executor" }
+rullur-model-loader = { path = "../rullur-model-loader" }
+
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+axum = { workspace = true }
+tower = { workspace = true }
+tower-http = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+uuid = { workspace = true }
+tokenizers = { workspace = true }
+parking_lot = { workspace = true }

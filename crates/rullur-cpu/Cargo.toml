@@ -1,0 +1,25 @@
+[package]
+name = "rullur-cpu"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rullur-core = { path = "../rullur-core" }
+rullur-micro-ops = { path = "../rullur-micro-ops" }
+
+# Array operations
+ndarray = { workspace = true }
+
+# Parallelization
+rayon = { workspace = true }
+parking_lot = { workspace = true }
+
+# Error handling
+thiserror = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+approx = { workspace = true }

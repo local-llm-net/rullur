@@ -1,0 +1,108 @@
+[package]
+name = "rullur"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rullur-core = { path = "crates/rullur-core" }
+rullur-micro-ops = { path = "crates/rullur-micro-ops" }
+rullur-cpu = { path = "crates/rullur-cpu" }
+rullur-model-loader = { path = "crates/rullur-model-loader" }
+rullur-decomposer = { path = "crates/rullur-decomposer" }
+rullur-executor = { path = "crates/rullur-executor" }
+rullur-format = { path = "crates/rullur-format" }
+
+[dev-dependencies]
+criterion = { workspace = true }
+tempfile = "3.10"
+safetensors = "0.4"
+
+[workspace]
+resolver = "2"
+members = [
+    # Phase 1 crates
+    "crates/rullur-core",
+    "crates/rullur-micro-ops",
+    "crates/rullur-cuda",
+    "crates/rullur-cpu",
+    "crates/rullur-model-loader",
+    "crates/rullur-decomposer",
+    "crates/rullur-executor",
+    "crates/rullur-api",
+
+    # Phase 2 crates
+    "crates/rullur-format",
+    "crates/rullur-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["Rullur Contributors"]
+license = "Apache-2.0"
+repository = "https://github.com/yourusername/rullur"
+
+[workspace.dependencies]
+# Serialization
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+bincode = "1.3"
+
+# Error handling
+thiserror = "1.0"
+anyhow = "1.0"
+
+# Async runtime
+tokio = { version = "1.35", features = ["full"] }
+async-trait = "0.1"
+
+# HTTP server
+axum = "0.7"
+tower = "0.4"
+tower-http = { version = "0.5", features = ["trace", "cors"] }
+
+# Metrics and observability
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+prometheus = "0.13"
+
+# Utilities
+uuid = { version = "1.6", features = ["v4", "serde"] }
+dashmap = "5.5"
+parking_lot = "0.12"
+memmap2 = "0.9"
+
+# CPU backend dependencies
+rayon = "1.8"
+ndarray = "0.15"
+
+# CUDA bindings (will be added in rullur-cuda)
+# cuda-sys = { version = "0.3", optional = true }
+
+# Tokenizers
+tokenizers = "0.15"
+
+# Testing
+criterion = { version = "0.5", features = ["html_reports"] }
+proptest = "1.4"
+approx = "0.4"
+
+[profile.dev]
+opt-level = 1
+debug = true
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+
+[profile.bench]
+inherits = "release"
+
+[[bench]]
+name = "format_comparison"
+harness = false

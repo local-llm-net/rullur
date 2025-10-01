@@ -1,0 +1,16 @@
+[package]
+name = "rullur-decomposer"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rullur-core = { path = "../rullur-core" }
+rullur-micro-ops = { path = "../rullur-micro-ops" }
+rullur-model-loader = { path = "../rullur-model-loader" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# For testing decomposition correctness
