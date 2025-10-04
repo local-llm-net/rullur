@@ -1,0 +1,100 @@
+# Rullur Model Configuration
+# This file specifies how to load and serve a language model
+
+[model]
+# Model name (used in API responses)
+name = "llama-2-7b"
+
+# Model architecture type
+# Options: "llama", "mistral", "mixtral", "phi", "gemma", "qwen"
+architecture = "llama"
+
+# Model size preset
+# Options: "7b", "13b", "70b", "custom"
+# If "custom", you must specify all parameters in [model.params]
+size = "7b"
+
+[model.params]
+# Custom model parameters (optional if using a preset size)
+# Uncomment and modify these if size = "custom"
+# num_layers = 32
+# hidden_size = 4096
+# intermediate_size = 11008
+# num_heads = 32
+# num_kv_heads = 32
+# vocab_size = 32000
+# max_seq_len = 4096
+# rope_theta = 10000.0
+# rms_norm_eps = 1e-5
+
+[weights]
+# Path to model weights file
+# Supported formats: .safetensors, .rullur
+path = "/path/to/model/llama-2-7b.safetensors"
+
+# Weight loading method
+# Options: "safetensors", "rullur", "rullur_mmap"
+# - "safetensors": Load from SafeTensors format
+# - "rullur": Load from .rullur format (standard loading with validation)
+# - "rullur_mmap": Load from .rullur format with memory mapping (fastest, zero-copy)
+format = "safetensors"
+
+# Optional: Quantization configuration
+# [weights.quantization]
+# enabled = false
+# method = "gptq"  # Options: "gptq", "awq"
+# bits = 4         # Options: 4, 8
+# group_size = 128
+
+[tokenizer]
+# Path to tokenizer file (HuggingFace tokenizers format)
+path = "/path/to/tokenizer/tokenizer.json"
+
+[runtime]
+# Backend to use for inference
+# Options: "cpu", "cuda", "auto"
+# - "cpu": Use CPU backend (always available)
+# - "cuda": Use CUDA backend (requires CUDA support)
+# - "auto": Auto-detect (tries CUDA, falls back to CPU)
+backend = "auto"
+
+# Maximum batch size for inference
+max_batch_size = 8
+
+# Maximum sequence length for generation
+max_seq_len = 2048
+
+# Enable KV cache (highly recommended)
+use_kv_cache = true
+
+[server]
+# HTTP server host
+host = "0.0.0.0"
+
+# HTTP server port
+port = 8000
+
+# Enable CORS for cross-origin requests
+enable_cors = true
+
+# Log level
+# Options: "trace", "debug", "info", "warn", "error"
+log_level = "info"
+
+[generation]
+# Default generation parameters (can be overridden per request)
+
+# Default maximum tokens to generate
+default_max_tokens = 512
+
+# Default temperature
+default_temperature = 0.7
+
+# Default top-p (nucleus sampling)
+default_top_p = 0.9
+
+# Default top-k
+default_top_k = 50
+
+# Stop tokens (EOS token ID)
+stop_token_ids = [2]

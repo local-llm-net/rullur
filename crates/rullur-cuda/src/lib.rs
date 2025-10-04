@@ -39,6 +39,10 @@ pub mod awq;
 pub mod tensor_cores;
 pub mod flash_attention_v2;
 
+// Advanced memory management
+pub mod paged_attention;
+pub mod gptq_kernels;
+
 pub use flash_attention::{FlashAttention, FlashAttentionConfig};
 pub use fused::{FusedGemmBiasGelu, LayerNorm, RmsNorm};
 pub use rope::{RoPE, RoPECache};
@@ -52,6 +56,12 @@ pub use tensor_cores::{
 
 // Flash Attention V2 exports
 pub use flash_attention_v2::{FlashAttentionV2, FlashAttentionV2Config, FlashAttentionComparison};
+
+// PagedAttention exports
+pub use paged_attention::PagedAttention;
+
+// GPTQ exports
+pub use gptq_kernels::{GptqDequantizeInt4, GptqDequantizeInt8, GptqGemmInt4};
 
 use std::ffi::CStr;
 use std::fmt;

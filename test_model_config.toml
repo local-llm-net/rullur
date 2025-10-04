@@ -1,0 +1,38 @@
+# Test Configuration for Weight Loading Validation
+# This is a minimal configuration for testing weight loading
+
+[model]
+name = "llama-2-test"
+architecture = "llama"
+size = "7b"
+
+[weights]
+# Update this path to point to your model weights
+# For testing, you can use:
+# - TinyLlama-1.1B (small, easy to download): https://huggingface.co/TinyLlama/TinyLlama-1.1B-Chat-v1.0
+# - LLaMA-2-7B (if you have access): https://huggingface.co/meta-llama/Llama-2-7b-hf
+path = "/tmp/model.safetensors"
+format = "safetensors"
+
+[tokenizer]
+# Update this path to point to your tokenizer
+path = "/tmp/tokenizer.json"
+
+[runtime]
+backend = "cpu"  # Use CPU for testing
+max_batch_size = 1
+max_seq_len = 512
+use_kv_cache = true
+
+[server]
+host = "127.0.0.1"
+port = 8001  # Different port for testing
+enable_cors = false
+log_level = "debug"  # Verbose logging for testing
+
+[generation]
+default_max_tokens = 50
+default_temperature = 0.7
+default_top_p = 0.9
+default_top_k = 50
+stop_token_ids = [2]

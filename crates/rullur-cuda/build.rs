@@ -30,6 +30,8 @@ fn main() {
     println!("cargo:rerun-if-changed=src/vision_kernels.cu");
     println!("cargo:rerun-if-changed=src/multimodal_kernels.cu");
     println!("cargo:rerun-if-changed=src/tensor_cores.cu");
+    println!("cargo:rerun-if-changed=src/paged_attention.cu");
+    println!("cargo:rerun-if-changed=src/gptq_kernels.cu");
 }
 
 fn has_cuda() -> bool {
@@ -98,6 +100,8 @@ fn compile_cuda_kernels(cuda_path: &PathBuf) {
         "vision_kernels",
         "multimodal_kernels",
         "tensor_cores",
+        "paged_attention",
+        "gptq_kernels",
     ];
 
     let mut object_files = Vec::new();

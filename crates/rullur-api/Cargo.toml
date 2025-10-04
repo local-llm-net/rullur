@@ -10,16 +10,39 @@ repository.workspace = true
 rullur-core = { path = "../rullur-core" }
 rullur-executor = { path = "../rullur-executor" }
 rullur-model-loader = { path = "../rullur-model-loader" }
+rullur-decomposer = { path = "../rullur-decomposer" }
+rullur-cpu = { path = "../rullur-cpu" }
+rullur-cuda = { path = "../rullur-cuda", optional = true }
+rullur-format = { path = "../rullur-format" }
 
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
-axum = { workspace = true }
+axum = { workspace = true, features = ["ws", "macros"] }
 tower = { workspace = true }
-tower-http = { workspace = true }
+tower-http = { workspace = true, features = ["cors", "trace"] }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
-uuid = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
+uuid = { workspace = true, features = ["v4"] }
 tokenizers = { workspace = true }
 parking_lot = { workspace = true }
+clap = { version = "4.5", features = ["derive"] }
+futures = "0.3"
+toml = "0.8"
+safetensors = "0.4"
+
+# Optional high-performance allocators
+mimalloc = { version = "0.1", optional = true }
+jemallocator = { version = "0.5", optional = true }
+
+[features]
+default = ["jemalloc"]
+cuda = ["rullur-cuda"]
+# High-performance memory allocators
+mimalloc = ["dep:mimalloc"]
+jemalloc = ["dep:jemallocator"]
+
+[[bin]]
+name = "rullur-server"
+path = "src/bin/rullur-server.rs"

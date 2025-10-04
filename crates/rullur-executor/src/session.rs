@@ -80,6 +80,17 @@ impl InferenceSession {
     pub fn graph(&self) -> &ComputeGraph {
         &self.graph
     }
+
+    /// Set tensor data for a specific tensor ID
+    /// This is primarily used for loading model weights
+    pub fn set_tensor_data(&self, tensor_id: TensorId, data: &[u8]) -> Result<()> {
+        self.executor.copy_to_device(tensor_id, data)
+    }
+
+    /// Get tensor data for a specific tensor ID
+    pub fn get_tensor_data(&self, tensor_id: TensorId, data: &mut [u8]) -> Result<()> {
+        self.executor.copy_from_device(tensor_id, data)
+    }
 }
 
 impl Drop for InferenceSession {

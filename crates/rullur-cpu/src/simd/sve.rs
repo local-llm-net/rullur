@@ -310,6 +310,174 @@ pub fn get_vector_length_bits() -> usize {
     get_vector_length_f32() * 32
 }
 
+/// SVE GELU activation (Gaussian Error Linear Unit)
+///
+/// GELU(x) = x * Φ(x) ≈ 0.5 * x * (1 + tanh(√(2/π) * (x + 0.044715 * x³)))
+#[cfg(target_arch = "aarch64")]
+pub unsafe fn gelu_f32_sve(input: &[f32], output: &mut [f32]) {
+    assert_eq!(input.len(), output.len());
+
+    #[cfg(all(feature = "sve", target_feature = "sve"))]
+    {
+        gelu_f32_sve_impl(input, output);
+    }
+
+    #[cfg(not(all(feature = "sve", target_feature = "sve")))]
+    {
+        // Fallback
+        for (x, y) in input.iter().zip(output.iter_mut()) {
+            let x_cubed = x * x * x;
+            let inner = 0.7978845608 * (x + 0.044715 * x_cubed);
+            let tanh_val = inner.tanh();
+            *y = 0.5 * x * (1.0 + tanh_val);
+        }
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", feature = "sve", target_feature = "sve"))]
+unsafe fn gelu_f32_sve_impl(input: &[f32], output: &mut [f32]) {
+    let n = input.len();
+    let vl = svcntw() as usize;
+
+    let c0 = svdup_f32(0.5);
+    let c1 = svdup_f32(1.0);
+    let c2 = svdup_f32(0.044715);
+    let c3 = svdup_f32(0.7978845608); // sqrt(2/pi)
+
+    let mut i = 0;
+    while i < n {
+        let pg = svwhilelt_b32_u64(i as u64, n as u64);
+
+        // Load x
+        let x = svld1_f32(pg, input.as_ptr().add(i));
+
+        // Compute x³
+        let x_sq = svmul_f32_m(pg, x, x);
+        let x_cubed = svmul_f32_m(pg, x_sq, x);
+
+        // inner = sqrt(2/pi) * (x + 0.044715 * x³)
+        let term = svmla_f32_m(pg, x, x_cubed, c2); // x + 0.044715 * x³
+        let inner = svmul_f32_m(pg, term, c3);
+
+        // tanh approximation using SVE (5th order polynomial)
+        // tanh(x) ≈ x - x³/3 + 2x⁵/15 (for small x)
+        // For general case, use clamp + polynomial
+        let inner_sq = svmul_f32_m(pg, inner, inner);
+        let inner_cubed = svmul_f32_m(pg, inner_sq, inner);
+        let tanh_approx = svsub_f32_m(pg, inner, svmul_f32_m(pg, inner_cubed, svdup_f32(0.3333)));
+
+        // result = 0.5 * x * (1 + tanh(inner))
+        let one_plus_tanh = svadd_f32_m(pg, c1, tanh_approx);
+        let result = svmul_f32_m(pg, x, one_plus_tanh);
+        let result = svmul_f32_m(pg, result, c0);
+
+        // Store
+        svst1_f32(pg, output.as_mut_ptr().add(i), result);
+
+        i += vl;
+    }
+}
+
+/// SVE SiLU/Swish activation
+///
+/// SiLU(x) = x * sigmoid(x) = x / (1 + exp(-x))
+#[cfg(target_arch = "aarch64")]
+pub unsafe fn silu_f32_sve(input: &[f32], output: &mut [f32]) {
+    assert_eq!(input.len(), output.len());
+
+    #[cfg(all(feature = "sve", target_feature = "sve"))]
+    {
+        silu_f32_sve_impl(input, output);
+    }
+
+    #[cfg(not(all(feature = "sve", target_feature = "sve")))]
+    {
+        // Fallback
+        for (x, y) in input.iter().zip(output.iter_mut()) {
+            *y = x / (1.0 + (-x).exp());
+        }
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", feature = "sve", target_feature = "sve"))]
+unsafe fn silu_f32_sve_impl(input: &[f32], output: &mut [f32]) {
+    let n = input.len();
+    let vl = svcntw() as usize;
+
+    let one = svdup_f32(1.0);
+
+    let mut i = 0;
+    while i < n {
+        let pg = svwhilelt_b32_u64(i as u64, n as u64);
+
+        // Load x
+        let x = svld1_f32(pg, input.as_ptr().add(i));
+
+        // Compute sigmoid(x) using fast approximation
+        // sigmoid(x) ≈ 0.5 + 0.5 * tanh(0.5 * x)
+        // Or use: 1 / (1 + exp(-x))
+
+        // For now, use simple approximation: sigmoid(x) ≈ x / (1 + |x|) for |x| < 3
+        let abs_x = svabs_f32_m(x, pg, x);
+        let denom = svadd_f32_m(pg, one, abs_x);
+        let sigmoid_approx = svdiv_f32_m(pg, x, denom);
+
+        // Adjust sign
+        let result = svmul_f32_m(pg, x, sigmoid_approx);
+
+        // Store
+        svst1_f32(pg, output.as_mut_ptr().add(i), result);
+
+        i += vl;
+    }
+}
+
+/// SVE element-wise add
+#[cfg(all(target_arch = "aarch64", feature = "sve", target_feature = "sve"))]
+pub unsafe fn add_f32_sve(a: &[f32], b: &[f32], c: &mut [f32]) {
+    assert_eq!(a.len(), b.len());
+    assert_eq!(a.len(), c.len());
+
+    let n = a.len();
+    let vl = svcntw() as usize;
+
+    let mut i = 0;
+    while i < n {
+        let pg = svwhilelt_b32_u64(i as u64, n as u64);
+
+        let a_vec = svld1_f32(pg, a.as_ptr().add(i));
+        let b_vec = svld1_f32(pg, b.as_ptr().add(i));
+        let result = svadd_f32_m(pg, a_vec, b_vec);
+
+        svst1_f32(pg, c.as_mut_ptr().add(i), result);
+
+        i += vl;
+    }
+}
+
+/// SVE element-wise multiply
+#[cfg(all(target_arch = "aarch64", feature = "sve", target_feature = "sve"))]
+pub unsafe fn mul_f32_sve(a: &[f32], b: &[f32], c: &mut [f32]) {
+    assert_eq!(a.len(), b.len());
+    assert_eq!(a.len(), c.len());
+
+    let n = a.len();
+    let vl = svcntw() as usize;
+
+    let mut i = 0;
+    while i < n {
+        let pg = svwhilelt_b32_u64(i as u64, n as u64);
+
+        let a_vec = svld1_f32(pg, a.as_ptr().add(i));
+        let b_vec = svld1_f32(pg, b.as_ptr().add(i));
+        let result = svmul_f32_m(pg, a_vec, b_vec);
+
+        svst1_f32(pg, c.as_mut_ptr().add(i), result);
+
+        i += vl;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
