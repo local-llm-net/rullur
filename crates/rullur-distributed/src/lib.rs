@@ -54,11 +54,19 @@ pub mod nng_backend;
 pub mod tensor_parallel;
 pub mod attention;
 
+// NCCL backend (optional - requires CUDA)
+#[cfg(feature = "cuda")]
+pub mod nccl_backend;
+
 pub use backend::{
     BackendConfig, CollectiveOp, DistributedBackend, ProcessGroup,
 };
 pub use tensor::{Device, DistributedTensor};
 pub use nng_backend::NngBackend;
+
+#[cfg(feature = "cuda")]
+pub use nccl_backend::NcclBackend;
+
 pub use tensor_parallel::{ColumnParallelLinear, RowParallelLinear, ParallelEmbedding};
 pub use attention::TensorParallelAttention;
 

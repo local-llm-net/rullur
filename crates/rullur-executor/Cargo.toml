@@ -17,6 +17,8 @@ tokio = { workspace = true }
 rand = { workspace = true }
 ndarray = { workspace = true }
 serde_json = { workspace = true }
+regex = "1.10"
+serde = { workspace = true }
 
 [dev-dependencies]
 rullur-cpu = { path = "../rullur-cpu" }

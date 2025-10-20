@@ -284,17 +284,16 @@ impl InferenceEngine {
         messages: Vec<crate::models::ChatMessage>,
         params: SamplingParams,
     ) -> ApiResult<(String, usize, usize)> {
-        // Format messages into a single prompt
-        let mut prompt = String::new();
-        for msg in &messages {
-            match msg.role.as_str() {
-                "system" => prompt.push_str(&format!("System: {}\n", msg.content)),
-                "user" => prompt.push_str(&format!("User: {}\n", msg.content)),
-                "assistant" => prompt.push_str(&format!("Assistant: {}\n", msg.content)),
-                _ => {}
-            }
-        }
-        prompt.push_str("Assistant:");
+        // Auto-detect chat template from model name
+        let template = crate::chat_template::ChatTemplate::from_model(&self.model_name)
+            .unwrap_or_else(|_| {
+                // Fallback to LLaMA-2 if detection fails
+                tracing::warn!("Could not auto-detect chat template, using LLaMA-2 format as fallback");
+                crate::chat_template::ChatTemplate::llama2()
+            });
+
+        // Apply template to format messages
+        let prompt = template.apply(&messages)?;
 
         // Generate
         let (outputs, prompt_tokens, _) = self.generate(prompt, params).await?;

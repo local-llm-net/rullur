@@ -228,6 +228,7 @@ mod tests {
             max_seq_len: 128,
             rope_theta: 10000.0,
             rms_norm_eps: 1e-5,
+            sliding_window: None,
         };
 
         let model = LlamaModel::new(metadata.clone());

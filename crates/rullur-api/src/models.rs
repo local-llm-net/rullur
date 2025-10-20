@@ -53,6 +53,14 @@ pub struct CompletionRequest {
     /// User identifier
     #[serde(default)]
     pub user: Option<String>,
+
+    /// Regex constraint for structured generation (SGLang-style)
+    #[serde(default)]
+    pub regex: Option<String>,
+
+    /// JSON schema constraint for structured generation
+    #[serde(default)]
+    pub json_schema: Option<serde_json::Value>,
 }
 
 /// Prompt input (can be string or list of strings)
@@ -123,15 +131,42 @@ pub struct ChatCompletionRequest {
 
     #[serde(default)]
     pub user: Option<String>,
+
+    /// Regex constraint for structured generation (SGLang-style)
+    #[serde(default)]
+    pub regex: Option<String>,
+
+    /// JSON schema constraint for structured generation
+    #[serde(default)]
+    pub json_schema: Option<serde_json::Value>,
+
+    /// Functions available for the model to call (OpenAI-compatible)
+    #[serde(default)]
+    pub functions: Option<Vec<crate::function_calling::FunctionDefinition>>,
+
+    /// Controls how functions are called
+    #[serde(default)]
+    pub function_call: Option<crate::function_calling::FunctionCallMode>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct ChatMessage {
     pub role: String,
     pub content: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+
+    /// Function call (for function calling support)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub function_call: Option<FunctionCall>,
+}
+
+/// Function call in a chat message
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FunctionCall {
+    pub name: String,
+    pub arguments: String, // JSON string
 }
 
 /// Chat completion response

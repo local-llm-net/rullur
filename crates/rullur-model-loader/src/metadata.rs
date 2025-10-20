@@ -34,6 +34,11 @@ pub struct ModelMetadata {
 
     /// RMS norm epsilon
     pub rms_norm_eps: f32,
+
+    /// Sliding window size for local attention (Mistral-specific)
+    /// None means full attention
+    #[serde(default)]
+    pub sliding_window: Option<usize>,
 }
 
 /// Supported model architectures
@@ -67,6 +72,7 @@ impl ModelMetadata {
             max_seq_len: 4096,
             rope_theta: 10000.0,
             rms_norm_eps: 1e-5,
+            sliding_window: None,
         }
     }
 
@@ -83,6 +89,7 @@ impl ModelMetadata {
             max_seq_len: 4096,
             rope_theta: 10000.0,
             rms_norm_eps: 1e-5,
+            sliding_window: None,
         }
     }
 
@@ -99,6 +106,41 @@ impl ModelMetadata {
             max_seq_len: 4096,
             rope_theta: 10000.0,
             rms_norm_eps: 1e-5,
+            sliding_window: None,
+        }
+    }
+
+    /// Create metadata for Mistral 7B v0.1
+    pub fn mistral_7b() -> Self {
+        Self {
+            architecture: ModelArchitecture::Mistral,
+            num_layers: 32,
+            hidden_size: 4096,
+            intermediate_size: 14336,
+            num_heads: 32,
+            num_kv_heads: 8, // GQA
+            vocab_size: 32000,
+            max_seq_len: 32768, // Extended context
+            rope_theta: 10000.0,
+            rms_norm_eps: 1e-5,
+            sliding_window: Some(4096), // 4k sliding window
+        }
+    }
+
+    /// Create metadata for Mistral 7B v0.3 (updated version)
+    pub fn mistral_7b_v0_3() -> Self {
+        Self {
+            architecture: ModelArchitecture::Mistral,
+            num_layers: 32,
+            hidden_size: 4096,
+            intermediate_size: 14336,
+            num_heads: 32,
+            num_kv_heads: 8, // GQA
+            vocab_size: 32768, // Extended vocab
+            max_seq_len: 32768,
+            rope_theta: 1000000.0, // Extended RoPE theta
+            rms_norm_eps: 1e-5,
+            sliding_window: Some(4096),
         }
     }
 
@@ -115,6 +157,16 @@ impl ModelMetadata {
     /// Get KV head dimension for GQA
     pub fn kv_head_dim(&self) -> usize {
         self.hidden_size / self.num_heads
+    }
+
+    /// Check if this model uses sliding window attention
+    pub fn uses_sliding_window(&self) -> bool {
+        self.sliding_window.is_some()
+    }
+
+    /// Get sliding window size (returns max_seq_len if no sliding window)
+    pub fn get_attention_window(&self) -> usize {
+        self.sliding_window.unwrap_or(self.max_seq_len)
     }
 }
 

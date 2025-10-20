@@ -17,6 +17,9 @@ pub enum ApiError {
     #[error("Model not found: {0}")]
     ModelNotFound(String),
 
+    #[error("Invalid model: {0}")]
+    InvalidModel(String),
+
     #[error("Inference error: {0}")]
     InferenceError(String),
 
@@ -55,6 +58,7 @@ impl IntoResponse for ApiError {
         let (status, error_type) = match &self {
             ApiError::InvalidRequest(_) => (StatusCode::BAD_REQUEST, "invalid_request_error"),
             ApiError::ModelNotFound(_) => (StatusCode::NOT_FOUND, "model_not_found_error"),
+            ApiError::InvalidModel(_) => (StatusCode::BAD_REQUEST, "invalid_model_error"),
             ApiError::InferenceError(_) => (StatusCode::INTERNAL_SERVER_ERROR, "inference_error"),
             ApiError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
             ApiError::ServiceUnavailable(_) => {

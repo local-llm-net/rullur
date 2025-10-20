@@ -14,6 +14,7 @@ pub mod speculative;
 pub mod lora;
 pub mod streaming;
 pub mod paged_attention;
+pub mod structured_generation;
 
 pub use executor::Executor;
 pub use session::InferenceSession;
@@ -35,4 +36,7 @@ pub use lora::{
 pub use streaming::{
     StreamConfig, StreamStatus, StreamToken, StreamingGenerator,
     StreamingGeneratorBuilder, TokenStats, collect_stream, print_stream,
+};
+pub use structured_generation::{
+    ConstraintType, StructuredGenerator, Vocabulary,
 };

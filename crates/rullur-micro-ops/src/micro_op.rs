@@ -85,6 +85,16 @@ pub enum MicroOpType {
         ring_size: usize,
     },
 
+    /// Sliding Window Attention (Mistral-style)
+    /// Each token attends to the previous window_size tokens
+    SlidingWindowAttention {
+        num_heads: usize,
+        head_dim: usize,
+        seq_len: usize,
+        window_size: usize,
+        causal: bool,
+    },
+
     // ==========================================
     // ACTIVATION OPS
     // ==========================================

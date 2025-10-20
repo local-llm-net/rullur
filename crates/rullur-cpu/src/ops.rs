@@ -203,6 +203,33 @@ pub fn embedding_lookup_f32(
     Ok(output)
 }
 
+/// Elementwise binary operation
+pub fn elementwise_binary_f32(
+    a: ArrayView2<f32>,
+    b: ArrayView2<f32>,
+    op: rullur_micro_ops::BinaryOp,
+) -> Result<Array2<f32>> {
+    use rullur_micro_ops::BinaryOp;
+
+    // Validate shapes match
+    if a.dim() != b.dim() {
+        return Err(RullurError::Backend(format!(
+            "Elementwise operation requires matching shapes: got {:?} and {:?}",
+            a.dim(),
+            b.dim()
+        )));
+    }
+
+    let result = match op {
+        BinaryOp::Add => &a.to_owned() + &b.to_owned(),
+        BinaryOp::Sub => &a.to_owned() - &b.to_owned(),
+        BinaryOp::Mul => &a.to_owned() * &b.to_owned(),
+        BinaryOp::Div => &a.to_owned() / &b.to_owned(),
+    };
+
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,5 +312,37 @@ mod tests {
         let output = attention_f32(q.view(), k.view(), v.view(), false);
 
         assert_eq!(output.dim(), (seq_len, head_dim));
+    }
+
+    #[test]
+    fn test_elementwise_add() {
+        use rullur_micro_ops::BinaryOp;
+
+        let a = Array2::from_shape_vec((2, 2), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        let b = Array2::from_shape_vec((2, 2), vec![5.0, 6.0, 7.0, 8.0]).unwrap();
+
+        let result = elementwise_binary_f32(a.view(), b.view(), BinaryOp::Add).unwrap();
+
+        // Expected: [[6, 8], [10, 12]]
+        assert_eq!(result[[0, 0]], 6.0);
+        assert_eq!(result[[0, 1]], 8.0);
+        assert_eq!(result[[1, 0]], 10.0);
+        assert_eq!(result[[1, 1]], 12.0);
+    }
+
+    #[test]
+    fn test_elementwise_mul() {
+        use rullur_micro_ops::BinaryOp;
+
+        let a = Array2::from_shape_vec((2, 2), vec![2.0, 3.0, 4.0, 5.0]).unwrap();
+        let b = Array2::from_shape_vec((2, 2), vec![2.0, 2.0, 2.0, 2.0]).unwrap();
+
+        let result = elementwise_binary_f32(a.view(), b.view(), BinaryOp::Mul).unwrap();
+
+        // Expected: [[4, 6], [8, 10]]
+        assert_eq!(result[[0, 0]], 4.0);
+        assert_eq!(result[[0, 1]], 6.0);
+        assert_eq!(result[[1, 0]], 8.0);
+        assert_eq!(result[[1, 1]], 10.0);
     }
 }

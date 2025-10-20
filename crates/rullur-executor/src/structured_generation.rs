@@ -1,0 +1,518 @@
+//! Structured generation with constraints
+//!
+//! This module provides constrained text generation capabilities, allowing
+//! generation to follow specific patterns (regex, JSON schema, etc.).
+//!
+//! This is inspired by SGLang's structured generation features.
+
+use regex::Regex;
+use serde_json::Value as JsonValue;
+use std::collections::HashSet;
+use std::sync::Arc;
+
+/// Constraint type for structured generation
+#[derive(Clone)]
+pub enum ConstraintType {
+    /// Generate text matching a regex pattern
+    Regex(Arc<Regex>),
+
+    /// Generate valid JSON matching a schema
+    JsonSchema(JsonValue),
+
+    /// Custom validator function
+    Custom(Arc<dyn Fn(&str) -> bool + Send + Sync>),
+
+    /// No constraints (free generation)
+    None,
+}
+
+impl std::fmt::Debug for ConstraintType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Regex(r) => write!(f, "Regex({})", r.as_str()),
+            Self::JsonSchema(_) => write!(f, "JsonSchema(...)"),
+            Self::Custom(_) => write!(f, "Custom(...)"),
+            Self::None => write!(f, "None"),
+        }
+    }
+}
+
+/// Structured generator that applies constraints during generation
+pub struct StructuredGenerator {
+    /// Constraint to enforce
+    constraint: ConstraintType,
+
+    /// Tokenizer vocabulary for validation
+    vocab: Arc<Vocabulary>,
+
+    /// Maximum retries for finding valid tokens
+    max_retries: usize,
+}
+
+/// Simplified vocabulary interface for token validation
+pub struct Vocabulary {
+    /// Token ID to string mapping
+    pub id_to_token: Vec<String>,
+
+    /// String to token ID mapping
+    pub token_to_id: std::collections::HashMap<String, u32>,
+}
+
+impl Vocabulary {
+    /// Create a new vocabulary
+    pub fn new(tokens: Vec<String>) -> Self {
+        let token_to_id = tokens
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.clone(), i as u32))
+            .collect();
+
+        Self {
+            id_to_token: tokens,
+            token_to_id,
+        }
+    }
+
+    /// Get vocabulary size
+    pub fn size(&self) -> usize {
+        self.id_to_token.len()
+    }
+
+    /// Get token string from ID
+    pub fn id_to_str(&self, id: u32) -> Option<&str> {
+        self.id_to_token.get(id as usize).map(|s| s.as_str())
+    }
+
+    /// Get token ID from string
+    pub fn str_to_id(&self, token: &str) -> Option<u32> {
+        self.token_to_id.get(token).copied()
+    }
+}
+
+impl StructuredGenerator {
+    /// Create a new structured generator
+    pub fn new(constraint: ConstraintType, vocab: Arc<Vocabulary>) -> Self {
+        Self {
+            constraint,
+            vocab,
+            max_retries: 1000,
+        }
+    }
+
+    /// Create generator with regex constraint
+    pub fn with_regex(pattern: &str, vocab: Arc<Vocabulary>) -> Result<Self, regex::Error> {
+        let regex = Regex::new(pattern)?;
+        Ok(Self::new(ConstraintType::Regex(Arc::new(regex)), vocab))
+    }
+
+    /// Create generator with JSON schema constraint
+    pub fn with_json_schema(schema: JsonValue, vocab: Arc<Vocabulary>) -> Self {
+        Self::new(ConstraintType::JsonSchema(schema), vocab)
+    }
+
+    /// Get valid next tokens given current partial output
+    ///
+    /// This is the core method that determines which tokens can be appended
+    /// while maintaining constraint validity.
+    pub fn get_valid_tokens(&self, partial: &str) -> Vec<u32> {
+        match &self.constraint {
+            ConstraintType::Regex(regex) => self.get_regex_valid_tokens(regex, partial),
+            ConstraintType::JsonSchema(schema) => self.get_json_valid_tokens(schema, partial),
+            ConstraintType::Custom(validator) => self.get_custom_valid_tokens(validator, partial),
+            ConstraintType::None => (0..self.vocab.size() as u32).collect(),
+        }
+    }
+
+    /// Get tokens valid for regex constraint
+    fn get_regex_valid_tokens(&self, regex: &Regex, partial: &str) -> Vec<u32> {
+        let mut valid = Vec::new();
+
+        // Try each token in vocabulary
+        for token_id in 0..self.vocab.size() as u32 {
+            if let Some(token_str) = self.vocab.id_to_str(token_id) {
+                let candidate = format!("{}{}", partial, token_str);
+
+                // Check if candidate matches regex OR could be a prefix
+                if regex.is_match(&candidate) || self.is_regex_prefix(&candidate, regex) {
+                    valid.push(token_id);
+                }
+            }
+        }
+
+        valid
+    }
+
+    /// Check if a string could be a valid prefix for the regex
+    fn is_regex_prefix(&self, partial: &str, regex: &Regex) -> bool {
+        // Simple heuristic: if we can extend it to match, it's a valid prefix
+        // This is conservative - we might reject some valid prefixes
+
+        // Try common suffixes to see if we can match
+        let test_suffixes = vec!["", " ", "a", "0", "}", "]", "\""];
+
+        for suffix in &test_suffixes {
+            let test = format!("{}{}", partial, suffix);
+            if regex.is_match(&test) {
+                return true;
+            }
+        }
+
+        // If partial is empty or very short, allow it
+        if partial.len() < 2 {
+            return true;
+        }
+
+        // Check if partial matches the start of the regex pattern
+        // This is a simplified check - full implementation would use regex internals
+        false
+    }
+
+    /// Get tokens valid for JSON schema constraint
+    fn get_json_valid_tokens(&self, _schema: &JsonValue, partial: &str) -> Vec<u32> {
+        let mut valid = Vec::new();
+
+        // Determine what's valid based on JSON parsing state
+        let json_state = self.analyze_json_state(partial);
+
+        for token_id in 0..self.vocab.size() as u32 {
+            if let Some(token_str) = self.vocab.id_to_str(token_id) {
+                let candidate = format!("{}{}", partial, token_str);
+
+                // Check if appending this token maintains valid JSON
+                if self.is_valid_json_continuation(&candidate, &json_state) {
+                    valid.push(token_id);
+                }
+            }
+        }
+
+        valid
+    }
+
+    /// Analyze current JSON parsing state
+    fn analyze_json_state(&self, partial: &str) -> JsonState {
+        // Track what JSON constructs are open
+        let mut state = JsonState {
+            in_object: false,
+            in_array: false,
+            in_string: false,
+            expecting_key: false,
+            expecting_value: false,
+            expecting_colon: false,
+            depth: 0,
+        };
+
+        let mut escape_next = false;
+
+        for ch in partial.chars() {
+            if escape_next {
+                escape_next = false;
+                continue;
+            }
+
+            match ch {
+                '"' if !state.in_string => {
+                    state.in_string = true;
+                }
+                '"' if state.in_string => {
+                    state.in_string = false;
+                    if state.expecting_key {
+                        state.expecting_key = false;
+                        state.expecting_colon = true;
+                    } else if state.expecting_value {
+                        state.expecting_value = false;
+                    }
+                }
+                '\\' if state.in_string => {
+                    escape_next = true;
+                }
+                '{' if !state.in_string => {
+                    state.depth += 1;
+                    state.in_object = true;
+                    state.expecting_key = true;
+                }
+                '}' if !state.in_string => {
+                    state.depth -= 1;
+                    state.in_object = state.depth > 0;
+                }
+                '[' if !state.in_string => {
+                    state.depth += 1;
+                    state.in_array = true;
+                    state.expecting_value = true;
+                }
+                ']' if !state.in_string => {
+                    state.depth -= 1;
+                    state.in_array = state.depth > 0;
+                }
+                ':' if !state.in_string && state.expecting_colon => {
+                    state.expecting_colon = false;
+                    state.expecting_value = true;
+                }
+                ',' if !state.in_string => {
+                    if state.in_object {
+                        state.expecting_key = true;
+                    } else if state.in_array {
+                        state.expecting_value = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        state
+    }
+
+    /// Check if a continuation maintains valid JSON
+    fn is_valid_json_continuation(&self, candidate: &str, state: &JsonState) -> bool {
+        // Try parsing as JSON
+        if let Ok(_) = serde_json::from_str::<JsonValue>(candidate) {
+            return true;
+        }
+
+        // Check if it's a valid partial JSON
+        // Allow if we're in the middle of constructing JSON
+        if state.in_string || state.depth > 0 {
+            // Still building, check basic validity
+            return self.is_valid_json_partial(candidate);
+        }
+
+        false
+    }
+
+    /// Check if a string is a valid JSON partial
+    fn is_valid_json_partial(&self, s: &str) -> bool {
+        // Basic checks for JSON validity
+        let mut depth = 0;
+        let mut in_string = false;
+        let mut escape_next = false;
+
+        for ch in s.chars() {
+            if escape_next {
+                escape_next = false;
+                continue;
+            }
+
+            match ch {
+                '"' if !in_string => in_string = true,
+                '"' if in_string => in_string = false,
+                '\\' if in_string => escape_next = true,
+                '{' | '[' if !in_string => depth += 1,
+                '}' | ']' if !in_string => {
+                    depth -= 1;
+                    if depth < 0 {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Valid partial if depth >= 0 (not more closes than opens)
+        depth >= 0
+    }
+
+    /// Get tokens valid for custom constraint
+    fn get_custom_valid_tokens(
+        &self,
+        validator: &Arc<dyn Fn(&str) -> bool + Send + Sync>,
+        partial: &str,
+    ) -> Vec<u32> {
+        let mut valid = Vec::new();
+
+        for token_id in 0..self.vocab.size() as u32 {
+            if let Some(token_str) = self.vocab.id_to_str(token_id) {
+                let candidate = format!("{}{}", partial, token_str);
+
+                if validator(&candidate) {
+                    valid.push(token_id);
+                }
+            }
+        }
+
+        valid
+    }
+
+    /// Apply logit mask to enforce constraints
+    ///
+    /// This modifies the logits to set invalid tokens to negative infinity,
+    /// ensuring sampling only picks valid tokens.
+    pub fn apply_logit_mask(&self, logits: &mut [f32], partial: &str) {
+        let valid_tokens = self.get_valid_tokens(partial);
+        let valid_set: HashSet<u32> = valid_tokens.into_iter().collect();
+
+        // Mask out invalid tokens
+        for (token_id, logit) in logits.iter_mut().enumerate() {
+            if !valid_set.contains(&(token_id as u32)) {
+                *logit = f32::NEG_INFINITY;
+            }
+        }
+    }
+
+    /// Check if generation is complete
+    pub fn is_complete(&self, output: &str) -> bool {
+        match &self.constraint {
+            ConstraintType::Regex(regex) => regex.is_match(output),
+            ConstraintType::JsonSchema(_) => {
+                // Complete if it's valid JSON and depth is 0
+                if let Ok(_) = serde_json::from_str::<JsonValue>(output) {
+                    let state = self.analyze_json_state(output);
+                    state.depth == 0 && !state.in_string
+                } else {
+                    false
+                }
+            }
+            ConstraintType::Custom(validator) => validator(output),
+            ConstraintType::None => false, // Never automatically complete
+        }
+    }
+}
+
+/// JSON parsing state
+#[derive(Debug, Clone)]
+struct JsonState {
+    in_object: bool,
+    in_array: bool,
+    in_string: bool,
+    expecting_key: bool,
+    expecting_value: bool,
+    expecting_colon: bool,
+    depth: i32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn create_test_vocab() -> Arc<Vocabulary> {
+        let tokens = vec![
+            "hello".to_string(),
+            "world".to_string(),
+            "123".to_string(),
+            "456".to_string(),
+            "{".to_string(),
+            "}".to_string(),
+            "\"".to_string(),
+            ":".to_string(),
+            ",".to_string(),
+            " ".to_string(),
+        ];
+        Arc::new(Vocabulary::new(tokens))
+    }
+
+    #[test]
+    fn test_vocab_basic() {
+        let vocab = create_test_vocab();
+        assert_eq!(vocab.size(), 10);
+        assert_eq!(vocab.id_to_str(0), Some("hello"));
+        assert_eq!(vocab.str_to_id("world"), Some(1));
+    }
+
+    #[test]
+    fn test_regex_constraint_simple() {
+        let vocab = create_test_vocab();
+        let generator = StructuredGenerator::with_regex(r"^\d+$", vocab).unwrap();
+
+        // Should only allow digits
+        let valid = generator.get_valid_tokens("");
+
+        // Tokens "123" and "456" should be valid (they're digits)
+        assert!(valid.contains(&2)); // "123"
+        assert!(valid.contains(&3)); // "456"
+
+        // Tokens "hello" and "world" should be invalid
+        assert!(!valid.contains(&0) || valid.is_empty()); // May be empty or exclude "hello"
+    }
+
+    #[test]
+    fn test_custom_constraint() {
+        let vocab = create_test_vocab();
+        let validator = Arc::new(|s: &str| s.len() <= 5);
+        let generator = StructuredGenerator::new(
+            ConstraintType::Custom(validator),
+            vocab,
+        );
+
+        let valid = generator.get_valid_tokens("");
+        assert!(!valid.is_empty()); // Should have some valid tokens
+
+        let valid_long = generator.get_valid_tokens("12345");
+        // After 5 chars, no more tokens should be valid
+        assert!(valid_long.is_empty() || valid_long.len() < valid.len());
+    }
+
+    #[test]
+    fn test_no_constraint() {
+        let vocab = create_test_vocab();
+        let generator = StructuredGenerator::new(ConstraintType::None, vocab.clone());
+
+        let valid = generator.get_valid_tokens("");
+        assert_eq!(valid.len(), vocab.size()); // All tokens valid
+    }
+
+    #[test]
+    fn test_json_state_analysis() {
+        let vocab = create_test_vocab();
+        let generator = StructuredGenerator::new(ConstraintType::None, vocab);
+
+        let state1 = generator.analyze_json_state("{");
+        assert_eq!(state1.depth, 1);
+        assert!(state1.in_object);
+
+        let state2 = generator.analyze_json_state(r#"{"key""#);
+        assert!(state2.expecting_colon);
+
+        let state3 = generator.analyze_json_state(r#"{"key":"#);
+        assert!(state3.expecting_value);
+    }
+
+    #[test]
+    fn test_json_partial_validation() {
+        let vocab = create_test_vocab();
+        let generator = StructuredGenerator::new(ConstraintType::None, vocab);
+
+        assert!(generator.is_valid_json_partial("{"));
+        assert!(generator.is_valid_json_partial(r#"{"key"#));
+        assert!(generator.is_valid_json_partial(r#"{"key":"value""#));
+        assert!(!generator.is_valid_json_partial("}{")); // More closes than opens
+    }
+
+    #[test]
+    fn test_completion_detection_regex() {
+        let vocab = create_test_vocab();
+        // Require exactly 3 digits
+        let generator = StructuredGenerator::with_regex(r"^\d{3}$", vocab).unwrap();
+
+        assert!(!generator.is_complete("12"));  // Too short
+        assert!(generator.is_complete("123"));  // Exactly 3 digits
+        assert!(generator.is_complete("456"));  // Exactly 3 digits
+        assert!(!generator.is_complete("1234")); // Too long
+        assert!(!generator.is_complete("hello")); // Not digits
+    }
+
+    #[test]
+    fn test_completion_detection_json() {
+        let vocab = create_test_vocab();
+        let schema = serde_json::json!({});
+        let generator = StructuredGenerator::with_json_schema(schema, vocab);
+
+        assert!(!generator.is_complete("{"));
+        assert!(!generator.is_complete(r#"{"key""#));
+        assert!(generator.is_complete(r#"{"key":"value"}"#));
+        assert!(generator.is_complete("{}"));
+    }
+
+    #[test]
+    fn test_logit_masking() {
+        let vocab = create_test_vocab();
+        let generator = StructuredGenerator::with_regex(r"^\d+$", vocab).unwrap();
+
+        let mut logits = vec![1.0; 10]; // All tokens initially have logit 1.0
+        generator.apply_logit_mask(&mut logits, "");
+
+        // Non-digit tokens should be masked (NEG_INFINITY)
+        assert_eq!(logits[0], f32::NEG_INFINITY); // "hello"
+        assert_eq!(logits[1], f32::NEG_INFINITY); // "world"
+
+        // Digit tokens might be valid (depends on implementation)
+        // At minimum, they shouldn't be NEG_INFINITY if they're valid
+    }
+}

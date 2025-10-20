@@ -189,6 +189,7 @@ pub async fn create_chat_completion(
                 role: "assistant".to_string(),
                 content: completion_text,
                 name: None,
+                function_call: None,
             },
             finish_reason: Some("stop".to_string()),
         }],

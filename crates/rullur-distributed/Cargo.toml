@@ -37,8 +37,15 @@ nng = "1.0"
 bytes = "1.5"
 futures = "0.3"
 
+# CUDA/NCCL for GPU-to-GPU communication (optional - requires NVIDIA GPUs)
+cudarc = { version = "0.12", features = ["nccl"], optional = true }
+
 # Tracing
 tracing = { workspace = true }
+
+[features]
+default = []
+cuda = ["cudarc"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util", "macros"] }
