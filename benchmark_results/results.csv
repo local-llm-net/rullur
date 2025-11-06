@@ -1,0 +1,11 @@
+benchmark,ttft_ms,tpot_ms,latency_ms,throughput_tok_s,memory_mb,input_len,output_len,batch_size,backend
+prefill_seq128_batch1,0.16,0.00,0.16,778575.59,100.00,128,128,1,cpu
+decode_seq128_batch1,0.00,0.11,14.40,8886.72,100.00,128,128,1,cpu
+e2e_in128_out128_batch1,0.16,0.12,14.77,8664.32,100.00,128,128,1,cpu
+multi_model_n2_batch1,6.45,0.05,12.90,20.00,170.00,128,128,1,cpu
+multi_model_n4_batch1,6.43,0.05,25.71,20.00,310.00,128,128,1,cpu
+multi_model_n8_batch1,6.41,0.05,51.30,20.00,590.00,128,128,1,cpu
+model_switching_overhead,0.01,0.00,0.01,0.00,0.00,128,128,1,cpu
+gemm_128x128_batch1,0.04,0.00,0.04,26431.52,0.00,128,128,1,cpu
+rmsnorm_1x128_batch128,0.00,0.00,0.00,214537.49,0.00,128,128,1,cpu
+memory_pool_100_allocs,0.01,0.00,0.01,16142284.55,0.00,128,128,1,cpu

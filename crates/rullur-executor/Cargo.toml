@@ -11,6 +11,7 @@ rullur-core = { path = "../rullur-core" }
 rullur-micro-ops = { path = "../rullur-micro-ops" }
 rullur-decomposer = { path = "../rullur-decomposer" }
 rullur-model-loader = { path = "../rullur-model-loader" }
+rullur-compiler = { path = "../rullur-compiler" }
 thiserror = { workspace = true }
 parking_lot = { workspace = true }
 tokio = { workspace = true }
@@ -19,6 +20,7 @@ ndarray = { workspace = true }
 serde_json = { workspace = true }
 regex = "1.10"
 serde = { workspace = true }
+num_cpus = "1.16"
 
 [dev-dependencies]
 rullur-cpu = { path = "../rullur-cpu" }

@@ -54,6 +54,8 @@ members = [
 
     # Phase 3 crates
     "crates/rullur-distributed",
+    "crates/rullur-bench",
+    "crates/rullur-compiler",
 ]
 
 [workspace.package]

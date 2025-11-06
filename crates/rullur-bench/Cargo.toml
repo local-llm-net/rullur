@@ -1,0 +1,54 @@
+[package]
+name = "rullur-bench"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+# Core dependencies
+rullur-core = { path = "../rullur-core" }
+rullur-micro-ops = { path = "../rullur-micro-ops" }
+rullur-cpu = { path = "../rullur-cpu" }
+rullur-model-loader = { path = "../rullur-model-loader" }
+rullur-decomposer = { path = "../rullur-decomposer" }
+rullur-executor = { path = "../rullur-executor" }
+
+# Benchmarking
+criterion = { workspace = true }
+
+# Serialization
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+# Error handling
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+
+# Utilities
+rand = { workspace = true }
+
+# Time measurement
+instant = "0.1"
+
+# Statistics
+statistical = "1.0"
+
+# For benchmarks
+ndarray = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3.10"
+
+[[bench]]
+name = "single_model"
+harness = false
+
+[[bench]]
+name = "multi_model"
+harness = false
+
+[[bench]]
+name = "fusion_benchmarks"
+harness = false

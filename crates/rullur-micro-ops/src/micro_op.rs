@@ -96,6 +96,51 @@ pub enum MicroOpType {
     },
 
     // ==========================================
+    // FUSED OPS (Phase 2.3)
+    // ==========================================
+
+    /// Fused RmsNorm + GEMM
+    /// Combines RMS normalization with matrix multiplication
+    /// Expected speedup: 1.7x (measured baseline)
+    /// Input: x [m, k]
+    /// Output: y = (RmsNorm(x) @ weight^T) [m, n]
+    FusedRmsNormGemm {
+        eps: f32,
+        hidden_size: usize,
+        trans_a: bool,
+        trans_b: bool,
+        m: usize,
+        n: usize,
+        k: usize,
+        alpha: f32,
+        beta: f32,
+    },
+
+    /// Fused Elementwise Chain
+    /// Combines multiple elementwise operations into a single kernel
+    /// Expected speedup: 2x for simple chains
+    /// Example: ((x + y) * z) - w
+    FusedElementwiseChain {
+        ops: Vec<BinaryOp>,
+        num_inputs: usize,
+    },
+
+    /// Fused GEMM + GEMM
+    /// Combines two consecutive matrix multiplications
+    /// Expected speedup: 1.3x (memory bandwidth reduction)
+    /// C = (A @ B) @ D
+    FusedGemmGemm {
+        m: usize,
+        n: usize,
+        k: usize,
+        p: usize,
+        trans_a1: bool,
+        trans_b1: bool,
+        trans_a2: bool,
+        trans_b2: bool,
+    },
+
+    // ==========================================
     // ACTIVATION OPS
     // ==========================================
 

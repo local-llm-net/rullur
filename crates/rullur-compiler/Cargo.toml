@@ -1,0 +1,39 @@
+[package]
+name = "rullur-compiler"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+# Core dependencies
+rullur-core = { path = "../rullur-core" }
+rullur-micro-ops = { path = "../rullur-micro-ops" }
+rullur-decomposer = { path = "../rullur-decomposer" }
+rullur-model-loader = { path = "../rullur-model-loader" }
+
+# Serialization
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+# Error handling
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+
+# Data structures
+dashmap = { workspace = true }
+parking_lot = { workspace = true }
+
+# Hashing for template cache
+ahash = "0.8"
+
+# Lazy static initialization
+once_cell = "1.19"
+
+# Logging
+tracing = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+approx = { workspace = true }
