@@ -20,6 +20,16 @@ indicatif = "0.17"
 # Workspace crates
 rullur-format = { path = "../rullur-format" }
 rullur-core = { path = "../rullur-core" }
+rullur-model-loader = { path = "../rullur-model-loader" }
+rullur-cpu = { path = "../rullur-cpu" }
+rullur-executor = { path = "../rullur-executor" }
+
+# HuggingFace Hub
+hf-hub = { workspace = true }
+tokenizers = { workspace = true }
+
+# Async runtime
+tokio = { workspace = true }
 
 # Error handling
 anyhow = { workspace = true }
@@ -29,3 +39,13 @@ thiserror = { workspace = true }
 colored = "2.1"
 humansize = "2.1"
 chrono = "0.4"
+
+# Other utilities
+ndarray = { workspace = true }
+rand = { workspace = true }
+half = { version = "2.4", features = ["std"] }
+serde_json = { workspace = true }
+dirs = "5.0"
+
+# HTTP client for direct downloads (fallback for hf-hub)
+ureq = "2.9"

@@ -53,6 +53,7 @@ pub mod tensor;
 pub mod nng_backend;
 pub mod tensor_parallel;
 pub mod attention;
+pub mod pipeline_parallel;
 
 // NCCL backend (optional - requires CUDA)
 #[cfg(feature = "cuda")]
@@ -69,6 +70,10 @@ pub use nccl_backend::NcclBackend;
 
 pub use tensor_parallel::{ColumnParallelLinear, RowParallelLinear, ParallelEmbedding};
 pub use attention::TensorParallelAttention;
+pub use pipeline_parallel::{
+    PipelineConfig, PipelineStage, PipelineScheduler, GPipeScheduler,
+    Activation, LayerWeights,
+};
 
 // Re-export core types
 pub use rullur_core::{DataType, Result, RullurError, TensorShape};

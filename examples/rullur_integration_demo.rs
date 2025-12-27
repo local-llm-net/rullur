@@ -115,6 +115,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         intermediate_size: 2048,
         rms_norm_eps: 1e-6,
         rope_theta: 10000.0,
+        sliding_window: None,
+        num_experts: None,
+        num_experts_per_token: None,
     };
 
     let safetensors_start = Instant::now();

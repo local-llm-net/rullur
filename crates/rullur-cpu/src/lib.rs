@@ -26,6 +26,8 @@ pub mod quantized_ops;
 pub mod simd;
 pub mod fusion;
 pub mod flash_attention_simple;
+pub mod fp16_gemm;
+pub mod paged_attention_kernel;
 
 // New micro-ops for feature parity
 pub mod awq_ops;
@@ -36,3 +38,8 @@ pub mod perceiver_ops;
 pub use backend::CpuBackend;
 pub use allocator::CpuAllocator;
 pub use flash_attention_simple as flash_attention;
+pub use fp16_gemm::{gemm_fp16, gemm_fp32_fp16, convert_f32_to_f16, convert_f16_to_f32, has_f16c_support};
+pub use paged_attention_kernel::{
+    paged_attention_forward, batched_paged_attention, append_kv_to_paged_cache,
+    copy_blocks, PagedAttentionConfig, BlockTable, BlockId,
+};

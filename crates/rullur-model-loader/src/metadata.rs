@@ -39,6 +39,16 @@ pub struct ModelMetadata {
     /// None means full attention
     #[serde(default)]
     pub sliding_window: Option<usize>,
+
+    /// Number of experts for MoE models (Mixtral-specific)
+    /// None means dense model (not MoE)
+    #[serde(default)]
+    pub num_experts: Option<usize>,
+
+    /// Number of experts activated per token (top-k routing)
+    /// Defaults to 2 for Mixtral
+    #[serde(default)]
+    pub num_experts_per_token: Option<usize>,
 }
 
 /// Supported model architectures
@@ -73,6 +83,8 @@ impl ModelMetadata {
             rope_theta: 10000.0,
             rms_norm_eps: 1e-5,
             sliding_window: None,
+            num_experts: None,
+            num_experts_per_token: None,
         }
     }
 
@@ -90,6 +102,8 @@ impl ModelMetadata {
             rope_theta: 10000.0,
             rms_norm_eps: 1e-5,
             sliding_window: None,
+            num_experts: None,
+            num_experts_per_token: None,
         }
     }
 
@@ -107,6 +121,8 @@ impl ModelMetadata {
             rope_theta: 10000.0,
             rms_norm_eps: 1e-5,
             sliding_window: None,
+            num_experts: None,
+            num_experts_per_token: None,
         }
     }
 
@@ -124,6 +140,8 @@ impl ModelMetadata {
             rope_theta: 10000.0,
             rms_norm_eps: 1e-5,
             sliding_window: Some(4096), // 4k sliding window
+            num_experts: None,
+            num_experts_per_token: None,
         }
     }
 
@@ -141,6 +159,149 @@ impl ModelMetadata {
             rope_theta: 1000000.0, // Extended RoPE theta
             rms_norm_eps: 1e-5,
             sliding_window: Some(4096),
+            num_experts: None,
+            num_experts_per_token: None,
+        }
+    }
+
+    /// Create metadata for Mixtral 8x7B
+    ///
+    /// Mixtral is a Sparse Mixture of Experts (SMoE) model with:
+    /// - 8 experts per layer (each expert is ~7B parameters)
+    /// - Top-2 routing (2 experts active per token)
+    /// - Total ~47B parameters, but only ~13B active per token
+    pub fn mixtral_8x7b() -> Self {
+        Self {
+            architecture: ModelArchitecture::Mixtral,
+            num_layers: 32,
+            hidden_size: 4096,
+            intermediate_size: 14336, // Per expert
+            num_heads: 32,
+            num_kv_heads: 8, // GQA
+            vocab_size: 32000,
+            max_seq_len: 32768,
+            rope_theta: 1000000.0,
+            rms_norm_eps: 1e-5,
+            sliding_window: Some(4096),
+            num_experts: Some(8),
+            num_experts_per_token: Some(2),
+        }
+    }
+
+    /// Create metadata for Mixtral 8x22B
+    ///
+    /// Larger MoE model with:
+    /// - 8 experts per layer (each expert is ~22B parameters)
+    /// - Top-2 routing
+    /// - Total ~176B parameters, but only ~44B active per token
+    pub fn mixtral_8x22b() -> Self {
+        Self {
+            architecture: ModelArchitecture::Mixtral,
+            num_layers: 56,
+            hidden_size: 6144,
+            intermediate_size: 16384, // Per expert
+            num_heads: 48,
+            num_kv_heads: 8, // GQA
+            vocab_size: 32768,
+            max_seq_len: 65536,
+            rope_theta: 1000000.0,
+            rms_norm_eps: 1e-5,
+            sliding_window: None, // No sliding window in 8x22B
+            num_experts: Some(8),
+            num_experts_per_token: Some(2),
+        }
+    }
+
+    /// Create metadata for Phi-3 Mini (3.8B)
+    ///
+    /// Phi-3 uses:
+    /// - SiLU activation (same as LLaMA)
+    /// - Fused QKV and gate_up projections
+    /// - Standard RoPE (theta=10K)
+    /// - Sliding window attention (2047)
+    pub fn phi3_mini() -> Self {
+        Self {
+            architecture: ModelArchitecture::Phi,
+            num_layers: 32,
+            hidden_size: 3072,
+            intermediate_size: 8192,
+            num_heads: 32,
+            num_kv_heads: 32, // MHA (not GQA)
+            vocab_size: 32064,
+            max_seq_len: 4096,
+            rope_theta: 10000.0,
+            rms_norm_eps: 1e-5,
+            sliding_window: Some(2047),
+            num_experts: None,
+            num_experts_per_token: None,
+        }
+    }
+
+    /// Create metadata for Gemma 2B
+    ///
+    /// Gemma uses:
+    /// - GELU activation (not SwiGLU)
+    /// - Multi-Query Attention (1 KV head)
+    /// - Large vocabulary (256K)
+    pub fn gemma_2b() -> Self {
+        Self {
+            architecture: ModelArchitecture::Gemma,
+            num_layers: 18,
+            hidden_size: 2048,
+            intermediate_size: 16384, // 8x hidden (larger FFN)
+            num_heads: 8,
+            num_kv_heads: 1, // Multi-Query Attention (MQA)
+            vocab_size: 256000, // Large vocab
+            max_seq_len: 8192,
+            rope_theta: 10000.0,
+            rms_norm_eps: 1e-6,
+            sliding_window: None,
+            num_experts: None,
+            num_experts_per_token: None,
+        }
+    }
+
+    /// Create metadata for Qwen2.5 0.5B (smallest)
+    ///
+    /// Qwen uses:
+    /// - SwiGLU activation
+    /// - GQA (7:1 ratio)
+    /// - Extended RoPE theta (1M)
+    /// - Optional attention biases
+    pub fn qwen2_5_0_5b() -> Self {
+        Self {
+            architecture: ModelArchitecture::Qwen,
+            num_layers: 24,
+            hidden_size: 896,
+            intermediate_size: 4864,
+            num_heads: 14,
+            num_kv_heads: 2, // GQA 7:1
+            vocab_size: 151936,
+            max_seq_len: 32768,
+            rope_theta: 1000000.0, // 1M base (extended)
+            rms_norm_eps: 1e-6,
+            sliding_window: None,
+            num_experts: None,
+            num_experts_per_token: None,
+        }
+    }
+
+    /// Create metadata for Qwen2.5 1.5B
+    pub fn qwen2_5_1_5b() -> Self {
+        Self {
+            architecture: ModelArchitecture::Qwen,
+            num_layers: 28,
+            hidden_size: 1536,
+            intermediate_size: 8960,
+            num_heads: 12,
+            num_kv_heads: 2, // GQA 6:1
+            vocab_size: 151936,
+            max_seq_len: 32768,
+            rope_theta: 1000000.0,
+            rms_norm_eps: 1e-6,
+            sliding_window: None,
+            num_experts: None,
+            num_experts_per_token: None,
         }
     }
 
@@ -167,6 +328,21 @@ impl ModelMetadata {
     /// Get sliding window size (returns max_seq_len if no sliding window)
     pub fn get_attention_window(&self) -> usize {
         self.sliding_window.unwrap_or(self.max_seq_len)
+    }
+
+    /// Check if this model is a Mixture of Experts (MoE) model
+    pub fn is_moe(&self) -> bool {
+        self.num_experts.is_some() && self.num_experts.unwrap() > 1
+    }
+
+    /// Get number of experts (returns 1 for dense models)
+    pub fn get_num_experts(&self) -> usize {
+        self.num_experts.unwrap_or(1)
+    }
+
+    /// Get number of experts activated per token (top-k)
+    pub fn get_experts_per_token(&self) -> usize {
+        self.num_experts_per_token.unwrap_or(1)
     }
 }
 

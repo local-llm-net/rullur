@@ -147,6 +147,9 @@ pub enum MicroOpType {
     /// SwiGLU: swish(gate) * up
     Swiglu,
 
+    /// GeGLU: gelu(gate) * up (used by Gemma)
+    Geglu,
+
     /// GELU activation
     Gelu,
 

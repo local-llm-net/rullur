@@ -2,7 +2,7 @@
 //!
 //! Tests pipeline parallelism and distributed execution scenarios
 
-use rullur_distributed::pipeline_parallel::{
+use rullur_distributed::{
     Activation, GPipeScheduler, PipelineConfig, PipelineScheduler,
 };
 
@@ -89,15 +89,22 @@ fn test_gpipe_schedule() {
 #[tokio::test]
 async fn test_pipeline_execution_2_stages() {
     let config = PipelineConfig::new(8, 2, 4);
-    let scheduler = PipelineScheduler::new(config).unwrap();
+    // Use small dimensions for testing
+    let scheduler = PipelineScheduler::with_model_config(config, 64, 128, 4).unwrap();
 
-    // Create test batch
+    let batch_size = 1;
+    let seq_len = 16;
+    let hidden_dim = 64;
+
+    // Create test batch using new Activation constructor
     let batch: Vec<Activation> = (0..4)
-        .map(|i| Activation {
-            microbatch_id: i,
-            data: vec![1.0; 128],
-            seq_len: 128,
-        })
+        .map(|i| Activation::new(
+            i,
+            vec![1.0; batch_size * seq_len * hidden_dim],
+            batch_size,
+            seq_len,
+            hidden_dim,
+        ))
         .collect();
 
     // Execute
@@ -110,8 +117,8 @@ async fn test_pipeline_execution_2_stages() {
             result.microbatch_id, i,
             "Microbatch ID should be preserved"
         );
-        assert_eq!(result.seq_len, 128, "Sequence length should be preserved");
-        assert_eq!(result.data.len(), 128, "Data size should be preserved");
+        assert_eq!(result.seq_len, seq_len, "Sequence length should be preserved");
+        assert_eq!(result.data.len(), batch_size * seq_len * hidden_dim, "Data size should be preserved");
     }
 
     println!("✅ 2-stage pipeline execution test passed");
@@ -121,15 +128,22 @@ async fn test_pipeline_execution_2_stages() {
 #[tokio::test]
 async fn test_pipeline_execution_4_stages() {
     let config = PipelineConfig::new(32, 4, 8);
-    let scheduler = PipelineScheduler::new(config).unwrap();
+    // Use small dimensions for testing
+    let scheduler = PipelineScheduler::with_model_config(config, 64, 128, 4).unwrap();
 
-    // Create test batch with varying sizes
+    let batch_size = 1;
+    let seq_len = 16;
+    let hidden_dim = 64;
+
+    // Create test batch with varying initial values
     let batch: Vec<Activation> = (0..8)
-        .map(|i| Activation {
-            microbatch_id: i,
-            data: vec![1.0 + i as f32; 256],
-            seq_len: 256,
-        })
+        .map(|i| Activation::new(
+            i,
+            vec![1.0 + i as f32; batch_size * seq_len * hidden_dim],
+            batch_size,
+            seq_len,
+            hidden_dim,
+        ))
         .collect();
 
     // Execute
@@ -147,16 +161,22 @@ async fn test_pipeline_execution_4_stages() {
 /// Test pipeline with different microbatch counts
 #[tokio::test]
 async fn test_pipeline_varying_microbatches() {
+    let batch_size = 1;
+    let seq_len = 8;
+    let hidden_dim = 64;
+
     for num_microbatches in [2, 4, 8, 16] {
         let config = PipelineConfig::new(16, 4, num_microbatches);
-        let scheduler = PipelineScheduler::new(config).unwrap();
+        let scheduler = PipelineScheduler::with_model_config(config, hidden_dim, 128, 4).unwrap();
 
         let batch: Vec<Activation> = (0..num_microbatches)
-            .map(|i| Activation {
-                microbatch_id: i,
-                data: vec![i as f32; 64],
-                seq_len: 64,
-            })
+            .map(|i| Activation::new(
+                i,
+                vec![i as f32; batch_size * seq_len * hidden_dim],
+                batch_size,
+                seq_len,
+                hidden_dim,
+            ))
             .collect();
 
         let results = scheduler.execute(batch).await.unwrap();
@@ -266,7 +286,7 @@ fn test_pipeline_throughput_analysis() {
 #[tokio::test]
 async fn test_pipeline_empty_batch() {
     let config = PipelineConfig::new(8, 2, 4);
-    let scheduler = PipelineScheduler::new(config).unwrap();
+    let scheduler = PipelineScheduler::with_model_config(config, 64, 128, 4).unwrap();
 
     // Empty batch should handle gracefully
     let batch: Vec<Activation> = vec![];

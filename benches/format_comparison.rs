@@ -61,6 +61,9 @@ fn create_test_model(num_tensors: usize, tensor_size: usize) -> (tempfile::TempP
         intermediate_size: 11008,
         rms_norm_eps: 1e-6,
         rope_theta: 10000.0,
+        sliding_window: None,
+        num_experts: None,
+        num_experts_per_token: None,
     };
 
     // Keep file alive by returning TempPath

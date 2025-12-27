@@ -1,0 +1,393 @@
+//! Phi-3 model decomposer
+//!
+//! Phi-3 uses:
+//! - SiLU activation (same as LLaMA)
+//! - RMSNorm
+//! - RoPE positional embeddings
+//! - Fused QKV and gate_up projections (handled at loading time)
+//!
+//! Key difference from LLaMA: Phi-3 uses fused weight matrices for efficiency.
+//! The weight loader splits these into separate Q, K, V and gate, up weights.
+
+use rullur_core::{DataType, Result, TensorId, TensorShape};
+use rullur_micro_ops::{BinaryOp, MicroOpType};
+use rullur_model_loader::ModelMetadata;
+
+use crate::graph::GraphBuilder;
+
+/// Phi-3 decomposer
+///
+/// Similar to LLaMA but handles Phi-3's architecture specifics
+pub struct PhiDecomposer {
+    metadata: ModelMetadata,
+}
+
+impl PhiDecomposer {
+    /// Create a new Phi-3 decomposer
+    pub fn new(metadata: ModelMetadata) -> Self {
+        Self { metadata }
+    }
+
+    /// Decompose attention layer
+    ///
+    /// Note: Weights are expected to be pre-split from fused QKV format
+    pub fn decompose_attention(
+        &self,
+        builder: &mut GraphBuilder,
+        input: TensorId,
+        q_weight: TensorId,
+        k_weight: TensorId,
+        v_weight: TensorId,
+        o_weight: TensorId,
+        batch_size: usize,
+        seq_len: usize,
+    ) -> Result<TensorId> {
+        let hidden = self.metadata.hidden_size;
+        let num_heads = self.metadata.num_heads;
+        let num_kv_heads = self.metadata.num_kv_heads;
+        let head_dim = hidden / num_heads;
+
+        // Q projection: [batch, seq, hidden] @ [hidden, hidden] = [batch, seq, hidden]
+        let q_proj_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
+        let q_proj = builder.alloc_tensor(q_proj_shape.clone());
+
+        builder.add_op(
+            MicroOpType::Gemm {
+                trans_a: false,
+                trans_b: false,
+                m: batch_size * seq_len,
+                n: hidden,
+                k: hidden,
+                alpha: 1.0,
+                beta: 0.0,
+            },
+            vec![input, q_weight],
+            vec![q_proj],
+            (2 * batch_size * seq_len * hidden * hidden) as u64,
+        )?;
+
+        // K projection
+        let kv_hidden = num_kv_heads * head_dim;
+        let k_proj_shape = TensorShape::new(vec![batch_size, seq_len, kv_hidden], DataType::F32);
+        let k_proj = builder.alloc_tensor(k_proj_shape.clone());
+
+        builder.add_op(
+            MicroOpType::Gemm {
+                trans_a: false,
+                trans_b: false,
+                m: batch_size * seq_len,
+                n: kv_hidden,
+                k: hidden,
+                alpha: 1.0,
+                beta: 0.0,
+            },
+            vec![input, k_weight],
+            vec![k_proj],
+            (2 * (batch_size * seq_len * hidden * kv_hidden)) as u64,
+        )?;
+
+        // V projection
+        let v_proj = builder.alloc_tensor(k_proj_shape.clone());
+
+        builder.add_op(
+            MicroOpType::Gemm {
+                trans_a: false,
+                trans_b: false,
+                m: batch_size * seq_len,
+                n: kv_hidden,
+                k: hidden,
+                alpha: 1.0,
+                beta: 0.0,
+            },
+            vec![input, v_weight],
+            vec![v_proj],
+            (2 * (batch_size * seq_len * hidden * kv_hidden)) as u64,
+        )?;
+
+        // RoPE
+        let q_rope = builder.alloc_tensor(q_proj_shape.clone());
+        let k_rope = builder.alloc_tensor(k_proj_shape.clone());
+
+        builder.add_op(
+            MicroOpType::RoPE {
+                theta: self.metadata.rope_theta,
+                max_seq_len: self.metadata.max_seq_len,
+                rotary_dim: head_dim,
+            },
+            vec![q_proj, k_proj],
+            vec![q_rope, k_rope],
+            (batch_size * seq_len * hidden) as u64,
+        )?;
+
+        // Flash Attention
+        let attn_output_shape =
+            TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
+        let attn_output = builder.alloc_tensor(attn_output_shape);
+
+        builder.add_op(
+            MicroOpType::FlashAttention {
+                num_heads,
+                head_dim,
+                seq_len,
+                causal: true,
+            },
+            vec![q_rope, k_rope, v_proj],
+            vec![attn_output],
+            (4 * batch_size * num_heads * seq_len * seq_len * head_dim) as u64,
+        )?;
+
+        // Output projection
+        let output_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
+        let output = builder.alloc_tensor(output_shape);
+
+        builder.add_op(
+            MicroOpType::Gemm {
+                trans_a: false,
+                trans_b: false,
+                m: batch_size * seq_len,
+                n: hidden,
+                k: hidden,
+                alpha: 1.0,
+                beta: 0.0,
+            },
+            vec![attn_output, o_weight],
+            vec![output],
+            (2 * (batch_size * seq_len * hidden * hidden)) as u64,
+        )?;
+
+        Ok(output)
+    }
+
+    /// Decompose MLP layer with SwiGLU activation
+    ///
+    /// Note: Weights are expected to be pre-split from fused gate_up format
+    pub fn decompose_mlp(
+        &self,
+        builder: &mut GraphBuilder,
+        input: TensorId,
+        gate_weight: TensorId,
+        up_weight: TensorId,
+        down_weight: TensorId,
+        batch_size: usize,
+        seq_len: usize,
+    ) -> Result<TensorId> {
+        let hidden = self.metadata.hidden_size;
+        let intermediate = self.metadata.intermediate_size;
+
+        // Gate projection
+        let gate_shape =
+            TensorShape::new(vec![batch_size, seq_len, intermediate], DataType::F32);
+        let gate = builder.alloc_tensor(gate_shape.clone());
+
+        builder.add_op(
+            MicroOpType::Gemm {
+                trans_a: false,
+                trans_b: false,
+                m: batch_size * seq_len,
+                n: intermediate,
+                k: hidden,
+                alpha: 1.0,
+                beta: 0.0,
+            },
+            vec![input, gate_weight],
+            vec![gate],
+            (2 * (batch_size * seq_len * hidden * intermediate)) as u64,
+        )?;
+
+        // Up projection
+        let up = builder.alloc_tensor(gate_shape.clone());
+
+        builder.add_op(
+            MicroOpType::Gemm {
+                trans_a: false,
+                trans_b: false,
+                m: batch_size * seq_len,
+                n: intermediate,
+                k: hidden,
+                alpha: 1.0,
+                beta: 0.0,
+            },
+            vec![input, up_weight],
+            vec![up],
+            (2 * (batch_size * seq_len * hidden * intermediate)) as u64,
+        )?;
+
+        // SwiGLU: silu(gate) * up
+        let swiglu_output = builder.alloc_tensor(gate_shape);
+
+        builder.add_op(
+            MicroOpType::Swiglu,
+            vec![gate, up],
+            vec![swiglu_output],
+            (batch_size * seq_len * intermediate * 10) as u64,
+        )?;
+
+        // Down projection
+        let output_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
+        let output = builder.alloc_tensor(output_shape);
+
+        builder.add_op(
+            MicroOpType::Gemm {
+                trans_a: false,
+                trans_b: false,
+                m: batch_size * seq_len,
+                n: hidden,
+                k: intermediate,
+                alpha: 1.0,
+                beta: 0.0,
+            },
+            vec![swiglu_output, down_weight],
+            vec![output],
+            (2 * (batch_size * seq_len * intermediate * hidden)) as u64,
+        )?;
+
+        Ok(output)
+    }
+
+    /// Decompose RMS normalization
+    pub fn decompose_rms_norm(
+        &self,
+        builder: &mut GraphBuilder,
+        input: TensorId,
+        weight: TensorId,
+        batch_size: usize,
+        seq_len: usize,
+    ) -> Result<TensorId> {
+        let hidden = self.metadata.hidden_size;
+        let output_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
+        let output = builder.alloc_tensor(output_shape);
+
+        builder.add_op(
+            MicroOpType::RmsNorm {
+                eps: self.metadata.rms_norm_eps,
+                hidden_size: hidden,
+            },
+            vec![input, weight],
+            vec![output],
+            (batch_size * seq_len * hidden) as u64,
+        )?;
+
+        Ok(output)
+    }
+
+    /// Decompose a full transformer layer
+    pub fn decompose_transformer_layer(
+        &self,
+        builder: &mut GraphBuilder,
+        input: TensorId,
+        layer_weights: &PhiLayerWeights,
+        batch_size: usize,
+        seq_len: usize,
+    ) -> Result<TensorId> {
+        let hidden = self.metadata.hidden_size;
+
+        // 1. Pre-attention norm
+        let attn_norm_output = self.decompose_rms_norm(
+            builder,
+            input,
+            layer_weights.attn_norm_weight,
+            batch_size,
+            seq_len,
+        )?;
+
+        // 2. Attention
+        let attn_output = self.decompose_attention(
+            builder,
+            attn_norm_output,
+            layer_weights.q_weight,
+            layer_weights.k_weight,
+            layer_weights.v_weight,
+            layer_weights.o_weight,
+            batch_size,
+            seq_len,
+        )?;
+
+        // 3. Residual connection
+        let residual1_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
+        let residual1 = builder.alloc_tensor(residual1_shape);
+
+        builder.add_op(
+            MicroOpType::ElementwiseBinary { op: BinaryOp::Add },
+            vec![input, attn_output],
+            vec![residual1],
+            (batch_size * seq_len * hidden) as u64,
+        )?;
+
+        // 4. Pre-MLP norm
+        let mlp_norm_output = self.decompose_rms_norm(
+            builder,
+            residual1,
+            layer_weights.mlp_norm_weight,
+            batch_size,
+            seq_len,
+        )?;
+
+        // 5. MLP
+        let mlp_output = self.decompose_mlp(
+            builder,
+            mlp_norm_output,
+            layer_weights.gate_weight,
+            layer_weights.up_weight,
+            layer_weights.down_weight,
+            batch_size,
+            seq_len,
+        )?;
+
+        // 6. Residual connection
+        let residual2_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
+        let residual2 = builder.alloc_tensor(residual2_shape);
+
+        builder.add_op(
+            MicroOpType::ElementwiseBinary { op: BinaryOp::Add },
+            vec![residual1, mlp_output],
+            vec![residual2],
+            (batch_size * seq_len * hidden) as u64,
+        )?;
+
+        Ok(residual2)
+    }
+}
+
+/// Weights for a single Phi-3 transformer layer
+///
+/// Note: These are the split weights after processing fused QKV and gate_up
+#[derive(Debug, Clone)]
+pub struct PhiLayerWeights {
+    pub attn_norm_weight: TensorId,
+    pub q_weight: TensorId,
+    pub k_weight: TensorId,
+    pub v_weight: TensorId,
+    pub o_weight: TensorId,
+    pub mlp_norm_weight: TensorId,
+    pub gate_weight: TensorId,
+    pub up_weight: TensorId,
+    pub down_weight: TensorId,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rullur_model_loader::ModelArchitecture;
+
+    #[test]
+    fn test_phi_decomposer_creation() {
+        let metadata = rullur_model_loader::ModelMetadata::phi3_mini();
+        let decomposer = PhiDecomposer::new(metadata.clone());
+
+        assert_eq!(decomposer.metadata.architecture, ModelArchitecture::Phi);
+        assert_eq!(decomposer.metadata.num_layers, 32);
+        assert_eq!(decomposer.metadata.hidden_size, 3072);
+        assert_eq!(decomposer.metadata.intermediate_size, 8192);
+    }
+
+    #[test]
+    fn test_phi_not_gqa() {
+        let metadata = rullur_model_loader::ModelMetadata::phi3_mini();
+        let decomposer = PhiDecomposer::new(metadata.clone());
+
+        // Phi-3 Mini uses MHA (not GQA)
+        assert!(!decomposer.metadata.uses_gqa());
+        assert_eq!(decomposer.metadata.num_kv_heads, 32);
+        assert_eq!(decomposer.metadata.num_heads, 32);
+    }
+}

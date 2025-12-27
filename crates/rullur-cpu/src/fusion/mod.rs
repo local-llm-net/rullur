@@ -6,8 +6,9 @@
 //! ## Key Fusions
 //!
 //! - **RMSNorm + GEMM**: Normalize and immediately multiply (saves 30-40% bandwidth)
-//! - **GEMM + Add**: Fuse bias addition into GEMM
 //! - **Add + RMSNorm**: Combine residual addition with normalization
+//! - **SwiGLU**: Fused SiLU(gate) * up for LLM MLP blocks
+//! - **GELU**: Fast GELU activation for BERT-style models
 //!
 //! ## Performance Impact
 //!
@@ -16,9 +17,20 @@
 //! - 30-40% memory bandwidth savings
 //! - Better cache utilization
 //! - Reduced kernel launch overhead
+//!
+//! ## SIMD Support
+//!
+//! All fusions support:
+//! - AVX2 + FMA (x86_64)
+//! - Scalar fallback (all platforms)
 
 pub mod rmsnorm_gemm;
 pub mod fallback;
+pub mod add_rmsnorm;
+pub mod swiglu;
+
+pub use add_rmsnorm::{add_rmsnorm_f32, add_rmsnorm_with_weight_f32};
+pub use swiglu::{swiglu_f32, gelu_f32};
 
 use ndarray::{ArrayView2, ArrayViewMut2};
 

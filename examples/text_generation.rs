@@ -47,6 +47,9 @@ fn main() {
         max_seq_len: 128,
         rope_theta: 10000.0,
         rms_norm_eps: 1e-5,
+        sliding_window: None,
+        num_experts: None,
+        num_experts_per_token: None,
     };
 
     println!("Model Configuration:");

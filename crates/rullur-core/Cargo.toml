@@ -16,3 +16,4 @@ ndarray = { workspace = true }
 [dev-dependencies]
 proptest = { workspace = true }
 criterion = { workspace = true }
+approx = { workspace = true }

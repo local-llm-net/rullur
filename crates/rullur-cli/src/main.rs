@@ -1,13 +1,14 @@
-//! Rullur CLI - Command-line tools for .rullur format
+//! Rullur CLI - Command-line tools for LLM inference
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 mod commands;
+pub mod llama;
 
 #[derive(Parser)]
 #[command(name = "rullur")]
-#[command(about = "Rullur model format utilities", long_about = None)]
+#[command(about = "Rullur - High-performance LLM inference engine", long_about = None)]
 #[command(version)]
 struct Cli {
     #[command(subcommand)]
@@ -16,6 +17,48 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Download models from HuggingFace Hub
+    Download {
+        /// Model ID (e.g., "HuggingFaceTB/SmolLM2-135M")
+        #[arg(default_value = "")]
+        model_id: String,
+
+        /// Output directory (default: ~/.cache/rullur/models/<model_name>)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+
+        /// List recommended small models for testing
+        #[arg(short, long)]
+        list: bool,
+    },
+
+    /// Run text generation inference
+    Run {
+        /// Path to model directory
+        #[arg(short, long)]
+        model: PathBuf,
+
+        /// Input prompt
+        #[arg(short, long, default_value = "Hello, I am")]
+        prompt: String,
+
+        /// Maximum tokens to generate
+        #[arg(short = 'n', long, default_value = "50")]
+        max_tokens: usize,
+
+        /// Sampling temperature (0 = greedy)
+        #[arg(short, long, default_value = "0.7")]
+        temperature: f32,
+
+        /// Top-p (nucleus) sampling
+        #[arg(long, default_value = "0.9")]
+        top_p: f32,
+
+        /// Show verbose output
+        #[arg(short, long)]
+        verbose: bool,
+    },
+
     /// Convert model formats to .rullur
     Convert {
         /// Input file path (SafeTensors, GGUF, etc.)
@@ -62,6 +105,12 @@ fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
+        Commands::Download { model_id, output, list } => {
+            commands::download::run(model_id, output, list)
+        }
+        Commands::Run { model, prompt, max_tokens, temperature, top_p, verbose } => {
+            commands::run::run(model, prompt, max_tokens, temperature, top_p, verbose)
+        }
         Commands::Convert { input, output, quantize, verbose } => {
             commands::convert::run(input, output, quantize, verbose)
         }

@@ -110,6 +110,9 @@ impl ModelConfig {
                 max_seq_len: params.max_seq_len,
                 rope_theta: params.rope_theta,
                 rms_norm_eps: params.rms_norm_eps,
+                sliding_window: None,
+                num_experts: None,
+                num_experts_per_token: None,
             });
         }
 
@@ -368,12 +371,28 @@ impl ModelLoader {
 
         tracing::info!("Loading {} weights into session...", all_names.len());
 
+        // Get tensor shapes from graph for validation
+        let graph = session.graph();
+
         // Load each weight into its corresponding tensor
         let mut loaded_count = 0;
         let mut missing_weights = Vec::new();
 
         for (tensor_id, weight_name) in weight_tensor_ids.iter().zip(all_names.iter()) {
             if let Some(weight_data) = model_weights.get(weight_name) {
+                // Validate shape before loading
+                if let Some(expected_shape) = graph.tensor_shapes.get(tensor_id) {
+                    let expected_bytes = expected_shape.size_bytes();
+                    let actual_bytes = weight_data.len();
+
+                    if actual_bytes != expected_bytes {
+                        return Err(ApiError::Internal(format!(
+                            "Shape mismatch for '{}': expected {} bytes ({:?}), got {} bytes",
+                            weight_name, expected_bytes, expected_shape, actual_bytes
+                        )));
+                    }
+                }
+
                 session
                     .set_tensor_data(*tensor_id, weight_data)
                     .map_err(|e| {

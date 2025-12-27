@@ -16,7 +16,7 @@ pub mod chunked_prefill;
 
 pub use block_manager::{BlockAllocator, BlockId, BlockTable};
 pub use cache::{PagedKVCache, CacheConfig};
-pub use scheduler::{ContinuousBatcher, Request, Batch};
+pub use scheduler::{ContinuousBatcher, Request, Batch, RequestState};
 pub use radix_cache::{RadixCache, RadixStats};
 pub use chunked_prefill::{ChunkedPrefillScheduler, ChunkConfig};
 

@@ -13,6 +13,9 @@ rullur-micro-ops = { path = "../rullur-micro-ops" }
 # Array operations
 ndarray = { workspace = true }
 
+# Half-precision floating point
+half = "2.4"
+
 # Parallelization
 rayon = { workspace = true }
 parking_lot = { workspace = true }

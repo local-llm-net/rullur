@@ -1,13 +1,76 @@
 //! Weight loading from various formats
 
 use crate::ModelMetadata;
+use half::{bf16, f16};
 use rullur_core::{Result, RullurError};
 use rullur_format::{MmapRullurReader, RullurReader};
-use safetensors::SafeTensors;
+use safetensors::{Dtype, SafeTensors};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
+
+/// Convert tensor data from various dtypes to F32
+///
+/// SafeTensors files often store weights in BF16 or F16 for efficiency.
+/// This function converts them to F32 for uniform processing.
+fn convert_to_f32(data: &[u8], dtype: Dtype) -> std::result::Result<Vec<u8>, String> {
+    match dtype {
+        Dtype::F32 => Ok(data.to_vec()),
+        Dtype::F16 => {
+            // F16 is 2 bytes per element
+            if data.len() % 2 != 0 {
+                return Err("F16 data length must be even".to_string());
+            }
+            let num_elements = data.len() / 2;
+            let mut result = Vec::with_capacity(num_elements * 4);
+
+            for i in 0..num_elements {
+                let bytes = [data[i * 2], data[i * 2 + 1]];
+                let f16_val = f16::from_le_bytes(bytes);
+                let f32_val = f16_val.to_f32();
+                result.extend_from_slice(&f32_val.to_le_bytes());
+            }
+
+            Ok(result)
+        }
+        Dtype::BF16 => {
+            // BF16 is 2 bytes per element
+            if data.len() % 2 != 0 {
+                return Err("BF16 data length must be even".to_string());
+            }
+            let num_elements = data.len() / 2;
+            let mut result = Vec::with_capacity(num_elements * 4);
+
+            for i in 0..num_elements {
+                let bytes = [data[i * 2], data[i * 2 + 1]];
+                let bf16_val = bf16::from_le_bytes(bytes);
+                let f32_val = bf16_val.to_f32();
+                result.extend_from_slice(&f32_val.to_le_bytes());
+            }
+
+            Ok(result)
+        }
+        Dtype::F64 => {
+            // F64 is 8 bytes per element, convert to F32
+            if data.len() % 8 != 0 {
+                return Err("F64 data length must be multiple of 8".to_string());
+            }
+            let num_elements = data.len() / 8;
+            let mut result = Vec::with_capacity(num_elements * 4);
+
+            for i in 0..num_elements {
+                let bytes: [u8; 8] = data[i * 8..i * 8 + 8].try_into().unwrap();
+                let f64_val = f64::from_le_bytes(bytes);
+                let f32_val = f64_val as f32;
+                result.extend_from_slice(&f32_val.to_le_bytes());
+            }
+
+            Ok(result)
+        }
+        other => Err(format!("Unsupported dtype for F32 conversion: {:?}", other)),
+    }
+}
 
 /// Loaded model weights
 pub struct ModelWeights {
@@ -37,8 +100,143 @@ impl ModelWeights {
         let mut tensors = HashMap::new();
 
         for (name, tensor_view) in safetensors.tensors() {
-            tensors.insert(name.to_string(), tensor_view.data().to_vec());
+            let dtype = tensor_view.dtype();
+            let raw_data = tensor_view.data();
+
+            // Convert to F32 if needed
+            let converted_data = convert_to_f32(raw_data, dtype).map_err(|e| {
+                RullurError::ModelLoadError(format!(
+                    "Failed to convert tensor '{}' from {:?} to F32: {}",
+                    name, dtype, e
+                ))
+            })?;
+
+            tracing::debug!(
+                "Loaded tensor '{}': {:?} {:?} -> F32 ({} -> {} bytes)",
+                name,
+                tensor_view.shape(),
+                dtype,
+                raw_data.len(),
+                converted_data.len()
+            );
+
+            tensors.insert(name.to_string(), converted_data);
         }
+
+        tracing::info!(
+            "Loaded {} tensors from SafeTensors file",
+            tensors.len()
+        );
+
+        Ok(Self { tensors, metadata })
+    }
+
+    /// Load weights from a directory containing sharded SafeTensors files
+    ///
+    /// This handles models split across multiple files (e.g., model-00001-of-00002.safetensors).
+    /// It reads the model.safetensors.index.json to discover all shards.
+    pub fn from_safetensors_dir<P: AsRef<Path>>(dir: P, metadata: ModelMetadata) -> Result<Self> {
+        let dir_path = dir.as_ref();
+        let index_path = dir_path.join("model.safetensors.index.json");
+
+        // Check if this is a sharded model (has index file)
+        if index_path.exists() {
+            Self::load_sharded_safetensors(dir_path, &index_path, metadata)
+        } else {
+            // Try single file
+            let single_file = dir_path.join("model.safetensors");
+            if single_file.exists() {
+                Self::from_safetensors(single_file, metadata)
+            } else {
+                Err(RullurError::ModelLoadError(format!(
+                    "No model.safetensors or model.safetensors.index.json found in {:?}",
+                    dir_path
+                )))
+            }
+        }
+    }
+
+    /// Load sharded SafeTensors files
+    fn load_sharded_safetensors(
+        dir_path: &Path,
+        index_path: &Path,
+        metadata: ModelMetadata,
+    ) -> Result<Self> {
+        // Read the index file
+        let index_content = std::fs::read_to_string(index_path).map_err(|e| {
+            RullurError::ModelLoadError(format!("Failed to read index file: {}", e))
+        })?;
+
+        let index: serde_json::Value = serde_json::from_str(&index_content).map_err(|e| {
+            RullurError::ModelLoadError(format!("Failed to parse index JSON: {}", e))
+        })?;
+
+        // Get unique shard files from weight_map
+        let weight_map = index["weight_map"]
+            .as_object()
+            .ok_or_else(|| RullurError::ModelLoadError("Invalid index: missing weight_map".into()))?;
+
+        let mut shard_files: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for file in weight_map.values() {
+            if let Some(f) = file.as_str() {
+                shard_files.insert(f.to_string());
+            }
+        }
+
+        tracing::info!("Loading {} shards from {:?}", shard_files.len(), dir_path);
+
+        let mut tensors = HashMap::new();
+
+        // Load each shard
+        for shard_file in &shard_files {
+            let shard_path = dir_path.join(shard_file);
+            tracing::info!("Loading shard: {:?}", shard_path);
+
+            let mut file = File::open(&shard_path).map_err(|e| {
+                RullurError::ModelLoadError(format!("Failed to open shard {:?}: {}", shard_path, e))
+            })?;
+
+            let mut buffer = Vec::new();
+            file.read_to_end(&mut buffer).map_err(|e| {
+                RullurError::ModelLoadError(format!("Failed to read shard {:?}: {}", shard_path, e))
+            })?;
+
+            let safetensors = SafeTensors::deserialize(&buffer).map_err(|e| {
+                RullurError::ModelLoadError(format!(
+                    "Failed to parse SafeTensors {:?}: {}",
+                    shard_path, e
+                ))
+            })?;
+
+            for (name, tensor_view) in safetensors.tensors() {
+                let dtype = tensor_view.dtype();
+                let raw_data = tensor_view.data();
+
+                let converted_data = convert_to_f32(raw_data, dtype).map_err(|e| {
+                    RullurError::ModelLoadError(format!(
+                        "Failed to convert tensor '{}' from {:?} to F32: {}",
+                        name, dtype, e
+                    ))
+                })?;
+
+                tracing::debug!(
+                    "Loaded tensor '{}': {:?} {:?} -> F32 ({} -> {} bytes)",
+                    name,
+                    tensor_view.shape(),
+                    dtype,
+                    raw_data.len(),
+                    converted_data.len()
+                );
+
+                tensors.insert(name.to_string(), converted_data);
+            }
+        }
+
+        tracing::info!(
+            "Loaded {} tensors from {} shards",
+            tensors.len(),
+            shard_files.len()
+        );
 
         Ok(Self { tensors, metadata })
     }
@@ -219,5 +417,63 @@ mod tests {
 
         assert_eq!(names.len(), 9);
         assert!(names.contains(&"model.layers.5.self_attn.q_proj.weight"));
+    }
+
+    #[test]
+    fn test_convert_f32_passthrough() {
+        // F32 data should pass through unchanged
+        let f32_data: Vec<u8> = vec![1.0f32, 2.0f32, 3.0f32]
+            .iter()
+            .flat_map(|f| f.to_le_bytes())
+            .collect();
+
+        let result = convert_to_f32(&f32_data, Dtype::F32).unwrap();
+        assert_eq!(result, f32_data);
+    }
+
+    #[test]
+    fn test_convert_f16_to_f32() {
+        // Convert F16 [1.0, 2.0] to F32
+        let f16_vals = [f16::from_f32(1.0), f16::from_f32(2.0)];
+        let f16_data: Vec<u8> = f16_vals.iter().flat_map(|f| f.to_le_bytes()).collect();
+
+        let result = convert_to_f32(&f16_data, Dtype::F16).unwrap();
+
+        // Should be 8 bytes (2 f32 values)
+        assert_eq!(result.len(), 8);
+
+        // Parse back and verify
+        let f32_1 = f32::from_le_bytes(result[0..4].try_into().unwrap());
+        let f32_2 = f32::from_le_bytes(result[4..8].try_into().unwrap());
+
+        assert!((f32_1 - 1.0).abs() < 0.01);
+        assert!((f32_2 - 2.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_convert_bf16_to_f32() {
+        // Convert BF16 [1.0, 2.0] to F32
+        let bf16_vals = [bf16::from_f32(1.0), bf16::from_f32(2.0)];
+        let bf16_data: Vec<u8> = bf16_vals.iter().flat_map(|f| f.to_le_bytes()).collect();
+
+        let result = convert_to_f32(&bf16_data, Dtype::BF16).unwrap();
+
+        // Should be 8 bytes (2 f32 values)
+        assert_eq!(result.len(), 8);
+
+        // Parse back and verify
+        let f32_1 = f32::from_le_bytes(result[0..4].try_into().unwrap());
+        let f32_2 = f32::from_le_bytes(result[4..8].try_into().unwrap());
+
+        assert!((f32_1 - 1.0).abs() < 0.01);
+        assert!((f32_2 - 2.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_convert_invalid_length() {
+        // Odd number of bytes should fail for F16
+        let invalid_data = vec![0u8, 1, 2];
+        let result = convert_to_f32(&invalid_data, Dtype::F16);
+        assert!(result.is_err());
     }
 }

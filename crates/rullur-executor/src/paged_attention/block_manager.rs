@@ -256,16 +256,16 @@ mod tests {
         allocator.allocate(request_id, 16).unwrap();
         assert_eq!(allocator.num_free_blocks(), 99);
 
-        // Append 8 tokens (still fits in 1 block)
+        // Append 8 tokens (total 24 tokens needs 2 blocks: ceil(24/16) = 2)
         allocator.append_tokens(request_id, 8).unwrap();
-        assert_eq!(allocator.num_free_blocks(), 99);
-
-        // Append 16 more tokens (needs 1 more block)
-        allocator.append_tokens(request_id, 16).unwrap();
         assert_eq!(allocator.num_free_blocks(), 98);
 
+        // Append 16 more tokens (total 40 tokens needs 3 blocks: ceil(40/16) = 3)
+        allocator.append_tokens(request_id, 16).unwrap();
+        assert_eq!(allocator.num_free_blocks(), 97);
+
         let block_table = allocator.get_block_table(request_id).unwrap();
-        assert_eq!(block_table.len(), 2);
+        assert_eq!(block_table.len(), 3);
     }
 
     #[test]

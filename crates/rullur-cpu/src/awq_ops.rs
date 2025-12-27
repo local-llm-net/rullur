@@ -110,7 +110,7 @@ pub fn awq_gemm(
     group_size: usize,
 ) -> Result<()> {
     let (m, k) = input.dim();
-    let (n, _k_out) = output.dim();
+    let n = output.ncols();  // n is output columns, not rows
 
     let num_groups = (k + group_size - 1) / group_size;
 
@@ -227,9 +227,10 @@ mod tests {
         // Simple test: 1x2 @ 2x1 = 1x1
         let input = Array2::from_shape_vec((1, 2), vec![1.0, 2.0]).unwrap();
 
-        // Quantized weight: [3, 4] quantized to INT4
-        // With scale=1.0, zero=0.0, should give [3.0, 4.0]
-        let qweight = vec![0x34]; // 0x3 = 3, 0x4 = 4
+        // Quantized weight: packed as low nibble first, high nibble second
+        // 0x34 = low nibble 4, high nibble 3 -> [4, 3]
+        // With scale=1.0, zero=0.0, dequantized weights are [4.0, 3.0]
+        let qweight = vec![0x34]; // low nibble = 4, high nibble = 3
         let scales = Array2::from_shape_vec((1, 1), vec![1.0]).unwrap();
 
         let mut output = Array2::zeros((1, 1));
@@ -245,7 +246,7 @@ mod tests {
         )
         .unwrap();
 
-        // Expected: 1*3 + 2*4 = 11
-        assert!((output[[0, 0]] - 11.0).abs() < 1e-5, "Got {}", output[[0, 0]]);
+        // Expected: 1*4 + 2*3 = 10 (with INT4 packing: low nibble first)
+        assert!((output[[0, 0]] - 10.0).abs() < 1e-5, "Got {}", output[[0, 0]]);
     }
 }

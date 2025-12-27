@@ -20,6 +20,7 @@ pub mod lora;
 pub mod streaming;
 pub mod paged_attention;
 pub mod structured_generation;
+pub mod serving_engine;
 
 pub use executor::Executor;
 pub use session::InferenceSession;
@@ -48,4 +49,9 @@ pub use streaming::{
 };
 pub use structured_generation::{
     ConstraintType, StructuredGenerator, Vocabulary,
+};
+pub use serving_engine::{
+    ServingEngine, ServingConfig, GenerationParams, GenerationOutput,
+    StopReason as ServingStopReason, StreamToken as ServingStreamToken, EngineStats,
+    ServableModel, Tokenizer as ServingTokenizer,
 };

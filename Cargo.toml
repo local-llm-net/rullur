@@ -14,6 +14,7 @@ rullur-model-loader = { path = "crates/rullur-model-loader" }
 rullur-decomposer = { path = "crates/rullur-decomposer" }
 rullur-executor = { path = "crates/rullur-executor" }
 rullur-format = { path = "crates/rullur-format" }
+tracing-subscriber = { workspace = true }
 
 # Optional high-performance allocators
 mimalloc = { version = "0.1", optional = true }
@@ -27,6 +28,10 @@ safetensors = "0.4"
 [[bench]]
 name = "allocator_benchmark"
 harness = false
+
+[[example]]
+name = "test_weight_loading"
+path = "examples/test_weight_loading.rs"
 
 [features]
 default = ["jemalloc"]
@@ -105,6 +110,9 @@ ndarray = "0.15"
 
 # Tokenizers
 tokenizers = "0.15"
+
+# HuggingFace Hub
+hf-hub = "0.3"
 
 # Testing
 criterion = { version = "0.5", features = ["html_reports"] }
