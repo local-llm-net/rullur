@@ -110,7 +110,7 @@ impl GptqDequantizeInt4 {
         }
 
         // Allocate GPU memory
-        let d_output = backend.allocate::<f32>(output.len())?;
+        let mut d_output = backend.allocate::<f32>(output.len())?;
         let d_qweight = backend.upload_u8(qweight)?;
         let d_scales = backend.upload(scales)?;
 
@@ -131,7 +131,7 @@ impl GptqDequantizeInt4 {
         // Launch kernel
         unsafe {
             launch_gptq_dequantize_int4(
-                d_output.as_ptr(),
+                d_output.as_mut_ptr(),
                 d_qweight.as_ptr(),
                 d_scales.as_ptr(),
                 zeros_ptr,
@@ -198,7 +198,7 @@ impl GptqDequantizeInt8 {
         }
 
         // Allocate GPU memory
-        let d_output = backend.allocate::<f32>(output.len())?;
+        let mut d_output = backend.allocate::<f32>(output.len())?;
         let d_qweight = backend.upload_i8(qweight)?;
         let d_scales = backend.upload(scales)?;
 
@@ -212,7 +212,7 @@ impl GptqDequantizeInt8 {
         // Launch kernel
         unsafe {
             launch_gptq_dequantize_int8(
-                d_output.as_ptr(),
+                d_output.as_mut_ptr(),
                 d_qweight.as_ptr(),
                 d_scales.as_ptr(),
                 zeros_ptr,
@@ -295,7 +295,7 @@ impl GptqGemmInt4 {
         }
 
         // Allocate GPU memory
-        let d_output = backend.allocate::<f32>(output.len())?;
+        let mut d_output = backend.allocate::<f32>(output.len())?;
         let d_input = backend.upload(input)?;
         let d_qweight = backend.upload_u8(qweight)?;
         let d_scales = backend.upload(scales)?;
@@ -310,7 +310,7 @@ impl GptqGemmInt4 {
         // Launch kernel
         unsafe {
             launch_gptq_gemm_int4(
-                d_output.as_ptr(),
+                d_output.as_mut_ptr(),
                 d_input.as_ptr(),
                 d_qweight.as_ptr(),
                 d_scales.as_ptr(),

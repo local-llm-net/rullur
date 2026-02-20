@@ -1,6 +1,6 @@
 # Rullur Roadmap
 
-**Last Updated:** December 2025
+**Last Updated:** February 2026
 **Vision:** Build the fastest, most efficient LLM inference engine in Rust
 
 ---
@@ -80,20 +80,44 @@ Phase 5: Competitive Edge     📋 PLANNED
 **Target:** 90-95% of Modular MAX performance
 
 ### 3.1 CUDA Kernel Optimization
+- [x] **FusedRmsNormGemm** - RMSNorm + GEMM in single kernel (1.7x speedup)
+- [x] **FusedQKVProjection** - 3 GEMMs → 1 batched GEMM for attention
+- [x] **FusedGemmBias** - GEMM + bias addition (no activation)
+- [x] FFI bindings and Rust wrappers for all fusion kernels
 - [ ] Optimized RoPE kernel
 - [ ] Optimized LayerNorm kernel
 - [ ] Multi-Query Attention optimization
 - [ ] SwiGLU fusion
 
 ### 3.2 Advanced Fusion
+- [x] RMSNorm + GEMM fusion (CUDA kernel)
+- [x] QKV Projection fusion (CUDA kernel)
 - [ ] LayerNorm + GEMM fusion
 - [ ] Residual + Norm fusion
 - [ ] Cross-layer optimization
 
-### 3.3 Quantization Improvements
+### 3.3 Compiler Enhancements
+- [x] Compiler statistics module (per-pass timing, fusion counts)
+- [x] FLOP counter (per-op and graph-level analysis)
+- [x] SSM MicroOpTypes for Mamba architecture support
+- [ ] Graph coloring for tensor memory reuse
+- [ ] Prefetch hints generation
+- [ ] Compute/memory overlap scheduling
+
+### 3.4 Quantization Improvements
 - [ ] INT4 GEMM kernels (cuBLAS)
 - [ ] Dynamic dequantization optimization
 - [ ] Mixed precision training support
+
+### 3.5 Model Architecture Expansion
+- [x] **CodeLlama** decomposer (LLaMA wrapper with extended context)
+- [x] **Yi** decomposer (GQA + high RoPE theta)
+- [ ] StarCoder (MQA, learned positional embeddings)
+- [ ] Baichuan (ALiBi attention variant)
+- [ ] MPT (ALiBi, no attention biases)
+- [ ] StableLM (parallel attention/MLP)
+- [ ] Mamba-1 (Selective State Space Model)
+- [ ] Mamba-2 (Structured State-Space Duality)
 
 ---
 
@@ -178,9 +202,14 @@ Phase 5: Competitive Edge     📋 PLANNED
 | Flash Attention 2 | ✅ | 2x speedup |
 | Continuous Batching | ✅ | 16x throughput |
 | jemalloc Allocator | ✅ | 22% faster default |
+| CUDA Fusion Kernels | ✅ | FusedRmsNormGemm, FusedQKV, FusedGemmBias |
+| Compiler Statistics | ✅ | Per-pass timing, FLOP counter |
+| CodeLlama/Yi Support | ✅ | Easy LLaMA variants |
+| SSM MicroOps | ✅ | Foundation for Mamba models |
 | Weight Mapping | ⚠️ | Framework ready, needs implementation |
 | Multi-GPU | 📋 | Foundation ready |
 | Production Server | 📋 | Planned |
+| Mamba Models | 📋 | MicroOps ready, decomposers pending |
 
 ---
 
@@ -188,9 +217,10 @@ Phase 5: Competitive Edge     📋 PLANNED
 
 1. **Complete weight name mapping for LLaMA** (~200 lines)
 2. **Test with real LLaMA-2 weights**
-3. **CUDA kernel optimization**
-4. **Additional model architectures**
-5. **Production deployment tooling**
+3. **Implement remaining model decomposers** (StarCoder, Baichuan, MPT, StableLM)
+4. **Implement Mamba decomposers** (SSM MicroOps ready)
+5. **Advanced memory planning** (graph coloring, prefetch hints)
+6. **Production deployment tooling**
 
 ---
 

@@ -29,6 +29,7 @@
 pub mod ffi;
 pub mod flash_attention;
 pub mod fused;
+pub mod fused_ops;
 pub mod rope;
 pub mod cuda_context;
 
@@ -45,6 +46,7 @@ pub mod gptq_kernels;
 
 pub use flash_attention::{FlashAttention, FlashAttentionConfig};
 pub use fused::{FusedGemmBiasGelu, LayerNorm, RmsNorm};
+pub use fused_ops::{FusedGemmBias, FusedQkvProjection, FusedRmsNormGemm};
 pub use rope::{RoPE, RoPECache};
 pub use cuda_context::{CudaContext, CudaStream};
 pub use awq::{AwqDequantize, AwqGemm};
@@ -104,6 +106,79 @@ pub fn check_cuda_error() -> CudaResult<()> {
         }
     }
     Ok(())
+}
+
+/// CUDA backend for high-level memory management operations
+///
+/// This provides a higher-level API for CUDA operations with
+/// automatic memory management.
+pub struct CudaBackend {
+    stream: ffi::CudaStreamT,
+}
+
+impl CudaBackend {
+    /// Create a new CUDA backend
+    pub fn new(_device_id: i32) -> CudaResult<Self> {
+        let mut stream: ffi::CudaStreamT = std::ptr::null_mut();
+        unsafe {
+            let result = ffi::cudaStreamCreate(&mut stream);
+            if result != ffi::CUDA_SUCCESS {
+                return Err(CudaError::Runtime("Failed to create CUDA stream".to_string()));
+            }
+        }
+        Ok(Self { stream })
+    }
+
+    /// Get the CUDA stream
+    pub fn stream(&self) -> CudaStreamWrapper {
+        CudaStreamWrapper(self.stream)
+    }
+
+    /// Allocate device memory
+    pub fn allocate<T>(&self, len: usize) -> CudaResult<CudaBuffer<T>> {
+        CudaBuffer::new(len)
+    }
+
+    /// Upload data to device
+    pub fn upload<T>(&self, data: &[T]) -> CudaResult<CudaBuffer<T>> {
+        let mut buffer = CudaBuffer::new(data.len())?;
+        buffer.copy_from_host(data)?;
+        Ok(buffer)
+    }
+
+    /// Upload i32 data to device
+    pub fn upload_i32(&self, data: &[i32]) -> CudaResult<CudaBuffer<i32>> {
+        self.upload(data)
+    }
+
+    /// Upload u8 data to device
+    pub fn upload_u8(&self, data: &[u8]) -> CudaResult<CudaBuffer<u8>> {
+        self.upload(data)
+    }
+
+    /// Upload i8 data to device
+    pub fn upload_i8(&self, data: &[i8]) -> CudaResult<CudaBuffer<i8>> {
+        self.upload(data)
+    }
+
+    /// Download data from device
+    pub fn download<T>(&self, buffer: &CudaBuffer<T>, dst: &mut [T]) -> CudaResult<()> {
+        buffer.copy_to_host(dst)
+    }
+
+    /// Check last CUDA error
+    pub fn check_last_error(&self) -> CudaResult<()> {
+        check_cuda_error()
+    }
+}
+
+/// Wrapper for CUDA stream pointer
+pub struct CudaStreamWrapper(ffi::CudaStreamT);
+
+impl CudaStreamWrapper {
+    pub fn as_ptr(&self) -> *mut std::ffi::c_void {
+        self.0 as *mut std::ffi::c_void
+    }
 }
 
 /// CUDA device memory buffer

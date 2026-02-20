@@ -110,6 +110,195 @@ extern "C" {
         stream: CudaStreamT,
     );
 
+    /// GEMM + Bias (FP32) - No activation
+    pub fn gemm_bias_fp32(
+        handle: CublasHandleT,
+        m: c_int,
+        n: c_int,
+        k: c_int,
+        alpha: c_float,
+        a: *const c_float,
+        b: *const c_float,
+        bias: *const c_float,
+        c: *mut c_float,
+        stream: CudaStreamT,
+    );
+
+    /// GEMM + Bias (FP16) - No activation
+    pub fn gemm_bias_fp16(
+        handle: CublasHandleT,
+        m: c_int,
+        n: c_int,
+        k: c_int,
+        alpha: c_float,
+        a: *const c_void,
+        b: *const c_void,
+        bias: *const c_void,
+        c: *mut c_void,
+        stream: CudaStreamT,
+    );
+
+    // ========================================================================
+    // Fused RMSNorm + GEMM
+    // ========================================================================
+
+    /// Fused RMSNorm + GEMM (FP32)
+    /// output = RMSNorm(input, gamma) @ weight
+    pub fn fused_rmsnorm_gemm_fp32(
+        handle: CublasHandleT,
+        input: *const c_float,
+        gamma: *const c_float,
+        weight: *const c_float,
+        output: *mut c_float,
+        temp: *mut c_float,
+        m: c_int,
+        k: c_int,
+        n: c_int,
+        eps: c_float,
+        stream: CudaStreamT,
+    );
+
+    /// Fused RMSNorm + GEMM (FP16)
+    pub fn fused_rmsnorm_gemm_fp16(
+        handle: CublasHandleT,
+        input: *const c_void,
+        gamma: *const c_void,
+        weight: *const c_void,
+        output: *mut c_void,
+        temp: *mut c_void,
+        m: c_int,
+        k: c_int,
+        n: c_int,
+        eps: c_float,
+        stream: CudaStreamT,
+    );
+
+    /// RMSNorm prepare for GEMM (standalone)
+    pub fn launch_rmsnorm_gemm_prepare_fp32(
+        input: *const c_float,
+        gamma: *const c_float,
+        normalized: *mut c_float,
+        m: c_int,
+        k: c_int,
+        eps: c_float,
+        stream: CudaStreamT,
+    );
+
+    // ========================================================================
+    // Fused QKV Projection
+    // ========================================================================
+
+    /// Fused QKV Projection (FP32)
+    /// qkv = input @ wqkv
+    pub fn fused_qkv_projection_fp32(
+        handle: CublasHandleT,
+        input: *const c_float,
+        wqkv: *const c_float,
+        qkv: *mut c_float,
+        m: c_int,
+        hidden: c_int,
+        qkv_dim: c_int,
+        stream: CudaStreamT,
+    );
+
+    /// Fused QKV Projection (FP16)
+    pub fn fused_qkv_projection_fp16(
+        handle: CublasHandleT,
+        input: *const c_void,
+        wqkv: *const c_void,
+        qkv: *mut c_void,
+        m: c_int,
+        hidden: c_int,
+        qkv_dim: c_int,
+        stream: CudaStreamT,
+    );
+
+    /// Fused QKV Projection with Bias (FP32)
+    pub fn fused_qkv_projection_bias_fp32(
+        handle: CublasHandleT,
+        input: *const c_float,
+        wqkv: *const c_float,
+        bias: *const c_float,
+        qkv: *mut c_float,
+        m: c_int,
+        hidden: c_int,
+        qkv_dim: c_int,
+        stream: CudaStreamT,
+    );
+
+    /// Fused QKV Projection with Bias (FP16)
+    pub fn fused_qkv_projection_bias_fp16(
+        handle: CublasHandleT,
+        input: *const c_void,
+        wqkv: *const c_void,
+        bias: *const c_void,
+        qkv: *mut c_void,
+        m: c_int,
+        hidden: c_int,
+        qkv_dim: c_int,
+        stream: CudaStreamT,
+    );
+
+    /// Split QKV into Q, K, V (FP32)
+    pub fn launch_split_qkv_fp32(
+        qkv: *const c_float,
+        q: *mut c_float,
+        k: *mut c_float,
+        v: *mut c_float,
+        m: c_int,
+        q_dim: c_int,
+        k_dim: c_int,
+        v_dim: c_int,
+        stream: CudaStreamT,
+    );
+
+    /// Split QKV into Q, K, V (FP16)
+    pub fn launch_split_qkv_fp16(
+        qkv: *const c_void,
+        q: *mut c_void,
+        k: *mut c_void,
+        v: *mut c_void,
+        m: c_int,
+        q_dim: c_int,
+        k_dim: c_int,
+        v_dim: c_int,
+        stream: CudaStreamT,
+    );
+
+    /// Full Fused QKV: Projection + Split (FP32)
+    pub fn fused_qkv_full_fp32(
+        handle: CublasHandleT,
+        input: *const c_float,
+        wqkv: *const c_float,
+        qkv_temp: *mut c_float,
+        q: *mut c_float,
+        k: *mut c_float,
+        v: *mut c_float,
+        m: c_int,
+        hidden: c_int,
+        q_dim: c_int,
+        k_dim: c_int,
+        v_dim: c_int,
+        stream: CudaStreamT,
+    );
+
+    /// Full Fused QKV: Projection + Split (FP16)
+    pub fn fused_qkv_full_fp16(
+        handle: CublasHandleT,
+        input: *const c_void,
+        wqkv: *const c_void,
+        qkv_temp: *mut c_void,
+        q: *mut c_void,
+        k: *mut c_void,
+        v: *mut c_void,
+        m: c_int,
+        hidden: c_int,
+        q_dim: c_int,
+        k_dim: c_int,
+        v_dim: c_int,
+        stream: CudaStreamT,
+    );
+
     // ========================================================================
     // RoPE (Rotary Position Embedding)
     // ========================================================================

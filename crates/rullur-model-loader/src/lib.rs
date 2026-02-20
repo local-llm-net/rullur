@@ -13,6 +13,11 @@ pub mod mixtral_loader;
 pub mod phi_loader;
 pub mod gemma_loader;
 pub mod qwen_loader;
+pub mod deepseek_loader;
+pub mod command_r_loader;
+pub mod falcon_loader;
+pub mod bloom_loader;
+pub mod gpt_neox_loader;
 pub mod tokenizer;
 pub mod quantize_weights;
 
@@ -26,6 +31,11 @@ pub use mixtral_loader::{MixtralWeightNames, MixtralLayerWeightNames, MixtralExp
 pub use phi_loader::{PhiWeightNames, PhiLayerWeightNames};
 pub use gemma_loader::{GemmaWeightNames, GemmaLayerWeightNames};
 pub use qwen_loader::{QwenWeightNames, QwenLayerWeightNames};
+pub use deepseek_loader::{DeepSeekWeightNames, DeepSeekLayerWeightNames, DeepSeekExpertWeightNames};
+pub use command_r_loader::{CommandRWeightNames, CommandRLayerWeightNames};
+pub use falcon_loader::{FalconWeightNames, FalconLayerWeightNames};
+pub use bloom_loader::{BloomWeightNames, BloomLayerWeightNames};
+pub use gpt_neox_loader::{GptNeoXWeightNames, GptNeoXLayerWeightNames};
 pub use tokenizer::LlamaTokenizer;
 pub use quantize_weights::{
     QuantizationConfig, QuantizedWeights, quantize_model_weights,

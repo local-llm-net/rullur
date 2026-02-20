@@ -100,7 +100,7 @@ impl PagedAttention {
         }
 
         // Allocate GPU memory
-        let d_output = backend.allocate::<f32>(output.len())?;
+        let mut d_output = backend.allocate::<f32>(output.len())?;
         let d_query = backend.upload(query)?;
         let d_key_cache = backend.upload(key_cache)?;
         let d_value_cache = backend.upload(value_cache)?;
@@ -110,7 +110,7 @@ impl PagedAttention {
         // Launch kernel
         unsafe {
             launch_paged_attention_fp32(
-                d_output.as_ptr(),
+                d_output.as_mut_ptr(),
                 d_query.as_ptr(),
                 d_key_cache.as_ptr(),
                 d_value_cache.as_ptr(),

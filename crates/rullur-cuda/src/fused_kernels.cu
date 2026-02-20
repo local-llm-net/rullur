@@ -78,6 +78,40 @@ __global__ void bias_gelu_kernel_fp16(
 }
 
 /**
+ * Simple Bias Add kernel (no activation)
+ * Used by FusedGemmBias
+ */
+__global__ void bias_add_kernel_fp32(
+    float* __restrict__ output,     // [M, N] - output from GEMM
+    const float* __restrict__ bias, // [N] - bias vector
+    const int M,
+    const int N
+) {
+    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    const int total = M * N;
+
+    if (idx < total) {
+        const int col = idx % N;
+        output[idx] += bias[col];
+    }
+}
+
+__global__ void bias_add_kernel_fp16(
+    __half* __restrict__ output,
+    const __half* __restrict__ bias,
+    const int M,
+    const int N
+) {
+    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    const int total = M * N;
+
+    if (idx < total) {
+        const int col = idx % N;
+        output[idx] = __hadd(output[idx], bias[col]);
+    }
+}
+
+/**
  * Fused Bias + ReLU kernel
  */
 __global__ void bias_relu_kernel_fp32(
@@ -373,6 +407,76 @@ void launch_layernorm_fp32(
     layernorm_kernel_fp32<<<grid, block, 0, stream>>>(
         input, weight, bias, output,
         batch_size, seq_len, hidden_size, eps
+    );
+    CUDA_CHECK(cudaGetLastError());
+}
+
+/**
+ * GEMM + Bias (FP32) - No activation
+ *
+ * Performs: C = alpha * A @ B + bias
+ */
+void gemm_bias_fp32(
+    cublasHandle_t handle,
+    int M, int N, int K,
+    float alpha,
+    const float* A,
+    const float* B,
+    const float* bias,
+    float* C,
+    cudaStream_t stream
+) {
+    // Step 1: GEMM using cuBLAS
+    float beta = 0.0f;
+    cublasSgemm(handle,
+                CUBLAS_OP_N, CUBLAS_OP_N,
+                N, M, K,
+                &alpha,
+                B, N,
+                A, K,
+                &beta,
+                C, N);
+
+    // Step 2: Add bias
+    const int total = M * N;
+    const int blocks = (total + BLOCK_SIZE - 1) / BLOCK_SIZE;
+
+    bias_add_kernel_fp32<<<blocks, BLOCK_SIZE, 0, stream>>>(C, bias, M, N);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+/**
+ * GEMM + Bias (FP16) - No activation
+ */
+void gemm_bias_fp16(
+    cublasHandle_t handle,
+    int M, int N, int K,
+    float alpha,
+    const void* A,
+    const void* B,
+    const void* bias,
+    void* C,
+    cudaStream_t stream
+) {
+    __half alpha_half = __float2half(alpha);
+    __half beta_half = __float2half(0.0f);
+
+    cublasHgemm(handle,
+                CUBLAS_OP_N, CUBLAS_OP_N,
+                N, M, K,
+                &alpha_half,
+                reinterpret_cast<const __half*>(B), N,
+                reinterpret_cast<const __half*>(A), K,
+                &beta_half,
+                reinterpret_cast<__half*>(C), N);
+
+    const int total = M * N;
+    const int blocks = (total + BLOCK_SIZE - 1) / BLOCK_SIZE;
+
+    bias_add_kernel_fp16<<<blocks, BLOCK_SIZE, 0, stream>>>(
+        reinterpret_cast<__half*>(C),
+        reinterpret_cast<const __half*>(bias),
+        M, N
     );
     CUDA_CHECK(cudaGetLastError());
 }

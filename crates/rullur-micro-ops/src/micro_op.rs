@@ -95,6 +95,48 @@ pub enum MicroOpType {
         causal: bool,
     },
 
+    /// Multi-head Latent Attention (DeepSeek-V2/V3 style)
+    /// Compresses KV cache into low-dimensional latent space
+    /// Significantly reduces memory bandwidth requirements
+    MLA {
+        num_heads: usize,
+        head_dim: usize,
+        /// Dimension of compressed KV latent (typically 512)
+        kv_compression_dim: usize,
+        /// Dimension for decoupled RoPE queries
+        rope_head_dim: usize,
+        seq_len: usize,
+        causal: bool,
+    },
+
+    /// Vision Transformer Attention (non-causal)
+    /// For image patch sequences without causal masking
+    ViTAttention {
+        num_heads: usize,
+        head_dim: usize,
+        num_patches: usize,
+    },
+
+    /// Fused QKV Projection (Falcon, BLOOM, GPT-NeoX style)
+    /// Single weight matrix for all of Q, K, V
+    FusedQKVProj {
+        hidden_size: usize,
+        num_heads: usize,
+        num_kv_heads: usize,
+        head_dim: usize,
+    },
+
+    /// Fused QKV Split + Attention (Falcon, BLOOM style)
+    /// Takes fused QKV output and computes attention in one op
+    /// Supports ALiBi positional encoding
+    FusedQKVAttention {
+        num_heads: usize,
+        num_kv_heads: usize,
+        head_dim: usize,
+        seq_len: usize,
+        use_alibi: bool,
+    },
+
     // ==========================================
     // FUSED OPS (Phase 2.3)
     // ==========================================
@@ -168,6 +210,12 @@ pub enum MicroOpType {
         op: BinaryOp,
     },
 
+    /// Bias add (broadcast bias across batch/sequence dimensions)
+    /// input: [batch, seq, hidden], bias: [hidden] -> output: [batch, seq, hidden]
+    BiasAdd {
+        size: usize,
+    },
+
     // ==========================================
     // NORMALIZATION OPS
     // ==========================================
@@ -201,6 +249,28 @@ pub enum MicroOpType {
         max_seq_len: usize,
     },
 
+    /// Partial Rotary Position Embedding (GPT-NeoX style)
+    /// Only applies rotation to a fraction of dimensions
+    PartialRoPE {
+        theta: f32,
+        max_seq_len: usize,
+        rotary_dim: usize,
+        /// Fraction of dimensions to rotate (e.g., 0.25 for GPT-NeoX)
+        rotary_pct: f32,
+    },
+
+    /// Dynamic NTK-aware RoPE scaling (InternLM style)
+    /// Extends context length via dynamic scaling
+    DynamicNTKRoPE {
+        theta: f32,
+        max_seq_len: usize,
+        rotary_dim: usize,
+        /// Base scaling factor
+        scaling_factor: f32,
+        /// NTK alpha parameter for frequency adjustment
+        ntk_alpha: f32,
+    },
+
     // ==========================================
     // EMBEDDING OPS
     // ==========================================
@@ -212,6 +282,89 @@ pub enum MicroOpType {
     EmbeddingLookup {
         vocab_size: usize,
         hidden_size: usize,
+    },
+
+    // ==========================================
+    // POOLING OPS (Embedding Models)
+    // ==========================================
+
+    /// Mean pooling over sequence dimension
+    /// Input: [batch, seq_len, hidden_dim]
+    /// Mask: [batch, seq_len] (optional attention mask)
+    /// Output: [batch, hidden_dim]
+    MeanPooling {
+        seq_len: usize,
+        hidden_dim: usize,
+    },
+
+    /// CLS token extraction (BERT-style pooling)
+    /// Extracts the first token's representation
+    /// Input: [batch, seq_len, hidden_dim]
+    /// Output: [batch, hidden_dim]
+    CLSPooling {
+        hidden_dim: usize,
+    },
+
+    /// Last token pooling (decoder-only embedding models)
+    /// Extracts the last non-padding token's representation
+    /// Input: [batch, seq_len, hidden_dim]
+    /// Output: [batch, hidden_dim]
+    LastTokenPooling {
+        hidden_dim: usize,
+    },
+
+    /// L2 Normalization
+    /// Normalizes vectors to unit length
+    /// Input: [batch, dim]
+    /// Output: [batch, dim] (normalized)
+    L2Normalize {
+        dim: usize,
+        eps: f32,
+    },
+
+    /// Matryoshka dimension slicing
+    /// Truncates embeddings to smaller dimensions
+    /// Input: [batch, full_dim]
+    /// Output: [batch, target_dim]
+    MatryoshkaSlice {
+        full_dim: usize,
+        target_dim: usize,
+    },
+
+    // ==========================================
+    // TENSOR MANIPULATION OPS
+    // ==========================================
+
+    /// Im2Col - reshape image patches for efficient convolution/patch extraction
+    /// Used for ViT patch embedding
+    Im2Col {
+        kernel_h: usize,
+        kernel_w: usize,
+        stride_h: usize,
+        stride_w: usize,
+        pad_h: usize,
+        pad_w: usize,
+    },
+
+    /// Concatenate tensors along an axis
+    Concat {
+        axis: usize,
+    },
+
+    /// Split tensor along an axis
+    Split {
+        axis: usize,
+        num_splits: usize,
+    },
+
+    /// Reshape tensor (no data movement, just view change)
+    Reshape {
+        new_shape: Vec<usize>,
+    },
+
+    /// Transpose tensor dimensions
+    Transpose {
+        perm: Vec<usize>,
     },
 
     // ==========================================
@@ -268,6 +421,29 @@ pub enum MicroOpType {
     MoeCombine {
         num_experts: usize,
         top_k: usize,
+    },
+
+    /// DeepSeek-style fine-grained MoE Routing
+    /// Features shared experts and finer-grained expert segmentation
+    DeepSeekMoeRouting {
+        /// Total number of routed experts (e.g., 256)
+        num_experts: usize,
+        /// Number of shared experts that always activate (e.g., 1)
+        num_shared_experts: usize,
+        /// Number of routed experts selected per token (e.g., 6-8)
+        top_k: usize,
+        /// Capacity factor for load balancing
+        capacity_factor: f32,
+        /// Scaling factor for routed expert outputs
+        routed_scaling_factor: f32,
+    },
+
+    /// Shared expert computation (DeepSeek MoE)
+    /// Always-active experts that process all tokens
+    SharedExpertCompute {
+        num_shared_experts: usize,
+        hidden_size: usize,
+        intermediate_size: usize,
     },
 
     // ==========================================
@@ -330,6 +506,39 @@ pub enum MicroOpType {
         m: usize,
         n: usize,
         k: usize,
+    },
+
+    // ==========================================
+    // FP8 QUANTIZATION OPS
+    // ==========================================
+
+    /// FP8 Quantization (FP32/FP16/BF16 -> FP8)
+    /// Supports E4M3 and E5M2 formats with block-wise scaling
+    Fp8Quantize {
+        size: usize,
+        /// Block size for scaling (typically 32-128)
+        block_size: usize,
+        /// true = E4M3 (higher precision), false = E5M2 (larger range)
+        is_e4m3: bool,
+    },
+
+    /// FP8 Dequantization (FP8 -> FP32)
+    Fp8Dequantize {
+        size: usize,
+        block_size: usize,
+        is_e4m3: bool,
+    },
+
+    /// FP8 GEMM with block-wise scaling
+    /// C = dequant(A_fp8) @ dequant(B_fp8)
+    GemmFp8 {
+        trans_a: bool,
+        trans_b: bool,
+        m: usize,
+        n: usize,
+        k: usize,
+        block_size: usize,
+        is_e4m3: bool,
     },
 
     // ==========================================
@@ -416,6 +625,78 @@ pub enum MicroOpType {
         dim: usize,            // 768
         num_heads: usize,      // 12
         num_layers: usize,     // 6
+    },
+
+    // ==========================================
+    // STATE-SPACE MODEL OPS (Mamba)
+    // ==========================================
+
+    /// Selective Scan (Mamba-1 core operation)
+    /// The key innovation of Mamba: input-dependent state transitions
+    /// Implements: h_t = A_bar * h_{t-1} + B_bar * x_t; y_t = C * h_t
+    /// where A_bar, B_bar are discretized from continuous params
+    /// Input: x [batch, seq_len, d_inner], dt [batch, seq_len, d_inner]
+    ///        A [d_inner, d_state], B [batch, seq_len, d_state], C [batch, seq_len, d_state]
+    /// Output: y [batch, seq_len, d_inner]
+    SelectiveScan {
+        d_model: usize,        // Model dimension (e.g., 768)
+        d_state: usize,        // SSM state dimension (typically 16)
+        d_inner: usize,        // Inner dimension (d_model * expand)
+        d_conv: usize,         // Conv kernel size (typically 4)
+        expand: usize,         // Expansion factor (typically 2)
+    },
+
+    /// SSM Discretization (Mamba-1)
+    /// Converts continuous SSM parameters (A, B) to discrete (A_bar, B_bar)
+    /// Uses zero-order hold (ZOH) discretization
+    /// Input: dt [batch, seq_len, d_inner], A [d_inner, d_state], B [batch, seq_len, d_state]
+    /// Output: A_bar [batch, seq_len, d_inner, d_state], B_bar [batch, seq_len, d_inner, d_state]
+    SSMDiscretize {
+        d_state: usize,        // State dimension
+        d_inner: usize,        // Inner dimension
+        dt_rank: usize,        // Rank for delta projection (typically d_model / 16)
+    },
+
+    /// Causal 1D Convolution (Mamba-1)
+    /// Short convolution before SSM for local context
+    /// Input: x [batch, d_inner, seq_len]
+    /// Output: y [batch, d_inner, seq_len]
+    CausalConv1D {
+        in_channels: usize,    // d_inner
+        kernel_size: usize,    // Typically 4
+        groups: usize,         // Typically same as in_channels (depthwise)
+    },
+
+    /// Mamba Gate (Mamba-1)
+    /// Final gating: output = ssm_output * silu(z)
+    /// Input: ssm_out [batch, seq_len, d_inner], z [batch, seq_len, d_inner]
+    /// Output: [batch, seq_len, d_inner]
+    MambaGate {
+        d_inner: usize,
+    },
+
+    /// Structured State-Space Duality (Mamba-2)
+    /// Core operation of Mamba-2 with head structure for parallelism
+    /// Uses chunked computation for efficient GPU implementation
+    /// Input: x [batch, seq_len, d_model]
+    /// Output: y [batch, seq_len, d_model]
+    SSD {
+        d_model: usize,        // Model dimension
+        d_state: usize,        // State dimension per head (typically 64-128)
+        nheads: usize,         // Number of heads
+        headdim: usize,        // Dimension per head
+        chunk_size: usize,     // Chunk size for parallel scan (typically 256)
+    },
+
+    /// Chunked Parallel Scan (Mamba-2)
+    /// GPU-efficient scan using chunking for Mamba-2 SSD
+    /// Computes intra-chunk in parallel, then inter-chunk sequentially
+    /// Input: x [batch, nchunks, chunk_size, headdim], states [batch, nheads, d_state]
+    /// Output: y [batch, nchunks, chunk_size, headdim]
+    ChunkedScan {
+        d_state: usize,        // State dimension
+        chunk_size: usize,     // Size of each chunk
+        nheads: usize,         // Number of heads
     },
 }
 

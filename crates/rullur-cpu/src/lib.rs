@@ -34,6 +34,7 @@ pub mod awq_ops;
 pub mod vision_ops;
 pub mod audio_ops;
 pub mod perceiver_ops;
+pub mod fp8_ops;
 
 pub use backend::CpuBackend;
 pub use allocator::CpuAllocator;

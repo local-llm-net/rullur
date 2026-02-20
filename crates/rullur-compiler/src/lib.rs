@@ -34,15 +34,21 @@ pub mod template;
 pub mod fusion;
 pub mod analysis;
 pub mod memory_planner;
+pub mod statistics;
+pub mod flop_counter;
 
 pub use compiler::{GraphCompiler, CompilerConfig, OptimizationLevel};
 pub use template::{GraphTemplate, TemplateCache, TemplateRegistry};
 pub use passes::{OptimizationPass, PassManager};
 pub use fusion::{FusionPattern, FusionOpportunity};
 pub use memory_planner::{MemoryPlan, MemoryPlanner};
+pub use statistics::{
+    PassStatistics, FusionStatistics, CompilerStatistics,
+    GraphMetrics, BottleneckType, PatternStats,
+};
+pub use flop_counter::{FlopCount, FlopCounter, GraphAnalysis};
 
 use rullur_core::RullurError;
-use rullur_decomposer::graph::ComputeGraph;
 
 /// Result type for compiler operations
 pub type Result<T> = std::result::Result<T, RullurError>;
