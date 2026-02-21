@@ -4,6 +4,36 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Maximum prompt length in characters
+pub const MAX_PROMPT_LENGTH: usize = 128_000;
+
+/// Maximum number of tokens to generate
+pub const MAX_TOKENS_LIMIT: usize = 16_384;
+
+/// Maximum number of completions to generate
+pub const MAX_N_COMPLETIONS: usize = 10;
+
+/// Maximum number of messages in a chat request
+pub const MAX_MESSAGES: usize = 100;
+
+/// Maximum number of stop sequences
+pub const MAX_STOP_SEQUENCES: usize = 10;
+
+/// Validation error for request parameters
+#[derive(Debug, Clone)]
+pub struct ValidationError {
+    pub field: String,
+    pub message: String,
+}
+
+impl std::fmt::Display for ValidationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.field, self.message)
+    }
+}
+
+impl std::error::Error for ValidationError {}
+
 /// OpenAI-compatible completion request
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CompletionRequest {
@@ -77,6 +107,76 @@ impl Default for PromptInput {
     }
 }
 
+impl CompletionRequest {
+    /// Validate the request parameters
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        // Validate prompt length
+        match &self.prompt {
+            PromptInput::Single(p) if p.len() > MAX_PROMPT_LENGTH => {
+                return Err(ValidationError {
+                    field: "prompt".to_string(),
+                    message: format!("Prompt exceeds maximum length of {} characters", MAX_PROMPT_LENGTH),
+                });
+            }
+            PromptInput::Multiple(prompts) => {
+                for (i, p) in prompts.iter().enumerate() {
+                    if p.len() > MAX_PROMPT_LENGTH {
+                        return Err(ValidationError {
+                            field: format!("prompt[{}]", i),
+                            message: format!("Prompt exceeds maximum length of {} characters", MAX_PROMPT_LENGTH),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        // Validate max_tokens
+        if self.max_tokens > MAX_TOKENS_LIMIT {
+            return Err(ValidationError {
+                field: "max_tokens".to_string(),
+                message: format!("max_tokens exceeds limit of {}", MAX_TOKENS_LIMIT),
+            });
+        }
+
+        // Validate n
+        if self.n > MAX_N_COMPLETIONS {
+            return Err(ValidationError {
+                field: "n".to_string(),
+                message: format!("n exceeds limit of {}", MAX_N_COMPLETIONS),
+            });
+        }
+
+        // Validate stop sequences
+        if let Some(ref stops) = self.stop {
+            if stops.len() > MAX_STOP_SEQUENCES {
+                return Err(ValidationError {
+                    field: "stop".to_string(),
+                    message: format!("Number of stop sequences exceeds limit of {}", MAX_STOP_SEQUENCES),
+                });
+            }
+        }
+
+        // Validate temperature
+        if self.temperature < 0.0 || self.temperature > 2.0 {
+            return Err(ValidationError {
+                field: "temperature".to_string(),
+                message: "temperature must be between 0.0 and 2.0".to_string(),
+            });
+        }
+
+        // Validate top_p
+        if self.top_p < 0.0 || self.top_p > 1.0 {
+            return Err(ValidationError {
+                field: "top_p".to_string(),
+                message: "top_p must be between 0.0 and 1.0".to_string(),
+            });
+        }
+
+        Ok(())
+    }
+}
+
 /// OpenAI-compatible completion response
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompletionResponse {
@@ -147,6 +247,80 @@ pub struct ChatCompletionRequest {
     /// Controls how functions are called
     #[serde(default)]
     pub function_call: Option<crate::function_calling::FunctionCallMode>,
+}
+
+impl ChatCompletionRequest {
+    /// Validate the request parameters
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        // Validate messages count
+        if self.messages.is_empty() {
+            return Err(ValidationError {
+                field: "messages".to_string(),
+                message: "Messages list cannot be empty".to_string(),
+            });
+        }
+
+        if self.messages.len() > MAX_MESSAGES {
+            return Err(ValidationError {
+                field: "messages".to_string(),
+                message: format!("Number of messages exceeds limit of {}", MAX_MESSAGES),
+            });
+        }
+
+        // Validate each message content length
+        for (i, msg) in self.messages.iter().enumerate() {
+            if msg.content.len() > MAX_PROMPT_LENGTH {
+                return Err(ValidationError {
+                    field: format!("messages[{}].content", i),
+                    message: format!("Message content exceeds maximum length of {} characters", MAX_PROMPT_LENGTH),
+                });
+            }
+        }
+
+        // Validate max_tokens
+        if self.max_tokens > MAX_TOKENS_LIMIT {
+            return Err(ValidationError {
+                field: "max_tokens".to_string(),
+                message: format!("max_tokens exceeds limit of {}", MAX_TOKENS_LIMIT),
+            });
+        }
+
+        // Validate n
+        if self.n > MAX_N_COMPLETIONS {
+            return Err(ValidationError {
+                field: "n".to_string(),
+                message: format!("n exceeds limit of {}", MAX_N_COMPLETIONS),
+            });
+        }
+
+        // Validate stop sequences
+        if let Some(ref stops) = self.stop {
+            if stops.len() > MAX_STOP_SEQUENCES {
+                return Err(ValidationError {
+                    field: "stop".to_string(),
+                    message: format!("Number of stop sequences exceeds limit of {}", MAX_STOP_SEQUENCES),
+                });
+            }
+        }
+
+        // Validate temperature
+        if self.temperature < 0.0 || self.temperature > 2.0 {
+            return Err(ValidationError {
+                field: "temperature".to_string(),
+                message: "temperature must be between 0.0 and 2.0".to_string(),
+            });
+        }
+
+        // Validate top_p
+        if self.top_p < 0.0 || self.top_p > 1.0 {
+            return Err(ValidationError {
+                field: "top_p".to_string(),
+                message: "top_p must be between 0.0 and 1.0".to_string(),
+            });
+        }
+
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]

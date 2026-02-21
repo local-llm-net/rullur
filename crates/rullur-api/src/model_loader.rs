@@ -11,9 +11,89 @@ use rullur_decomposer::{ComputeGraph, GraphBuilder, LlamaModel, LlamaModelWeight
 use rullur_executor::InferenceSession;
 use rullur_model_loader::{ModelMetadata, ModelWeights, ModelArchitecture};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::fs;
+
+/// Validate and canonicalize a path, optionally ensuring it's within a base directory
+///
+/// # Security
+/// This function prevents path traversal attacks by:
+/// 1. Canonicalizing the path to resolve symlinks and `..` components
+/// 2. Optionally checking that the path is within a base directory
+///
+/// # Arguments
+/// * `path` - The path to validate
+/// * `base_dir` - Optional base directory that the path must be within
+///
+/// # Returns
+/// The canonicalized path if valid, or an error if:
+/// - The path cannot be canonicalized (doesn't exist or permission denied)
+/// - The path is outside the base directory (if base_dir is provided)
+pub fn validate_path(path: &str, base_dir: Option<&Path>) -> ApiResult<PathBuf> {
+    let path = PathBuf::from(path);
+
+    // Check if the path exists before canonicalizing
+    if !path.exists() {
+        return Err(ApiError::Internal(format!(
+            "Path does not exist: {}",
+            path.display()
+        )));
+    }
+
+    // Canonicalize to resolve symlinks and ..
+    let canonical = path.canonicalize().map_err(|e| {
+        ApiError::Internal(format!("Failed to resolve path '{}': {}", path.display(), e))
+    })?;
+
+    // If base_dir is provided, ensure the path is within it
+    if let Some(base) = base_dir {
+        let base_canonical = base.canonicalize().map_err(|e| {
+            ApiError::Internal(format!(
+                "Failed to resolve base directory '{}': {}",
+                base.display(),
+                e
+            ))
+        })?;
+
+        if !canonical.starts_with(&base_canonical) {
+            return Err(ApiError::Internal(format!(
+                "Path traversal detected: '{}' is outside allowed directory",
+                path.display()
+            )));
+        }
+    }
+
+    Ok(canonical)
+}
+
+/// Validate that a path string doesn't contain obvious traversal attempts
+/// This is a quick check before attempting to access the filesystem
+pub fn validate_path_string(path: &str) -> ApiResult<()> {
+    // Check for null bytes (could be used to truncate paths in some contexts)
+    if path.contains('\0') {
+        return Err(ApiError::Internal(
+            "Invalid path: contains null byte".to_string(),
+        ));
+    }
+
+    // Check for excessive path traversal attempts
+    let traversal_count = path.matches("..").count();
+    if traversal_count > 10 {
+        return Err(ApiError::Internal(
+            "Invalid path: too many parent directory references".to_string(),
+        ));
+    }
+
+    // Check path length (prevent DoS via extremely long paths)
+    if path.len() > 4096 {
+        return Err(ApiError::Internal(
+            "Invalid path: exceeds maximum length".to_string(),
+        ));
+    }
+
+    Ok(())
+}
 
 /// Model configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,12 +166,27 @@ pub struct GenerationConfig {
 
 impl ModelConfig {
     /// Load configuration from TOML file
+    ///
+    /// # Security
+    /// This method validates the config file path before reading.
+    /// The paths within the config (weights, tokenizer) are validated when accessed.
     pub fn from_file<P: AsRef<Path>>(path: P) -> ApiResult<Self> {
+        let path_str = path.as_ref().to_string_lossy();
+
+        // Validate path string first
+        validate_path_string(&path_str)?;
+
         let content = fs::read_to_string(path.as_ref())
             .map_err(|e| ApiError::Internal(format!("Failed to read config file: {}", e)))?;
 
-        toml::from_str(&content)
-            .map_err(|e| ApiError::Internal(format!("Failed to parse config: {}", e)))
+        let config: Self = toml::from_str(&content)
+            .map_err(|e| ApiError::Internal(format!("Failed to parse config: {}", e)))?;
+
+        // Validate paths within the config
+        validate_path_string(&config.weights.path)?;
+        validate_path_string(&config.tokenizer.path)?;
+
+        Ok(config)
     }
 
     /// Get model metadata from configuration
@@ -113,6 +208,13 @@ impl ModelConfig {
                 sliding_window: None,
                 num_experts: None,
                 num_experts_per_token: None,
+                // DeepSeek-specific fields (not used for basic models)
+                kv_lora_rank: None,
+                q_lora_rank: None,
+                num_shared_experts: None,
+                first_moe_layer: None,
+                routed_scaling_factor: None,
+                rope_head_dim: None,
             });
         }
 

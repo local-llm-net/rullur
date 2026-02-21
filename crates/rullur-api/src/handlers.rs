@@ -14,6 +14,14 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
+/// Get current Unix timestamp, returning 0 on error (should never happen)
+fn current_timestamp() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 /// Shared application state
 #[derive(Clone)]
 pub struct AppState {
@@ -61,10 +69,7 @@ pub async fn list_models(State(state): State<AppState>) -> Json<serde_json::Valu
     let model_info = ModelInfo {
         id: state.engine.model_name().to_string(),
         object: "model".to_string(),
-        created: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs(),
+        created: current_timestamp(),
         owned_by: "rullur".to_string(),
     };
 
@@ -79,6 +84,9 @@ pub async fn create_completion(
     State(state): State<AppState>,
     Json(request): Json<CompletionRequest>,
 ) -> ApiResult<Json<CompletionResponse>> {
+    // Validate request
+    request.validate().map_err(|e| ApiError::InvalidRequest(e.to_string()))?;
+
     // Extract prompt
     let prompt = match request.prompt {
         PromptInput::Single(p) => p,
@@ -127,10 +135,7 @@ pub async fn create_completion(
     let response = CompletionResponse {
         id: format!("cmpl-{}", Uuid::new_v4()),
         object: "text_completion".to_string(),
-        created: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs(),
+        created: current_timestamp(),
         model: request.model,
         choices,
         usage: Usage {
@@ -148,11 +153,8 @@ pub async fn create_chat_completion(
     State(state): State<AppState>,
     Json(request): Json<ChatCompletionRequest>,
 ) -> ApiResult<Json<ChatCompletionResponse>> {
-    if request.messages.is_empty() {
-        return Err(ApiError::InvalidRequest(
-            "Messages list cannot be empty".to_string(),
-        ));
-    }
+    // Validate request (includes empty messages check)
+    request.validate().map_err(|e| ApiError::InvalidRequest(e.to_string()))?;
 
     // Convert to sampling params
     let sampling_params = SamplingParams {
@@ -178,10 +180,7 @@ pub async fn create_chat_completion(
     let response = ChatCompletionResponse {
         id: format!("chatcmpl-{}", Uuid::new_v4()),
         object: "chat.completion".to_string(),
-        created: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs(),
+        created: current_timestamp(),
         model: request.model,
         choices: vec![ChatCompletionChoice {
             index: 0,

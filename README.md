@@ -1,6 +1,6 @@
 # Rullur: Production-Ready LLM Inference Engine
 
-[![Tests](https://img.shields.io/badge/tests-84%20passing-brightgreen)](https://github.com/rullur/rullur)
+[![Tests](https://img.shields.io/badge/tests-287%20passing-brightgreen)](https://github.com/rullur/rullur)
 [![Rust](https://img.shields.io/badge/rust-1.70%2B-orange)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
@@ -133,16 +133,30 @@ rullur/
 ### Complete
 - HTTP API (OpenAI + vLLM compatible)
 - 5 backend implementations
+- 32 model architectures (7 phases)
 - PagedAttention KV cache
 - GPTQ/AWQ quantization
 - Continuous batching
 - LoRA adapters
 - Speculative decoding
 - Streaming generation
-- 84+ tests passing
+- 287+ tests passing
+
+### Supported Model Architectures (32 Total)
+
+| Category | Models |
+|----------|--------|
+| LLaMA-style | Llama, Llama3, Yi, CodeLlama, Aquila, Baichuan, InternLM |
+| Mistral-style | Mistral, Mixtral, E5Mistral |
+| GPT-style | GptJ, GptNeoX, Mpt, StarCoder, Falcon, Bloom |
+| Qwen-style | Qwen, GteQwen, ChatGLM |
+| Other Transformers | Phi, Gemma, DeepSeek, CommandR, StableLM |
+| Multimodal | LLaVA, Qwen2VL, InternVL, Phi3Vision |
+| MoE | Dbrx |
+| State-Space | Mamba, Mamba2 |
+| Embedding | Bge |
 
 ### In Progress
-- Additional model architectures (Mixtral, Phi, Gemma)
 - CUDA kernel optimization
 - Multi-GPU tensor parallelism
 

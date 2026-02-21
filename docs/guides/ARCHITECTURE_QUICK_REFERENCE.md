@@ -2,6 +2,20 @@
 
 **5-Minute Guide:** Add a new architecture without runtime failures
 
+**32 architectures currently implemented across 7 phases**
+
+---
+
+## Architecture Types Supported
+
+| Phase | Category | Models | Key Ops |
+|-------|----------|--------|---------|
+| 1-3 | Standard Transformers | Llama, Mistral, Mixtral, Phi, Gemma, Qwen, DeepSeek, CommandR, Falcon, Bloom, GptNeoX, Yi, CodeLlama, LLaVA, Qwen2VL, Llama3, Aquila, Baichuan, InternLM, StableLM, GptJ, Mpt, StarCoder, ChatGLM | Gemm, FlashAttention, RoPE, RmsNorm, Swiglu |
+| 4 | MoE | Dbrx | MoeRouting, ConditionalExpertCompute, MoeCombine |
+| 5 | State-Space | Mamba, Mamba2 | SelectiveScan, SSMDiscretize, CausalConv1D, SSD, ChunkedScan |
+| 6 | Multimodal | InternVL, Phi3Vision | PatchEmbed, VisionEncoder, FlashAttention |
+| 7 | Embedding | E5Mistral, GteQwen, Bge | LastTokenPooling, MeanPooling, CLSPooling, L2Normalize |
+
 ---
 
 ## ⚡ Before You Start
@@ -223,4 +237,4 @@ Your architecture is complete when:
 
 ---
 
-**Last Updated:** January 2025
+**Last Updated:** February 2026

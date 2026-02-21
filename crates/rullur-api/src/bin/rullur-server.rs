@@ -12,7 +12,10 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static GLOBAL: jemallocator::Jemalloc = jemallocator::Jemalloc;
 
 use clap::Parser;
-use rullur_api::{ApiServer, BackendSelection, ModelConfig, ModelLoader, server::ApiServerConfig};
+use rullur_api::{
+    ApiServer, BackendSelection, ModelConfig, ModelLoader,
+    server::{ApiServerConfig, SecurityConfig},
+};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 #[derive(Parser, Debug)]
@@ -96,6 +99,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tokenizer_path: model_config.tokenizer.path.clone(),
             enable_cors: model_config.server.enable_cors,
             backend: model_config.parse_backend(),
+            security: SecurityConfig::new(),
         };
 
         // Create server with loaded engine
@@ -126,6 +130,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tokenizer_path: args.tokenizer,
             enable_cors: !args.no_cors,
             backend,
+            security: SecurityConfig::new(),
         };
 
         // Create and run server in placeholder mode

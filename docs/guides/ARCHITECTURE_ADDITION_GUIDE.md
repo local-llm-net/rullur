@@ -2,7 +2,7 @@
 
 **Purpose:** Step-by-step guide for adding new model architectures to Rullur
 **Goal:** Prevent runtime failures and ensure complete implementation
-**Date:** January 2025
+**Date:** February 2026
 
 ---
 
@@ -497,7 +497,34 @@ Before declaring an architecture "complete", verify:
 - Expert selection
 - Load balancing loss
 
-**Status:** Not implemented - requires Phase 2 work ❌
+**Status:** ✅ COMPLETE (Phase 4)
+
+### Phase 4-7 Architecture Patterns
+
+#### MoE Pattern (Dbrx - Phase 4)
+- MoeRouting: Top-k expert selection
+- ConditionalExpertCompute: Per-expert compute
+- MoeCombine: Weighted expert combination
+- **Status:** ✅ COMPLETE
+
+#### State-Space Pattern (Mamba/Mamba2 - Phase 5)
+- CausalConv1D: Causal convolution
+- SSMDiscretize: State discretization
+- SelectiveScan: Selective state-space scan
+- SSD/ChunkedScan: Chunked parallel scan
+- **Status:** ✅ COMPLETE
+
+#### Multimodal Pattern (InternVL/Phi3Vision - Phase 6)
+- PatchEmbed: Image to patches
+- VisionEncoder: ViT-style encoder (bidirectional attention)
+- Projection: Vision→Language projection
+- **Status:** ✅ COMPLETE
+
+#### Embedding Pattern (E5Mistral/GteQwen/Bge - Phase 7)
+- LastTokenPooling/MeanPooling/CLSPooling: Sequence pooling
+- L2Normalize: Unit vector normalization
+- Note: Bge uses bidirectional attention (causal=false)
+- **Status:** ✅ COMPLETE
 
 ---
 

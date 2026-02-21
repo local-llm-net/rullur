@@ -17,17 +17,23 @@ pub mod errors;
 pub mod model_loader;
 pub mod chat_template;
 pub mod function_calling;
+pub mod auth;
+pub mod rate_limit;
+pub mod security_headers;
 
 pub use models::{
     CompletionRequest, CompletionResponse, ChatCompletionRequest, ChatCompletionResponse,
     GenerateRequest, GenerateResponse, ChatMessage, FunctionCall,
 };
-pub use server::ApiServer;
+pub use server::{ApiServer, ApiServerConfig, SecurityConfig, CorsConfig};
 pub use engine::{InferenceEngine, BackendSelection, StreamToken};
 pub use errors::{ApiError, ApiResult};
 pub use model_loader::{ModelConfig, ModelLoader};
 pub use chat_template::{ChatTemplate, ChatTemplateType};
 pub use function_calling::{FunctionDefinition, FunctionCallMode, FunctionPromptBuilder};
+pub use auth::{AuthConfig, AuthState};
+pub use rate_limit::{RateLimitConfig, RateLimitState};
+pub use security_headers::SecurityHeadersConfig;
 
 /// API version
 pub const API_VERSION: &str = "0.1.0";
