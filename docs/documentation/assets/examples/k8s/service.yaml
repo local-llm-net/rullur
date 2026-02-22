@@ -1,0 +1,33 @@
+# Rullur Kubernetes Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: rullur
+  namespace: rullur
+  labels:
+    app: rullur
+spec:
+  selector:
+    app: rullur
+  ports:
+    - port: 8000
+      targetPort: 8000
+      name: http
+  type: ClusterIP
+---
+# Headless Service for StatefulSet (if needed)
+apiVersion: v1
+kind: Service
+metadata:
+  name: rullur-headless
+  namespace: rullur
+  labels:
+    app: rullur
+spec:
+  selector:
+    app: rullur
+  ports:
+    - port: 8000
+      targetPort: 8000
+      name: http
+  clusterIP: None

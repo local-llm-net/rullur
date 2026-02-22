@@ -1,0 +1,13 @@
+# Rullur Model Storage PersistentVolumeClaim
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: rullur-models
+  namespace: rullur
+spec:
+  accessModes:
+    - ReadOnlyMany
+  resources:
+    requests:
+      storage: 50Gi
+  storageClassName: standard  # Adjust for your cluster

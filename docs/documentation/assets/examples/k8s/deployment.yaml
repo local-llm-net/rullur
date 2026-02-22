@@ -1,0 +1,70 @@
+# Rullur Kubernetes Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rullur
+  namespace: rullur
+  labels:
+    app: rullur
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: rullur
+  template:
+    metadata:
+      labels:
+        app: rullur
+    spec:
+      containers:
+        - name: rullur
+          image: your-registry/rullur:latest
+          ports:
+            - containerPort: 8000
+              name: http
+          volumeMounts:
+            - name: config
+              mountPath: /config
+            - name: models
+              mountPath: /models
+              readOnly: true
+          resources:
+            limits:
+              memory: "16Gi"
+              nvidia.com/gpu: "1"
+            requests:
+              memory: "8Gi"
+              cpu: "2"
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 120
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 60
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          env:
+            - name: RULLUR_LOG_LEVEL
+              value: "info"
+      volumes:
+        - name: config
+          configMap:
+            name: rullur-config
+        - name: models
+          persistentVolumeClaim:
+            claimName: rullur-models
+      # GPU scheduling
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      nodeSelector:
+        nvidia.com/gpu.present: "true"

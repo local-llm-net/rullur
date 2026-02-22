@@ -1,0 +1,53 @@
+# Rullur CUDA Dockerfile
+# Build stage with CUDA
+FROM nvidia/cuda:12.1-devel-ubuntu22.04 AS builder
+
+# Install Rust
+RUN apt-get update && apt-get install -y \
+    curl \
+    pkg-config \
+    libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+ENV PATH="/root/.cargo/bin:${PATH}"
+
+WORKDIR /app
+
+# Copy source
+COPY . .
+
+# Build with CUDA feature
+RUN cargo build --release --package rullur-api --features cuda
+
+# Runtime stage
+FROM nvidia/cuda:12.1-runtime-ubuntu22.04
+
+# Install runtime dependencies
+RUN apt-get update && apt-get install -y \
+    ca-certificates \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Create non-root user
+RUN useradd -m -u 1000 rullur
+USER rullur
+
+WORKDIR /app
+
+# Copy binary
+COPY --from=builder /app/target/release/rullur-server /app/
+
+# Create directories
+RUN mkdir -p /app/logs
+
+# Default port
+EXPOSE 8000
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=10s --start-period=120s \
+    CMD curl -f http://localhost:8000/health || exit 1
+
+# Run server
+ENTRYPOINT ["/app/rullur-server"]
+CMD ["--config", "/config/config.toml"]

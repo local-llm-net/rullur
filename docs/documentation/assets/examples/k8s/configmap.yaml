@@ -1,0 +1,28 @@
+# Rullur Configuration ConfigMap
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rullur-config
+  namespace: rullur
+data:
+  config.toml: |
+    [model]
+    name = "llama-2-7b"
+    architecture = "llama"
+
+    [weights]
+    path = "/models/llama-2-7b"
+    format = "safetensors"
+
+    [tokenizer]
+    path = "/models/llama-2-7b/tokenizer.json"
+
+    [runtime]
+    backend = "cuda"
+    max_batch_size = 8
+    max_seq_len = 2048
+
+    [server]
+    host = "0.0.0.0"
+    port = 8000
+    log_level = "info"

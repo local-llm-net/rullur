@@ -1,0 +1,73 @@
+# Rullur Docker Compose Configuration
+# Usage: docker compose up -d
+
+version: '3.8'
+
+services:
+  rullur:
+    image: rullur:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: rullur
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./models:/models:ro
+      - ./config.toml:/config/config.toml:ro
+    environment:
+      - RULLUR_LOG_LEVEL=info
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 16G
+        reservations:
+          memory: 8G
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "5"
+
+# GPU Configuration (uncomment for NVIDIA GPU support)
+# services:
+#   rullur:
+#     image: rullur:cuda
+#     build:
+#       context: .
+#       dockerfile: Dockerfile.cuda
+#     deploy:
+#       resources:
+#         reservations:
+#           devices:
+#             - driver: nvidia
+#               count: 1
+#               capabilities: [gpu]
+
+# Load Balanced Configuration (uncomment for multiple instances)
+# services:
+#   nginx:
+#     image: nginx:alpine
+#     ports:
+#       - "80:80"
+#     volumes:
+#       - ./nginx.conf:/etc/nginx/nginx.conf:ro
+#     depends_on:
+#       - rullur
+#     restart: unless-stopped
+#
+#   rullur:
+#     image: rullur:latest
+#     deploy:
+#       replicas: 2
+
+networks:
+  default:
+    driver: bridge

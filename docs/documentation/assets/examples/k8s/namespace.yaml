@@ -1,0 +1,7 @@
+# Rullur Kubernetes Namespace
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: rullur
+  labels:
+    app: rullur

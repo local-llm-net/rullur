@@ -1,0 +1,101 @@
+site_name: Rullur
+site_description: High-performance LLM inference engine in Rust
+site_url: https://rullur.dev
+repo_url: https://github.com/rullur/rullur
+repo_name: rullur/rullur
+
+theme:
+  name: material
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.expand
+    - navigation.top
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.tabs.link
+  palette:
+    - scheme: default
+      primary: indigo
+      accent: amber
+      toggle:
+        icon: material/brightness-7
+        name: Dark mode
+    - scheme: slate
+      primary: indigo
+      accent: amber
+      toggle:
+        icon: material/brightness-4
+        name: Light mode
+  icon:
+    repo: fontawesome/brands/github
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.tabbed:
+      alternate_style: true
+  - toc:
+      permalink: true
+  - tables
+  - attr_list
+  - md_in_html
+
+nav:
+  - Home: index.md
+  - Getting Started:
+    - getting-started/index.md
+    - Installation: getting-started/installation.md
+    - Quick Start: getting-started/quick-start.md
+    - Configuration: getting-started/configuration.md
+    - First Request: getting-started/first-request.md
+  - User Guide:
+    - user-guide/index.md
+    - Running the Server: user-guide/running-server.md
+    - Model Management: user-guide/model-management.md
+    - API Reference: user-guide/api-reference.md
+    - Streaming: user-guide/streaming.md
+    - Client Examples: user-guide/client-examples.md
+    - Error Handling: user-guide/error-handling.md
+  - Models:
+    - models/index.md
+    - Supported Models: models/supported-models.md
+    - Model Formats: models/model-formats.md
+    - Quantization: models/quantization.md
+    - LoRA Adapters: models/lora-adapters.md
+  - Deployment:
+    - deployment/index.md
+    - Docker: deployment/docker.md
+    - Docker Compose: deployment/docker-compose.md
+    - Kubernetes: deployment/kubernetes.md
+    - Production: deployment/production.md
+    - Monitoring: deployment/monitoring.md
+  - Backends:
+    - backends/index.md
+    - CPU: backends/cpu.md
+    - CUDA: backends/cuda.md
+    - ROCm: backends/rocm.md
+    - Metal: backends/metal.md
+  - Performance:
+    - performance/index.md
+    - Tuning Guide: performance/tuning.md
+    - Benchmarks: performance/benchmarks.md
+  - Reference:
+    - CLI: reference/cli.md
+    - Configuration: reference/config.md
+    - Environment Variables: reference/environment.md
+  - Troubleshooting: troubleshooting.md
+  - FAQ: faq.md
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/rullur/rullur
