@@ -2,7 +2,12 @@
 
 **High-Performance LLM Inference Engine in Rust**
 
-Rullur is a production-ready inference engine for Large Language Models, built entirely in Rust for maximum performance and safety.
+[![Rust](https://img.shields.io/badge/Rust-1.70%2B-orange)](https://www.rust-lang.org/)
+[![Tests](https://img.shields.io/badge/Tests-287%2B%20passing-brightgreen)]()
+[![Architectures](https://img.shields.io/badge/Models-32%20architectures-blue)]()
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue)](LICENSE)
+
+Rullur is a production-ready inference engine for Large Language Models, built entirely in Rust for maximum performance and safety. Every operation -- from attention to sampling -- is a transparent, composable micro-op you can inspect and extend.
 
 ---
 
@@ -10,73 +15,70 @@ Rullur is a production-ready inference engine for Large Language Models, built e
 
 <div class="grid cards" markdown>
 
--   :rocket: **High Performance**
+-   :microscope: **Transparent Micro-Ops**
 
     ---
 
-    jemalloc allocator (22% faster), SIMD optimization, kernel fusion, and Flash Attention 2 support.
+    Every computation is a composable, inspectable micro-operation. No black-box layers -- trace, profile, and extend any step of the inference pipeline.
 
--   :package: **Multi-Backend**
-
-    ---
-
-    CPU (x86/ARM), NVIDIA CUDA, AMD ROCm, Apple Metal, and Vulkan support out of the box.
-
--   :globe_with_meridians: **OpenAI Compatible**
+-   :package: **5 Hardware Backends**
 
     ---
 
-    Drop-in replacement for OpenAI API. Works with existing SDKs and clients.
+    CPU (x86 AVX-512 / ARM NEON), NVIDIA CUDA (Tensor Cores), AMD ROCm (Matrix Cores), Apple Metal (M1--M4), and Vulkan (SPIR-V). Feature-gated so you only compile what you need.
 
--   :zap: **Advanced Features**
+-   :terminal: **Unified CLI**
 
     ---
 
-    PagedAttention KV cache, GPTQ/AWQ quantization, continuous batching, LoRA adapters.
+    One binary, seven commands: `download`, `run`, `serve`, `convert`, `info`, `validate`, `benchmark`. No external tools required.
+
+-   :brain: **32 Model Architectures**
+
+    ---
+
+    Llama 3, Mistral, Mixtral, Qwen, Falcon, Mamba, multimodal models (LLaVA, Qwen2VL), and more. GPTQ/AWQ quantization, LoRA adapters, and continuous batching included.
 
 </div>
 
 ---
 
-## Quick Example
+## Quick Start
 
-Start the server:
+Get from zero to inference in three steps:
+
+**1. Build the CLI**
 
 ```bash
-cargo run --release --bin rullur-server -- \
-    --model llama-2-7b \
-    --tokenizer /path/to/tokenizer.json
+git clone https://github.com/rullur/rullur.git
+cd rullur
+cargo build --release --package rullur-cli
 ```
 
-Make a request:
+**2. Download a model**
 
-=== "cURL"
+```bash
+./target/release/rullur download HuggingFaceTB/SmolLM2-135M
+```
 
-    ```bash
-    curl -X POST http://localhost:8000/v1/completions \
-      -H "Content-Type: application/json" \
-      -d '{
-        "model": "llama-2-7b",
-        "prompt": "Hello, world!",
-        "max_tokens": 50
-      }'
-    ```
+**3. Run inference**
 
-=== "Python"
+```bash
+./target/release/rullur run \
+    --model ~/.cache/rullur/models/SmolLM2-135M \
+    --prompt "The future of AI is" \
+    --max-tokens 50
+```
 
-    ```python
-    import openai
+That's it. No config files, no Python dependencies, no separate server process.
 
-    openai.api_base = "http://localhost:8000/v1"
-    openai.api_key = "dummy"
+Want to serve an OpenAI-compatible API instead? One more command:
 
-    response = openai.Completion.create(
-        model="llama-2-7b",
-        prompt="Hello, world!",
-        max_tokens=50
-    )
-    print(response.choices[0].text)
-    ```
+```bash
+./target/release/rullur serve --port 8000
+```
+
+[:octicons-arrow-right-24: Full Quick Start Guide](getting-started/quick-start.md)
 
 ---
 
@@ -86,7 +88,7 @@ Rullur supports **32 model architectures** across 7 categories:
 
 | Category | Models |
 |----------|--------|
-| LLaMA-style | Llama, Llama3, Yi, CodeLlama, Aquila, Baichuan, InternLM |
+| LLaMA-style | Llama, Llama 3, Yi, CodeLlama, Aquila, Baichuan, InternLM |
 | Mistral-style | Mistral, Mixtral, E5Mistral |
 | GPT-style | GptJ, GptNeoX, Mpt, StarCoder, Falcon, Bloom |
 | Qwen-style | Qwen, GteQwen, ChatGLM |
@@ -104,47 +106,7 @@ Rullur supports **32 model architectures** across 7 categories:
 | Flash Attention 2 | 2x vs FA1 |
 | Continuous Batching | 16x throughput |
 | GPTQ INT4 | 8x memory compression |
-| Tensor Cores (NVIDIA) | 10-15x vs FP32 |
-
----
-
-## Getting Started
-
-<div class="grid cards" markdown>
-
--   :material-clock-fast: **5-Minute Quick Start**
-
-    ---
-
-    Get Rullur running in 5 minutes with our quick start guide.
-
-    [:octicons-arrow-right-24: Quick Start](getting-started/quick-start.md)
-
--   :material-download: **Installation**
-
-    ---
-
-    Platform-specific installation instructions for Linux, macOS, and Windows.
-
-    [:octicons-arrow-right-24: Installation](getting-started/installation.md)
-
--   :material-api: **API Reference**
-
-    ---
-
-    Complete HTTP API documentation with request/response examples.
-
-    [:octicons-arrow-right-24: API Reference](user-guide/api-reference.md)
-
--   :material-docker: **Deployment**
-
-    ---
-
-    Deploy with Docker, Docker Compose, or Kubernetes.
-
-    [:octicons-arrow-right-24: Deployment](deployment/index.md)
-
-</div>
+| Tensor Cores (NVIDIA) | 10--15x vs FP32 |
 
 ---
 
@@ -152,7 +114,12 @@ Rullur supports **32 model architectures** across 7 categories:
 
 ```
 ┌─────────────────────────────────────────────────────────┐
-│                    HTTP API Layer                        │
+│                    Unified CLI                           │
+│  download, run, serve, convert, info, validate, bench   │
+└──────────────────────────┬──────────────────────────────┘
+                           │
+┌──────────────────────────▼──────────────────────────────┐
+│                   HTTP API Layer                         │
 │  OpenAI + vLLM compatible endpoints, SSE streaming      │
 └──────────────────────────┬──────────────────────────────┘
                            │
@@ -175,6 +142,46 @@ Rullur supports **32 model architectures** across 7 categories:
 │  └────────┴────────┴────────┴────────┴────────┘        │
 └─────────────────────────────────────────────────────────┘
 ```
+
+---
+
+## Getting Started
+
+<div class="grid cards" markdown>
+
+-   :material-clock-fast: **5-Minute Quick Start**
+
+    ---
+
+    Build Rullur, download a model, and run your first inference in minutes.
+
+    [:octicons-arrow-right-24: Quick Start](getting-started/quick-start.md)
+
+-   :material-download: **Installation**
+
+    ---
+
+    Platform-specific build instructions for Linux, macOS, and Windows with GPU support.
+
+    [:octicons-arrow-right-24: Installation](getting-started/installation.md)
+
+-   :material-api: **API Reference**
+
+    ---
+
+    Complete HTTP API documentation with request/response examples.
+
+    [:octicons-arrow-right-24: API Reference](user-guide/api-reference.md)
+
+-   :material-docker: **Deployment**
+
+    ---
+
+    Deploy with Docker, Docker Compose, or Kubernetes.
+
+    [:octicons-arrow-right-24: Deployment](deployment/index.md)
+
+</div>
 
 ---
 

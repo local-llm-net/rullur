@@ -6,3 +6,4 @@ pub mod validate;
 pub mod benchmark;
 pub mod download;
 pub mod run;
+pub mod serve;

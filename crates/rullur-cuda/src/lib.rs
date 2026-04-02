@@ -12,7 +12,7 @@
 //!
 //! # Example
 //!
-//! ```rust,no_run
+//! ```rust,ignore
 //! use rullur_cuda::{FlashAttention, FlashAttentionConfig};
 //! use rullur_core::DataType;
 //!
@@ -27,46 +27,65 @@
 #![allow(dead_code)]
 
 pub mod ffi;
+
+#[cfg(feature = "cuda")]
 pub mod flash_attention;
+#[cfg(feature = "cuda")]
 pub mod fused;
+#[cfg(feature = "cuda")]
 pub mod fused_ops;
+#[cfg(feature = "cuda")]
 pub mod rope;
+#[cfg(feature = "cuda")]
 pub mod cuda_context;
 
 // New micro-ops for feature parity
+#[cfg(feature = "cuda")]
 pub mod awq;
 
 // Hardware-specific accelerations
+#[cfg(feature = "cuda")]
 pub mod tensor_cores;
+#[cfg(feature = "cuda")]
 pub mod flash_attention_v2;
 
 // Advanced memory management
+#[cfg(feature = "cuda")]
 pub mod paged_attention;
+#[cfg(feature = "cuda")]
 pub mod gptq_kernels;
 
+#[cfg(feature = "cuda")]
 pub use flash_attention::{FlashAttention, FlashAttentionConfig};
+#[cfg(feature = "cuda")]
 pub use fused::{FusedGemmBiasGelu, LayerNorm, RmsNorm};
+#[cfg(feature = "cuda")]
 pub use fused_ops::{FusedGemmBias, FusedQkvProjection, FusedRmsNormGemm};
+#[cfg(feature = "cuda")]
 pub use rope::{RoPE, RoPECache};
+#[cfg(feature = "cuda")]
 pub use cuda_context::{CudaContext, CudaStream};
+#[cfg(feature = "cuda")]
 pub use awq::{AwqDequantize, AwqGemm};
 
 // Tensor Core exports
+#[cfg(feature = "cuda")]
 pub use tensor_cores::{
     TensorCoreCapability, TensorCoreGemm, TensorCoreGemmBiasGelu, init_tensor_cores,
 };
 
 // Flash Attention V2 exports
+#[cfg(feature = "cuda")]
 pub use flash_attention_v2::{FlashAttentionV2, FlashAttentionV2Config, FlashAttentionComparison};
 
 // PagedAttention exports
+#[cfg(feature = "cuda")]
 pub use paged_attention::PagedAttention;
 
 // GPTQ exports
+#[cfg(feature = "cuda")]
 pub use gptq_kernels::{GptqDequantizeInt4, GptqDequantizeInt8, GptqGemmInt4};
 
-use std::ffi::CStr;
-use std::fmt;
 use thiserror::Error;
 
 /// CUDA error type
@@ -94,12 +113,13 @@ pub enum CudaError {
 pub type CudaResult<T> = Result<T, CudaError>;
 
 /// Check last CUDA error
+#[cfg(feature = "cuda")]
 pub fn check_cuda_error() -> CudaResult<()> {
     unsafe {
         let error = ffi::cudaGetLastError();
         if error != ffi::CUDA_SUCCESS {
             let msg_ptr = ffi::cudaGetErrorString(error);
-            let msg = CStr::from_ptr(msg_ptr)
+            let msg = std::ffi::CStr::from_ptr(msg_ptr)
                 .to_str()
                 .unwrap_or("Unknown CUDA error");
             return Err(CudaError::Runtime(msg.to_string()));
@@ -112,10 +132,12 @@ pub fn check_cuda_error() -> CudaResult<()> {
 ///
 /// This provides a higher-level API for CUDA operations with
 /// automatic memory management.
+#[cfg(feature = "cuda")]
 pub struct CudaBackend {
     stream: ffi::CudaStreamT,
 }
 
+#[cfg(feature = "cuda")]
 impl CudaBackend {
     /// Create a new CUDA backend
     pub fn new(_device_id: i32) -> CudaResult<Self> {
@@ -173,8 +195,10 @@ impl CudaBackend {
 }
 
 /// Wrapper for CUDA stream pointer
+#[cfg(feature = "cuda")]
 pub struct CudaStreamWrapper(ffi::CudaStreamT);
 
+#[cfg(feature = "cuda")]
 impl CudaStreamWrapper {
     pub fn as_ptr(&self) -> *mut std::ffi::c_void {
         self.0 as *mut std::ffi::c_void
@@ -182,11 +206,13 @@ impl CudaStreamWrapper {
 }
 
 /// CUDA device memory buffer
+#[cfg(feature = "cuda")]
 pub struct CudaBuffer<T> {
     ptr: *mut T,
     len: usize,
 }
 
+#[cfg(feature = "cuda")]
 impl<T> CudaBuffer<T> {
     /// Allocate device memory
     pub fn new(len: usize) -> CudaResult<Self> {
@@ -283,6 +309,7 @@ impl<T> CudaBuffer<T> {
     }
 }
 
+#[cfg(feature = "cuda")]
 impl<T> Drop for CudaBuffer<T> {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
@@ -293,10 +320,12 @@ impl<T> Drop for CudaBuffer<T> {
     }
 }
 
+#[cfg(feature = "cuda")]
 unsafe impl<T> Send for CudaBuffer<T> {}
+#[cfg(feature = "cuda")]
 unsafe impl<T> Sync for CudaBuffer<T> {}
 
-#[cfg(test)]
+#[cfg(all(test, feature = "cuda"))]
 mod tests {
     use super::*;
 

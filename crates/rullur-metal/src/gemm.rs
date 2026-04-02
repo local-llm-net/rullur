@@ -59,7 +59,8 @@ impl GemmMetal {
         alpha: f32,
         beta: f32,
     ) -> MetalResult<()> {
-        let command_buffer = context.queue().raw_queue().new_command_buffer();
+        let queue = context.queue();
+        let command_buffer = queue.raw_queue().new_command_buffer();
         let encoder = command_buffer.new_compute_command_encoder();
 
         let pipeline = if self.use_tiled {
@@ -92,7 +93,7 @@ impl GemmMetal {
                 1,
             );
             let threadgroup_size = MTLSize::new(TILE_SIZE, TILE_SIZE, 1);
-            encoder.dispatch_threadgroups(grid_size, threadgroup_size);
+            encoder.dispatch_thread_groups(grid_size, threadgroup_size);
         } else {
             // Simple version: dispatch threads
             let grid_size = MTLSize::new(n as u64, m as u64, 1);

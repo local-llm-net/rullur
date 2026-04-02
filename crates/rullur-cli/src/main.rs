@@ -99,6 +99,37 @@ enum Commands {
         #[arg(short, long, default_value = "100")]
         iterations: usize,
     },
+
+    /// Start the HTTP API server (OpenAI/vLLM compatible)
+    Serve {
+        /// Host to bind to
+        #[arg(long, default_value = "0.0.0.0")]
+        host: String,
+
+        /// Port to bind to
+        #[arg(long, default_value_t = 8000)]
+        port: u16,
+
+        /// Backend to use (cpu, cuda, metal, auto)
+        #[arg(long, default_value = "auto")]
+        backend: String,
+
+        /// Path to model configuration file
+        #[arg(long, short = 'c')]
+        config: Option<String>,
+
+        /// Log level
+        #[arg(long, default_value = "info")]
+        log_level: String,
+
+        /// Model name
+        #[arg(long, default_value = "rullur")]
+        model: String,
+
+        /// Disable CORS
+        #[arg(long)]
+        no_cors: bool,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -122,6 +153,9 @@ fn main() -> anyhow::Result<()> {
         }
         Commands::Benchmark { file, iterations } => {
             commands::benchmark::run(file, iterations)
+        }
+        Commands::Serve { host, port, backend, config, log_level, model, no_cors } => {
+            commands::serve::run(host, port, backend, config, log_level, model, no_cors)
         }
     }
 }

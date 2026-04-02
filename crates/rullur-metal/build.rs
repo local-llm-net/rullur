@@ -38,11 +38,21 @@ fn compile_metal_shaders() {
             "-o",
             air_file.to_str().unwrap(),
         ])
-        .status()
-        .expect("Failed to compile Metal shaders");
+        .status();
 
-    if !status.success() {
-        panic!("Metal shader compilation failed");
+    match status {
+        Ok(s) if s.success() => {}
+        Ok(_) => {
+            println!("cargo:warning=Metal shader compilation failed (Metal Toolchain may not be installed)");
+            println!("cargo:warning=Install with: xcodebuild -downloadComponent MetalToolchain");
+            println!("cargo:warning=Skipping shader compilation - runtime shader loading will be used");
+            return;
+        }
+        Err(e) => {
+            println!("cargo:warning=Could not run xcrun metal: {}", e);
+            println!("cargo:warning=Skipping shader compilation - runtime shader loading will be used");
+            return;
+        }
     }
 
     // Step 2: Link .air to .metallib
@@ -55,16 +65,18 @@ fn compile_metal_shaders() {
             "-o",
             metallib_file.to_str().unwrap(),
         ])
-        .status()
-        .expect("Failed to link Metal library");
+        .status();
 
-    if !status.success() {
-        panic!("Metal library linking failed");
+    match status {
+        Ok(s) if s.success() => {
+            println!("cargo:warning=Metal shaders compiled successfully");
+            println!(
+                "cargo:warning=Library at: {}",
+                metallib_file.display()
+            );
+        }
+        _ => {
+            println!("cargo:warning=Metal library linking failed, skipping");
+        }
     }
-
-    println!("cargo:warning=Metal shaders compiled successfully");
-    println!(
-        "cargo:warning=Library at: {}",
-        metallib_file.display()
-    );
 }

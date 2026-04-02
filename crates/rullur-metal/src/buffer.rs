@@ -30,7 +30,7 @@ impl MetalBuffer {
     }
 
     /// Create buffer from existing data (copies to GPU)
-    pub fn from_slice<T: Copy>(device: Arc<MetalDevice>, data: &[T]) -> MetalResult<Self> {
+    pub fn from_slice<T: Copy + bytemuck::Pod>(device: Arc<MetalDevice>, data: &[T]) -> MetalResult<Self> {
         let len = data.len() * std::mem::size_of::<T>();
         let mut buf = Self::new(device, len)?;
 

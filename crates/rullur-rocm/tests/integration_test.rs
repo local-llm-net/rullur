@@ -1,3 +1,4 @@
+#![cfg(feature = "rocm")]
 //! Integration tests for ROCm kernels
 //!
 //! Run with: cargo test --package rullur-rocm --features rocm -- --ignored

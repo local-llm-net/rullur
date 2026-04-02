@@ -115,6 +115,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "cpu" => BackendSelection::Cpu,
             #[cfg(feature = "cuda")]
             "cuda" => BackendSelection::Cuda,
+            #[cfg(feature = "metal")]
+            "metal" => BackendSelection::Metal,
             "auto" => BackendSelection::Auto,
             _ => {
                 eprintln!("Unknown backend '{}', using auto", args.backend);

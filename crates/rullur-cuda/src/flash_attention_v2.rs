@@ -7,10 +7,13 @@
 //!
 //! Performance: ~2x faster than Flash Attention 1
 
+#[cfg(feature = "cuda")]
 use crate::{CudaBuffer, CudaResult, check_cuda_error};
 use rullur_core::DataType;
+#[cfg(feature = "cuda")]
 use std::ptr;
 
+#[cfg(feature = "cuda")]
 #[link(name = "flash_attention_v2", kind = "static")]
 extern "C" {
     fn flash_attention_v2_forward(
@@ -85,10 +88,12 @@ impl FlashAttentionV2Config {
 ///
 /// Memory efficient: O(N) instead of O(N^2) for sequence length N.
 /// Faster than FA1: ~2x speedup through better parallelism.
+#[cfg(feature = "cuda")]
 pub struct FlashAttentionV2 {
     config: FlashAttentionV2Config,
 }
 
+#[cfg(feature = "cuda")]
 impl FlashAttentionV2 {
     /// Create new Flash Attention 2 operator
     pub fn new(config: FlashAttentionV2Config) -> Self {
@@ -217,6 +222,7 @@ impl FlashAttentionComparison {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "cuda")]
     #[test]
     #[ignore] // Requires CUDA
     fn test_flash_attention_v2() {

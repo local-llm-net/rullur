@@ -2,9 +2,12 @@
 //!
 //! Fast dequantization of GPTQ-quantized weights.
 
-use crate::{CudaBackend, CudaResult, CudaError};
+use crate::{CudaResult, CudaError};
+#[cfg(feature = "cuda")]
+use crate::CudaBackend;
 use std::os::raw::c_int;
 
+#[cfg(feature = "cuda")]
 #[link(name = "cuda_kernels", kind = "static")]
 extern "C" {
     fn launch_gptq_dequantize_int4(
@@ -47,6 +50,7 @@ extern "C" {
 }
 
 /// GPTQ INT4 dequantization operator
+#[cfg(feature = "cuda")]
 pub struct GptqDequantizeInt4 {
     out_features: usize,
     in_features: usize,
@@ -54,6 +58,7 @@ pub struct GptqDequantizeInt4 {
     symmetric: bool,
 }
 
+#[cfg(feature = "cuda")]
 impl GptqDequantizeInt4 {
     /// Create new GPTQ INT4 dequantizer
     pub fn new(
@@ -153,6 +158,7 @@ impl GptqDequantizeInt4 {
 }
 
 /// GPTQ INT8 dequantization operator
+#[cfg(feature = "cuda")]
 pub struct GptqDequantizeInt8 {
     out_features: usize,
     in_features: usize,
@@ -160,6 +166,7 @@ pub struct GptqDequantizeInt8 {
     symmetric: bool,
 }
 
+#[cfg(feature = "cuda")]
 impl GptqDequantizeInt8 {
     /// Create new GPTQ INT8 dequantizer
     pub fn new(
@@ -236,6 +243,7 @@ impl GptqDequantizeInt8 {
 /// GPTQ INT4 fused GEMM operator
 ///
 /// Fuses dequantization with matrix multiplication for better performance.
+#[cfg(feature = "cuda")]
 pub struct GptqGemmInt4 {
     in_features: usize,
     out_features: usize,
@@ -243,6 +251,7 @@ pub struct GptqGemmInt4 {
     symmetric: bool,
 }
 
+#[cfg(feature = "cuda")]
 impl GptqGemmInt4 {
     /// Create new GPTQ INT4 GEMM operator
     pub fn new(
@@ -333,7 +342,7 @@ impl GptqGemmInt4 {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "cuda"))]
 mod tests {
     use super::*;
 

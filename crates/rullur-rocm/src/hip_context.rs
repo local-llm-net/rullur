@@ -2,17 +2,24 @@
 //!
 //! Provides safe wrappers around HIP runtime and rocBLAS.
 
+#[cfg(feature = "rocm")]
 use crate::ffi::*;
+#[cfg(feature = "rocm")]
 use parking_lot::Mutex;
+#[cfg(feature = "rocm")]
 use rullur_core::{Result, RullurError};
+#[cfg(feature = "rocm")]
 use std::os::raw::c_int;
+#[cfg(feature = "rocm")]
 use std::sync::Arc;
 
+#[cfg(feature = "rocm")]
 /// HIP Stream wrapper
 pub struct HipStreamHandle {
     stream: HipStream,
 }
 
+#[cfg(feature = "rocm")]
 impl HipStreamHandle {
     pub fn new() -> Result<Self> {
         let mut stream: HipStream = std::ptr::null_mut();
@@ -45,6 +52,7 @@ impl HipStreamHandle {
     }
 }
 
+#[cfg(feature = "rocm")]
 impl Drop for HipStreamHandle {
     fn drop(&mut self) {
         unsafe {
@@ -53,14 +61,18 @@ impl Drop for HipStreamHandle {
     }
 }
 
+#[cfg(feature = "rocm")]
 unsafe impl Send for HipStreamHandle {}
+#[cfg(feature = "rocm")]
 unsafe impl Sync for HipStreamHandle {}
 
+#[cfg(feature = "rocm")]
 /// rocBLAS Handle wrapper
 pub struct RocblasHandleWrapper {
     handle: RocblasHandle,
 }
 
+#[cfg(feature = "rocm")]
 impl RocblasHandleWrapper {
     pub fn new() -> Result<Self> {
         let mut handle: RocblasHandle = std::ptr::null_mut();
@@ -93,6 +105,7 @@ impl RocblasHandleWrapper {
     }
 }
 
+#[cfg(feature = "rocm")]
 impl Drop for RocblasHandleWrapper {
     fn drop(&mut self) {
         unsafe {
@@ -101,9 +114,12 @@ impl Drop for RocblasHandleWrapper {
     }
 }
 
+#[cfg(feature = "rocm")]
 unsafe impl Send for RocblasHandleWrapper {}
+#[cfg(feature = "rocm")]
 unsafe impl Sync for RocblasHandleWrapper {}
 
+#[cfg(feature = "rocm")]
 /// HIP Context with multiple streams and rocBLAS handle
 pub struct HipContext {
     streams: Vec<Arc<HipStreamHandle>>,
@@ -112,6 +128,7 @@ pub struct HipContext {
     device_id: c_int,
 }
 
+#[cfg(feature = "rocm")]
 impl HipContext {
     /// Create a new HIP context with multiple streams
     pub fn new(num_streams: usize) -> Result<Self> {
@@ -212,6 +229,7 @@ impl HipContext {
     }
 }
 
+#[cfg(feature = "rocm")]
 impl Drop for HipContext {
     fn drop(&mut self) {
         // Streams and handle are automatically dropped
@@ -221,15 +239,19 @@ impl Drop for HipContext {
     }
 }
 
+#[cfg(feature = "rocm")]
 unsafe impl Send for HipContext {}
+#[cfg(feature = "rocm")]
 unsafe impl Sync for HipContext {}
 
+#[cfg(feature = "rocm")]
 /// HIP Device Memory
 pub struct HipDeviceMemory {
     ptr: *mut std::os::raw::c_void,
     size: usize,
 }
 
+#[cfg(feature = "rocm")]
 impl HipDeviceMemory {
     pub fn allocate(size: usize) -> Result<Self> {
         let mut ptr: *mut std::os::raw::c_void = std::ptr::null_mut();
@@ -328,6 +350,7 @@ impl HipDeviceMemory {
     }
 }
 
+#[cfg(feature = "rocm")]
 impl Drop for HipDeviceMemory {
     fn drop(&mut self) {
         unsafe {
@@ -336,5 +359,7 @@ impl Drop for HipDeviceMemory {
     }
 }
 
+#[cfg(feature = "rocm")]
 unsafe impl Send for HipDeviceMemory {}
+#[cfg(feature = "rocm")]
 unsafe impl Sync for HipDeviceMemory {}

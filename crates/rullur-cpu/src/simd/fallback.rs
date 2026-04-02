@@ -61,6 +61,33 @@ pub fn rmsnorm_f32_scalar(x: ArrayView2<f32>, eps: f32) -> ndarray::Array2<f32> 
     output
 }
 
+/// Raw-slice GEMM fallback (used by SVE when intrinsics unavailable)
+pub fn gemm_f32_fallback(a: &[f32], b: &[f32], c: &mut [f32], m: usize, n: usize, k: usize) {
+    for i in 0..m {
+        for j in 0..n {
+            let mut sum = 0.0;
+            for p in 0..k {
+                sum += a[i * k + p] * b[p * n + j];
+            }
+            c[i * n + j] += sum;
+        }
+    }
+}
+
+/// Raw-slice RMSNorm fallback (used by SVE when intrinsics unavailable)
+pub fn rmsnorm_f32_fallback(input: &[f32], weight: &[f32], output: &mut [f32], eps: f32) {
+    let n = input.len();
+    let mut sum_sq = 0.0;
+    for i in 0..n {
+        sum_sq += input[i] * input[i];
+    }
+    let rms = (sum_sq / n as f32).sqrt();
+    let scale = 1.0 / (rms + eps);
+    for i in 0..n {
+        output[i] = input[i] * weight[i] * scale;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

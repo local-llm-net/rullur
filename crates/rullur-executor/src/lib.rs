@@ -18,6 +18,8 @@ pub mod batched_generator;
 pub mod speculative;
 pub mod lora;
 pub mod streaming;
+pub mod multimodal;
+pub mod structured_gen;
 pub mod paged_attention;
 pub mod structured_generation;
 pub mod serving_engine;

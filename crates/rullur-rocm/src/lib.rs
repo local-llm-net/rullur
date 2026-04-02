@@ -16,7 +16,7 @@
 //!
 //! # Example
 //!
-//! ```no_run
+//! ```rust,ignore
 //! use rullur_rocm::HipContext;
 //!
 //! // Create HIP context with 4 streams
@@ -29,29 +29,41 @@
 //! ```
 
 pub mod ffi;
+#[cfg(feature = "rocm")]
 pub mod hip_context;
 pub mod new_ops;
 
 // Hardware-specific accelerations
 pub mod matrix_cores;
 
+#[cfg(feature = "rocm")]
 pub use hip_context::{HipContext, HipDeviceMemory, HipStreamHandle, RocblasHandleWrapper};
 
 // Re-export for convenience
 pub use ffi::{HipError, RocblasStatus};
 
 // New micro-ops exports
+#[cfg(feature = "rocm")]
 pub use new_ops::{
     AwqDequantizeHip, AwqGemmHip, Conv1dHip, Conv2dHip, GeluHip, HipOpError, HipOpResult,
     PatchEmbedHip, PerceiverCrossAttentionHip,
 };
 
+// When rocm is disabled, still export error types
+#[cfg(not(feature = "rocm"))]
+pub use new_ops::{HipOpError, HipOpResult};
+
 // Matrix Core exports
+#[cfg(feature = "rocm")]
 pub use matrix_cores::{
     MfmaCapability, MfmaGemm, MfmaGemmBiasGelu, init_matrix_cores,
 };
 
-#[cfg(test)]
+// When rocm is disabled, export non-FFI types
+#[cfg(not(feature = "rocm"))]
+pub use matrix_cores::MfmaCapability;
+
+#[cfg(all(test, feature = "rocm"))]
 mod tests {
     use super::*;
 

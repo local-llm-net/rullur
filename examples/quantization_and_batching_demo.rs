@@ -69,6 +69,12 @@ fn demo_quantization() {
         sliding_window: None,
         num_experts: None,
         num_experts_per_token: None,
+        kv_lora_rank: None,
+        q_lora_rank: None,
+        num_shared_experts: None,
+        first_moe_layer: None,
+        routed_scaling_factor: None,
+        rope_head_dim: None,
     };
 
     // Create dummy weights for demo

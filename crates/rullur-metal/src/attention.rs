@@ -46,7 +46,8 @@ impl FlashAttentionMetal {
         seq_len: usize,
         head_dim: usize,
     ) -> MetalResult<()> {
-        let command_buffer = context.queue().raw_queue().new_command_buffer();
+        let queue = context.queue();
+        let command_buffer = queue.raw_queue().new_command_buffer();
         let encoder = command_buffer.new_compute_command_encoder();
 
         encoder.set_compute_pipeline_state(&self.pipeline);

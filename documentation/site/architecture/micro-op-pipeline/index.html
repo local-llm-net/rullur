@@ -1,0 +1,2781 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="High-performance LLM inference engine in Rust">
+      
+      
+      
+        <link rel="canonical" href="https://rullur.dev/architecture/micro-op-pipeline/">
+      
+      
+        <link rel="prev" href="../">
+      
+      
+        <link rel="next" href="../crate-map/">
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.4.3, mkdocs-material-9.1.12">
+    
+    
+      
+        <title>Micro-Op Pipeline - Rullur</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.85bb2934.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.a6bdf11c.min.css">
+      
+      
+
+    
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="amber">
+  
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&"object"==typeof palette.color)for(var key of Object.keys(palette.color))document.body.setAttribute("data-md-color-"+key,palette.color[key])</script>
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#the-micro-op-pipeline" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Rullur" class="md-header__button md-logo" aria-label="Rullur" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54Z"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3V6m0 5h18v2H3v-2m0 5h18v2H3v-2Z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Rullur
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Micro-Op Pipeline
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+          
+            
+            
+            
+            <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="amber"  aria-label="Dark mode"  type="radio" name="__palette" id="__palette_1">
+            
+              <label class="md-header__button md-icon" title="Dark mode" for="__palette_2" hidden>
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12 20 8.69Z"/></svg>
+              </label>
+            
+          
+            
+            
+            
+            <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="amber"  aria-label="Light mode"  type="radio" name="__palette" id="__palette_2">
+            
+              <label class="md-header__button md-icon" title="Light mode" for="__palette_1" hidden>
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12c0-2.42-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12 20 8.69Z"/></svg>
+              </label>
+            
+          
+        </form>
+      
+    
+    
+    
+      <label class="md-header__button md-icon" for="__search">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.516 6.516 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5Z"/></svg>
+      </label>
+      <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.516 6.516 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5Z"/></svg>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11h12Z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12 19 6.41Z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/rullur/rullur" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 496 512"><!--! Font Awesome Free 6.4.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2023 Fonticons, Inc.--><path d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></svg>
+  </div>
+  <div class="md-source__repository">
+    rullur/rullur
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+
+
+  <li class="md-tabs__item">
+    <a href="../.." class="md-tabs__link">
+      Home
+    </a>
+  </li>
+
+      
+        
+  
+  
+
+
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../getting-started/" class="md-tabs__link">
+        Getting Started
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+    
+  
+
+
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../" class="md-tabs__link md-tabs__link--active">
+        Architecture
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+
+
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../user-guide/" class="md-tabs__link">
+        User Guide
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+
+
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../models/" class="md-tabs__link">
+        Models
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+
+
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../extending/" class="md-tabs__link">
+        Extending Rullur
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+
+
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../comparison/" class="md-tabs__link">
+        Comparison
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+
+
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../deployment/" class="md-tabs__link">
+        Deployment
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+
+
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../backends/" class="md-tabs__link">
+        Backends
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+
+
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../performance/" class="md-tabs__link">
+        Performance
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+
+
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../reference/config/" class="md-tabs__link">
+        Reference
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+
+
+  <li class="md-tabs__item">
+    <a href="../../troubleshooting/" class="md-tabs__link">
+      Troubleshooting
+    </a>
+  </li>
+
+      
+        
+  
+  
+
+
+  <li class="md-tabs__item">
+    <a href="../../faq/" class="md-tabs__link">
+      FAQ
+    </a>
+  </li>
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Rullur" class="md-nav__button md-logo" aria-label="Rullur" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54Z"/></svg>
+
+    </a>
+    Rullur
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/rullur/rullur" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 496 512"><!--! Font Awesome Free 6.4.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2023 Fonticons, Inc.--><path d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></svg>
+  </div>
+  <div class="md-source__repository">
+    rullur/rullur
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+      
+
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        Home
+      </a>
+    </li>
+  
+
+    
+      
+      
+      
+
+  
+  
+  
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+      
+      
+      
+        
+      
+      <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_2" >
+      
+      
+      
+        <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+          Getting Started
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+        <label class="md-nav__title" for="__nav_2">
+          <span class="md-nav__icon md-icon"></span>
+          Getting Started
+        </label>
+        <ul class="md-nav__list" data-md-scrollfix>
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/" class="md-nav__link">
+        Getting Started
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/installation/" class="md-nav__link">
+        Installation
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/quick-start/" class="md-nav__link">
+        Quick Start
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/configuration/" class="md-nav__link">
+        Configuration
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/first-request/" class="md-nav__link">
+        First Request
+      </a>
+    </li>
+  
+
+            
+          
+        </ul>
+      </nav>
+    </li>
+  
+
+    
+      
+      
+      
+
+  
+  
+    
+  
+  
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
+      
+      
+      
+      
+      <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" checked>
+      
+      
+      
+        <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+          Architecture
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="true">
+        <label class="md-nav__title" for="__nav_3">
+          <span class="md-nav__icon md-icon"></span>
+          Architecture
+        </label>
+        <ul class="md-nav__list" data-md-scrollfix>
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../" class="md-nav__link">
+        Architecture Overview
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+    
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          Micro-Op Pipeline
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        Micro-Op Pipeline
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#what-are-micro-ops" class="md-nav__link">
+    What Are Micro-Ops?
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#why-micro-ops" class="md-nav__link">
+    Why Micro-Ops?
+  </a>
+  
+    <nav class="md-nav" aria-label="Why Micro-Ops?">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#vs-pytorch-native-ops" class="md-nav__link">
+    vs. PyTorch native ops
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#vs-graph-compilers-tvm-xla-triton" class="md-nav__link">
+    vs. graph compilers (TVM, XLA, Triton)
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#dispatch-overhead" class="md-nav__link">
+    Dispatch overhead
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#all-micro-op-categories" class="md-nav__link">
+    All Micro-Op Categories
+  </a>
+  
+    <nav class="md-nav" aria-label="All Micro-Op Categories">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#compute" class="md-nav__link">
+    Compute
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fused-ops" class="md-nav__link">
+    Fused Ops
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#activation" class="md-nav__link">
+    Activation
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#elementwise" class="md-nav__link">
+    Elementwise
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#normalization" class="md-nav__link">
+    Normalization
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#positional-encoding" class="md-nav__link">
+    Positional Encoding
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#embedding" class="md-nav__link">
+    Embedding
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pooling-embedding-models" class="md-nav__link">
+    Pooling (Embedding Models)
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tensor-manipulation" class="md-nav__link">
+    Tensor Manipulation
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#communication-multi-gpu" class="md-nav__link">
+    Communication (Multi-GPU)
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#mixture-of-experts-moe" class="md-nav__link">
+    Mixture of Experts (MoE)
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#lora" class="md-nav__link">
+    LoRA
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sampling" class="md-nav__link">
+    Sampling
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#quantization" class="md-nav__link">
+    Quantization
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#vision" class="md-nav__link">
+    Vision
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#audio" class="md-nav__link">
+    Audio
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#multimodal" class="md-nav__link">
+    Multimodal
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#state-space-models-mamba" class="md-nav__link">
+    State-Space Models (Mamba)
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#a-llama-layer-in-micro-ops" class="md-nav__link">
+    A LLaMA Layer in Micro-Ops
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#dispatch-and-execution" class="md-nav__link">
+    Dispatch and Execution
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#operator-fusion" class="md-nav__link">
+    Operator Fusion
+  </a>
+  
+    <nav class="md-nav" aria-label="Operator Fusion">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#fusedrmsnormgemm" class="md-nav__link">
+    FusedRmsNormGemm
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fusedgemmgemm" class="md-nav__link">
+    FusedGemmGemm
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fusedelementwisechain" class="md-nav__link">
+    FusedElementwiseChain
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#how-fusion-works" class="md-nav__link">
+    How fusion works
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../crate-map/" class="md-nav__link">
+        Crate Map
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../computation-graphs/" class="md-nav__link">
+        Computation Graphs
+      </a>
+    </li>
+  
+
+            
+          
+        </ul>
+      </nav>
+    </li>
+  
+
+    
+      
+      
+      
+
+  
+  
+  
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+      
+      
+      
+        
+      
+      <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_4" >
+      
+      
+      
+        <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="0">
+          User Guide
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+        <label class="md-nav__title" for="__nav_4">
+          <span class="md-nav__icon md-icon"></span>
+          User Guide
+        </label>
+        <ul class="md-nav__list" data-md-scrollfix>
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/" class="md-nav__link">
+        User Guide
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/cli/" class="md-nav__link">
+        CLI Reference
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/running-inference/" class="md-nav__link">
+        Running Inference
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/serving-models/" class="md-nav__link">
+        Serving Models
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/model-management/" class="md-nav__link">
+        Model Management
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/api-reference/" class="md-nav__link">
+        API Reference
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/streaming/" class="md-nav__link">
+        Streaming
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/client-examples/" class="md-nav__link">
+        Client Examples
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/error-handling/" class="md-nav__link">
+        Error Handling
+      </a>
+    </li>
+  
+
+            
+          
+        </ul>
+      </nav>
+    </li>
+  
+
+    
+      
+      
+      
+
+  
+  
+  
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+      
+      
+      
+        
+      
+      <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+      
+      
+      
+        <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+          Models
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+        <label class="md-nav__title" for="__nav_5">
+          <span class="md-nav__icon md-icon"></span>
+          Models
+        </label>
+        <ul class="md-nav__list" data-md-scrollfix>
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../models/" class="md-nav__link">
+        Models
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../models/supported-models/" class="md-nav__link">
+        Supported Models
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../models/model-formats/" class="md-nav__link">
+        Model Formats
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../models/quantization/" class="md-nav__link">
+        Quantization
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../models/lora-adapters/" class="md-nav__link">
+        LoRA Adapters
+      </a>
+    </li>
+  
+
+            
+          
+        </ul>
+      </nav>
+    </li>
+  
+
+    
+      
+      
+      
+
+  
+  
+  
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+      
+      
+      
+        
+      
+      <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_6" >
+      
+      
+      
+        <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+          Extending Rullur
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+        <label class="md-nav__title" for="__nav_6">
+          <span class="md-nav__icon md-icon"></span>
+          Extending Rullur
+        </label>
+        <ul class="md-nav__list" data-md-scrollfix>
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../extending/" class="md-nav__link">
+        Extending Rullur
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../extending/adding-models/" class="md-nav__link">
+        Adding Models
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../extending/adding-backend-ops/" class="md-nav__link">
+        Adding Backend Ops
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../extending/adding-quantization/" class="md-nav__link">
+        Adding Quantization
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../extending/micro-op-reference/" class="md-nav__link">
+        Micro-Op Reference
+      </a>
+    </li>
+  
+
+            
+          
+        </ul>
+      </nav>
+    </li>
+  
+
+    
+      
+      
+      
+
+  
+  
+  
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+      
+      
+      
+        
+      
+      <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_7" >
+      
+      
+      
+        <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="0">
+          Comparison
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+        <label class="md-nav__title" for="__nav_7">
+          <span class="md-nav__icon md-icon"></span>
+          Comparison
+        </label>
+        <ul class="md-nav__list" data-md-scrollfix>
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../comparison/" class="md-nav__link">
+        How Rullur Compares
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../comparison/vs-vllm/" class="md-nav__link">
+        vs vLLM
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../comparison/vs-sglang/" class="md-nav__link">
+        vs SGLang
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../comparison/vs-modular-max/" class="md-nav__link">
+        vs Modular MAX
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../comparison/feature-matrix/" class="md-nav__link">
+        Feature Matrix
+      </a>
+    </li>
+  
+
+            
+          
+        </ul>
+      </nav>
+    </li>
+  
+
+    
+      
+      
+      
+
+  
+  
+  
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+      
+      
+      
+        
+      
+      <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_8" >
+      
+      
+      
+        <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
+          Deployment
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+        <label class="md-nav__title" for="__nav_8">
+          <span class="md-nav__icon md-icon"></span>
+          Deployment
+        </label>
+        <ul class="md-nav__list" data-md-scrollfix>
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deployment/" class="md-nav__link">
+        Deployment
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deployment/docker/" class="md-nav__link">
+        Docker
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deployment/docker-compose/" class="md-nav__link">
+        Docker Compose
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deployment/kubernetes/" class="md-nav__link">
+        Kubernetes
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deployment/production/" class="md-nav__link">
+        Production
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deployment/monitoring/" class="md-nav__link">
+        Monitoring
+      </a>
+    </li>
+  
+
+            
+          
+        </ul>
+      </nav>
+    </li>
+  
+
+    
+      
+      
+      
+
+  
+  
+  
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+      
+      
+      
+        
+      
+      <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_9" >
+      
+      
+      
+        <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+          Backends
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+        <label class="md-nav__title" for="__nav_9">
+          <span class="md-nav__icon md-icon"></span>
+          Backends
+        </label>
+        <ul class="md-nav__list" data-md-scrollfix>
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../backends/" class="md-nav__link">
+        Backends
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../backends/cpu/" class="md-nav__link">
+        CPU
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../backends/cuda/" class="md-nav__link">
+        CUDA
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../backends/rocm/" class="md-nav__link">
+        ROCm
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../backends/metal/" class="md-nav__link">
+        Metal
+      </a>
+    </li>
+  
+
+            
+          
+        </ul>
+      </nav>
+    </li>
+  
+
+    
+      
+      
+      
+
+  
+  
+  
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+      
+      
+      
+        
+      
+      <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_10" >
+      
+      
+      
+        <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="0">
+          Performance
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="false">
+        <label class="md-nav__title" for="__nav_10">
+          <span class="md-nav__icon md-icon"></span>
+          Performance
+        </label>
+        <ul class="md-nav__list" data-md-scrollfix>
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../performance/" class="md-nav__link">
+        Performance
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../performance/tuning/" class="md-nav__link">
+        Tuning Guide
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../performance/benchmarks/" class="md-nav__link">
+        Benchmarks
+      </a>
+    </li>
+  
+
+            
+          
+        </ul>
+      </nav>
+    </li>
+  
+
+    
+      
+      
+      
+
+  
+  
+  
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+      
+      
+      
+        
+      
+      <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_11" >
+      
+      
+      
+        <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="0">
+          Reference
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+        <label class="md-nav__title" for="__nav_11">
+          <span class="md-nav__icon md-icon"></span>
+          Reference
+        </label>
+        <ul class="md-nav__list" data-md-scrollfix>
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/config/" class="md-nav__link">
+        Configuration
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/environment/" class="md-nav__link">
+        Environment Variables
+      </a>
+    </li>
+  
+
+            
+          
+        </ul>
+      </nav>
+    </li>
+  
+
+    
+      
+      
+      
+
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../troubleshooting/" class="md-nav__link">
+        Troubleshooting
+      </a>
+    </li>
+  
+
+    
+      
+      
+      
+
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../faq/" class="md-nav__link">
+        FAQ
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#what-are-micro-ops" class="md-nav__link">
+    What Are Micro-Ops?
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#why-micro-ops" class="md-nav__link">
+    Why Micro-Ops?
+  </a>
+  
+    <nav class="md-nav" aria-label="Why Micro-Ops?">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#vs-pytorch-native-ops" class="md-nav__link">
+    vs. PyTorch native ops
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#vs-graph-compilers-tvm-xla-triton" class="md-nav__link">
+    vs. graph compilers (TVM, XLA, Triton)
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#dispatch-overhead" class="md-nav__link">
+    Dispatch overhead
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#all-micro-op-categories" class="md-nav__link">
+    All Micro-Op Categories
+  </a>
+  
+    <nav class="md-nav" aria-label="All Micro-Op Categories">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#compute" class="md-nav__link">
+    Compute
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fused-ops" class="md-nav__link">
+    Fused Ops
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#activation" class="md-nav__link">
+    Activation
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#elementwise" class="md-nav__link">
+    Elementwise
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#normalization" class="md-nav__link">
+    Normalization
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#positional-encoding" class="md-nav__link">
+    Positional Encoding
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#embedding" class="md-nav__link">
+    Embedding
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pooling-embedding-models" class="md-nav__link">
+    Pooling (Embedding Models)
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tensor-manipulation" class="md-nav__link">
+    Tensor Manipulation
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#communication-multi-gpu" class="md-nav__link">
+    Communication (Multi-GPU)
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#mixture-of-experts-moe" class="md-nav__link">
+    Mixture of Experts (MoE)
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#lora" class="md-nav__link">
+    LoRA
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sampling" class="md-nav__link">
+    Sampling
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#quantization" class="md-nav__link">
+    Quantization
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#vision" class="md-nav__link">
+    Vision
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#audio" class="md-nav__link">
+    Audio
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#multimodal" class="md-nav__link">
+    Multimodal
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#state-space-models-mamba" class="md-nav__link">
+    State-Space Models (Mamba)
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#a-llama-layer-in-micro-ops" class="md-nav__link">
+    A LLaMA Layer in Micro-Ops
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#dispatch-and-execution" class="md-nav__link">
+    Dispatch and Execution
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#operator-fusion" class="md-nav__link">
+    Operator Fusion
+  </a>
+  
+    <nav class="md-nav" aria-label="Operator Fusion">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#fusedrmsnormgemm" class="md-nav__link">
+    FusedRmsNormGemm
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fusedgemmgemm" class="md-nav__link">
+    FusedGemmGemm
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fusedelementwisechain" class="md-nav__link">
+    FusedElementwiseChain
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#how-fusion-works" class="md-nav__link">
+    How fusion works
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+  
+  
+
+
+<h1 id="the-micro-op-pipeline">The Micro-Op Pipeline<a class="headerlink" href="#the-micro-op-pipeline" title="Permanent link">&para;</a></h1>
+<p>This document explains how Rullur turns model architectures into executable
+work through micro-op decomposition, the central abstraction of the engine.</p>
+<h2 id="what-are-micro-ops">What Are Micro-Ops?<a class="headerlink" href="#what-are-micro-ops" title="Permanent link">&para;</a></h2>
+<p>A <strong>micro-op</strong> is the smallest unit of compute that Rullur dispatches to a
+hardware backend. Every model -- regardless of architecture -- is decomposed
+into a flat sequence of micro-ops before execution begins. There is no
+intermediate graph representation that gets lowered or optimized: the
+micro-op sequence <em>is</em> the execution plan.</p>
+<p>Each micro-op is a <code>MicroOp</code> struct defined in
+<code>crates/rullur-micro-ops/src/micro_op.rs</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span> <span class="nc">MicroOp</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">id</span>: <span class="nc">MicroOpId</span><span class="p">,</span><span class="w">                  </span><span class="c1">// Unique u64 identifier</span>
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">op_type</span>: <span class="nc">MicroOpType</span><span class="p">,</span><span class="w">           </span><span class="c1">// Which operation (Gemm, RoPE, Swiglu, ...)</span>
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">inputs</span>: <span class="nb">Vec</span><span class="o">&lt;</span><span class="n">TensorId</span><span class="o">&gt;</span><span class="p">,</span><span class="w">          </span><span class="c1">// Input tensor references</span>
+<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">outputs</span>: <span class="nb">Vec</span><span class="o">&lt;</span><span class="n">TensorId</span><span class="o">&gt;</span><span class="p">,</span><span class="w">         </span><span class="c1">// Output tensor references</span>
+<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">attributes</span>: <span class="nc">MicroOpAttributes</span><span class="p">,</span><span class="w">  </span><span class="c1">// Key-value bag for extra parameters</span>
+<a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">hardware_hint</span>: <span class="nc">HardwareHint</span><span class="p">,</span><span class="w">    </span><span class="c1">// TensorCore | CudaCore | MemoryBound | ComputeBound | Specialized</span>
+<a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">flops</span>: <span class="kt">u64</span><span class="p">,</span><span class="w">                     </span><span class="c1">// Estimated FLOPs for profiling</span>
+<a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">fusable</span>: <span class="kt">bool</span><span class="p">,</span><span class="w">                  </span><span class="c1">// Can this op be fused with neighbors?</span>
+<a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="p">}</span>
+</code></pre></div>
+<p>The <code>MicroOpType</code> enum has roughly 60 variants organized into categories.
+Each variant carries its own typed parameters inline -- no need to fish
+values out of a generic attribute map for the hot path.</p>
+<h2 id="why-micro-ops">Why Micro-Ops?<a class="headerlink" href="#why-micro-ops" title="Permanent link">&para;</a></h2>
+<h3 id="vs-pytorch-native-ops">vs. PyTorch native ops<a class="headerlink" href="#vs-pytorch-native-ops" title="Permanent link">&para;</a></h3>
+<p>PyTorch dispatches through Python, the autograd engine, and a dynamic
+dispatch layer before reaching a kernel. Each hop adds microseconds. Rullur
+micro-ops are Rust structs dispatched through a pre-built lookup table.
+There is no Python, no autograd, and no dynamic dispatch beyond a single
+<code>dyn Backend</code> trait call.</p>
+<h3 id="vs-graph-compilers-tvm-xla-triton">vs. graph compilers (TVM, XLA, Triton)<a class="headerlink" href="#vs-graph-compilers-tvm-xla-triton" title="Permanent link">&para;</a></h3>
+<p>Graph compilers convert a high-level graph into an optimized kernel through
+multiple lowering passes, tiling decisions, and code generation. This
+produces excellent peak throughput but introduces compilation latency
+(seconds to minutes per new shape), non-deterministic scheduling, and opaque
+internals. Rullur skips compilation entirely. The decomposer emits
+micro-ops at model load time with zero compilation overhead, and each op
+maps directly to a pre-registered kernel.</p>
+<h3 id="dispatch-overhead">Dispatch overhead<a class="headerlink" href="#dispatch-overhead" title="Permanent link">&para;</a></h3>
+<p>The <code>MicroOpLibrary</code> stores implementations in a <code>DashMap</code> keyed by
+<code>MicroOpSignature</code>. On the hot path, the library computes a hash of the
+signature (op type discriminant + backend + dtype + bucketed shapes), checks
+a lock-free performance cache, and returns a <code>KernelExecutor</code> function
+pointer. Measured dispatch overhead is under 100 nanoseconds per op.</p>
+<h2 id="all-micro-op-categories">All Micro-Op Categories<a class="headerlink" href="#all-micro-op-categories" title="Permanent link">&para;</a></h2>
+<p>The complete <code>MicroOpType</code> enum, organized by category:</p>
+<h3 id="compute">Compute<a class="headerlink" href="#compute" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Op</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Gemm</code></td>
+<td>General matrix multiply: C = alpha * A @ B + beta * C</td>
+</tr>
+<tr>
+<td><code>GemmInt4</code></td>
+<td>INT4 quantized GEMM with group-wise scales</td>
+</tr>
+<tr>
+<td><code>Attention</code></td>
+<td>Standard multi-head attention (short sequences)</td>
+</tr>
+<tr>
+<td><code>FlashAttention</code></td>
+<td>FlashAttention v2 (IO-aware, tiled, causal optional)</td>
+</tr>
+<tr>
+<td><code>RingAttention</code></td>
+<td>Distributed attention for very long sequences across GPUs</td>
+</tr>
+<tr>
+<td><code>SlidingWindowAttention</code></td>
+<td>Mistral-style local attention with configurable window</td>
+</tr>
+<tr>
+<td><code>MLA</code></td>
+<td>Multi-head Latent Attention (DeepSeek-V2/V3), compresses KV cache</td>
+</tr>
+<tr>
+<td><code>ViTAttention</code></td>
+<td>Vision Transformer attention (non-causal, patch sequences)</td>
+</tr>
+<tr>
+<td><code>FusedQKVProj</code></td>
+<td>Single weight matrix for Q, K, V (Falcon, BLOOM, GPT-NeoX)</td>
+</tr>
+<tr>
+<td><code>FusedQKVAttention</code></td>
+<td>Fused QKV split + attention with optional ALiBi</td>
+</tr>
+</tbody>
+</table>
+<h3 id="fused-ops">Fused Ops<a class="headerlink" href="#fused-ops" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Op</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>FusedRmsNormGemm</code></td>
+<td>RmsNorm + GEMM in one kernel (expected 1.7x speedup)</td>
+</tr>
+<tr>
+<td><code>FusedElementwiseChain</code></td>
+<td>Chain of elementwise binary ops in a single pass</td>
+</tr>
+<tr>
+<td><code>FusedGemmGemm</code></td>
+<td>Two consecutive GEMMs: C = (A @ B) @ D (expected 1.3x speedup)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="activation">Activation<a class="headerlink" href="#activation" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Op</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Swiglu</code></td>
+<td>SwiGLU: swish(gate) * up (LLaMA, Mistral, Qwen)</td>
+</tr>
+<tr>
+<td><code>Geglu</code></td>
+<td>GeGLU: gelu(gate) * up (Gemma)</td>
+</tr>
+<tr>
+<td><code>Gelu</code></td>
+<td>Gaussian Error Linear Unit</td>
+</tr>
+<tr>
+<td><code>Relu</code></td>
+<td>Rectified Linear Unit</td>
+</tr>
+<tr>
+<td><code>Silu</code></td>
+<td>SiLU / Swish activation</td>
+</tr>
+</tbody>
+</table>
+<h3 id="elementwise">Elementwise<a class="headerlink" href="#elementwise" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Op</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ElementwiseBinary</code></td>
+<td>Add, Sub, Mul, or Div between tensors</td>
+</tr>
+<tr>
+<td><code>BiasAdd</code></td>
+<td>Broadcast bias across batch and sequence dimensions</td>
+</tr>
+</tbody>
+</table>
+<h3 id="normalization">Normalization<a class="headerlink" href="#normalization" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Op</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>RmsNorm</code></td>
+<td>Root Mean Square normalization (LLaMA-family)</td>
+</tr>
+<tr>
+<td><code>LayerNorm</code></td>
+<td>Layer normalization (GPT-family, BLOOM)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="positional-encoding">Positional Encoding<a class="headerlink" href="#positional-encoding" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Op</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>RoPE</code></td>
+<td>Rotary Position Embedding (standard)</td>
+</tr>
+<tr>
+<td><code>ALiBi</code></td>
+<td>Attention with Linear Biases (BLOOM, MPT)</td>
+</tr>
+<tr>
+<td><code>PartialRoPE</code></td>
+<td>Partial rotation (GPT-NeoX), only a fraction of dims rotated</td>
+</tr>
+<tr>
+<td><code>DynamicNTKRoPE</code></td>
+<td>NTK-aware scaling for extended context (InternLM)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="embedding">Embedding<a class="headerlink" href="#embedding" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Op</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>EmbeddingLookup</code></td>
+<td>Token IDs to embedding vectors</td>
+</tr>
+</tbody>
+</table>
+<h3 id="pooling-embedding-models">Pooling (Embedding Models)<a class="headerlink" href="#pooling-embedding-models" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Op</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>MeanPooling</code></td>
+<td>Average over sequence dimension (sentence embeddings)</td>
+</tr>
+<tr>
+<td><code>CLSPooling</code></td>
+<td>Extract CLS token (BERT-style)</td>
+</tr>
+<tr>
+<td><code>LastTokenPooling</code></td>
+<td>Extract last non-padding token (decoder-only embeddings)</td>
+</tr>
+<tr>
+<td><code>L2Normalize</code></td>
+<td>Normalize to unit length</td>
+</tr>
+<tr>
+<td><code>MatryoshkaSlice</code></td>
+<td>Truncate embeddings to smaller target dimension</td>
+</tr>
+</tbody>
+</table>
+<h3 id="tensor-manipulation">Tensor Manipulation<a class="headerlink" href="#tensor-manipulation" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Op</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Im2Col</code></td>
+<td>Reshape image patches for efficient convolution</td>
+</tr>
+<tr>
+<td><code>Concat</code></td>
+<td>Concatenate tensors along an axis</td>
+</tr>
+<tr>
+<td><code>Split</code></td>
+<td>Split tensor along an axis</td>
+</tr>
+<tr>
+<td><code>Reshape</code></td>
+<td>Change tensor view without data movement</td>
+</tr>
+<tr>
+<td><code>Transpose</code></td>
+<td>Permute tensor dimensions</td>
+</tr>
+</tbody>
+</table>
+<h3 id="communication-multi-gpu">Communication (Multi-GPU)<a class="headerlink" href="#communication-multi-gpu" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Op</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>AllReduce</code></td>
+<td>Reduce across GPUs (Sum, Product, Max, Min)</td>
+</tr>
+<tr>
+<td><code>AllGather</code></td>
+<td>Gather full tensor from all GPUs</td>
+</tr>
+<tr>
+<td><code>ReduceScatter</code></td>
+<td>Reduce + scatter across GPUs</td>
+</tr>
+<tr>
+<td><code>P2PSend</code></td>
+<td>Point-to-point send to a target rank</td>
+</tr>
+<tr>
+<td><code>P2PRecv</code></td>
+<td>Point-to-point receive from a source rank</td>
+</tr>
+</tbody>
+</table>
+<h3 id="mixture-of-experts-moe">Mixture of Experts (MoE)<a class="headerlink" href="#mixture-of-experts-moe" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Op</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>MoeRouting</code></td>
+<td>Route tokens to top-k experts</td>
+</tr>
+<tr>
+<td><code>ConditionalExpertCompute</code></td>
+<td>Execute a single expert's FFN</td>
+</tr>
+<tr>
+<td><code>MoeCombine</code></td>
+<td>Weighted combination of expert outputs</td>
+</tr>
+<tr>
+<td><code>DeepSeekMoeRouting</code></td>
+<td>Fine-grained routing with shared experts (DeepSeek-V2/V3)</td>
+</tr>
+<tr>
+<td><code>SharedExpertCompute</code></td>
+<td>Always-active shared experts (DeepSeek)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="lora">LoRA<a class="headerlink" href="#lora" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Op</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>FusedLoraGemm</code></td>
+<td>GEMM with low-rank adapter: y = x @ W + scale * (x @ A) @ B</td>
+</tr>
+</tbody>
+</table>
+<h3 id="sampling">Sampling<a class="headerlink" href="#sampling" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Op</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>TopPTopKSample</code></td>
+<td>Combined top-p (nucleus) and top-k sampling with temperature</td>
+</tr>
+<tr>
+<td><code>GreedySample</code></td>
+<td>Argmax sampling</td>
+</tr>
+<tr>
+<td><code>BeamSearchSample</code></td>
+<td>Beam search with configurable beam width</td>
+</tr>
+</tbody>
+</table>
+<h3 id="quantization">Quantization<a class="headerlink" href="#quantization" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Op</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Quantize</code></td>
+<td>FP32 to INT8/INT4</td>
+</tr>
+<tr>
+<td><code>Dequantize</code></td>
+<td>INT8/INT4 to FP32</td>
+</tr>
+<tr>
+<td><code>GemmInt8</code></td>
+<td>INT8 quantized GEMM with scales</td>
+</tr>
+<tr>
+<td><code>Fp8Quantize</code></td>
+<td>FP32/FP16/BF16 to FP8 (E4M3 or E5M2) with block-wise scaling</td>
+</tr>
+<tr>
+<td><code>Fp8Dequantize</code></td>
+<td>FP8 to FP32</td>
+</tr>
+<tr>
+<td><code>GemmFp8</code></td>
+<td>FP8 GEMM with block-wise scaling</td>
+</tr>
+<tr>
+<td><code>AwqDequantize</code></td>
+<td>AWQ group-wise dequantization (INT4 packed)</td>
+</tr>
+<tr>
+<td><code>AwqGemm</code></td>
+<td>Fused AWQ dequantize + GEMM</td>
+</tr>
+</tbody>
+</table>
+<h3 id="vision">Vision<a class="headerlink" href="#vision" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Op</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>PatchEmbed</code></td>
+<td>Image to patch embeddings (ViT-style)</td>
+</tr>
+<tr>
+<td><code>Conv2d</code></td>
+<td>2D convolution for hybrid vision models</td>
+</tr>
+</tbody>
+</table>
+<h3 id="audio">Audio<a class="headerlink" href="#audio" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Op</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>MelSpectrogram</code></td>
+<td>Waveform to mel-spectrogram (Whisper-style)</td>
+</tr>
+<tr>
+<td><code>Conv1d</code></td>
+<td>1D convolution for audio processing</td>
+</tr>
+</tbody>
+</table>
+<h3 id="multimodal">Multimodal<a class="headerlink" href="#multimodal" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Op</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>PerceiverResampler</code></td>
+<td>Cross-attention resampler (Flamingo-style) for reducing vision/audio tokens</td>
+</tr>
+</tbody>
+</table>
+<h3 id="state-space-models-mamba">State-Space Models (Mamba)<a class="headerlink" href="#state-space-models-mamba" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Op</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>SelectiveScan</code></td>
+<td>Mamba-1 core: input-dependent state transitions</td>
+</tr>
+<tr>
+<td><code>SSMDiscretize</code></td>
+<td>Continuous-to-discrete SSM parameter conversion (ZOH)</td>
+</tr>
+<tr>
+<td><code>CausalConv1D</code></td>
+<td>Short causal convolution before SSM</td>
+</tr>
+<tr>
+<td><code>MambaGate</code></td>
+<td>Final gating: output = ssm_output * silu(z)</td>
+</tr>
+<tr>
+<td><code>SSD</code></td>
+<td>Structured State-Space Duality (Mamba-2 core) with head parallelism</td>
+</tr>
+<tr>
+<td><code>ChunkedScan</code></td>
+<td>GPU-efficient chunked parallel scan (Mamba-2)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="a-llama-layer-in-micro-ops">A LLaMA Layer in Micro-Ops<a class="headerlink" href="#a-llama-layer-in-micro-ops" title="Permanent link">&para;</a></h2>
+<p>A single LLaMA-2 transformer layer decomposes into the following micro-op
+sequence. This is the actual trace from <code>LlamaDecomposer::decompose_transformer_layer</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a> #  MicroOpType              Inputs              Outputs          Notes
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a> ── ─────────────────────── ──────────────────── ──────────────── ─────────────
+<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a> 0  RmsNorm                  x                   norm1            Pre-attention norm
+<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a> 1  ElementwiseBinary(Mul)   norm1, attn_norm_w  norm1_scaled     Scale by weight
+<a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a> 2  Gemm                     norm1_scaled, W_q   q_proj           Q projection
+<a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a> 3  Gemm                     norm1_scaled, W_k   k_proj           K projection
+<a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a> 4  Gemm                     norm1_scaled, W_v   v_proj           V projection
+<a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a> 5  RoPE                     q_proj, k_proj      q_rope, k_rope   Rotary embeddings
+<a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a> 6  FlashAttention           q_rope, k_rope,     attn_out         Causal attention
+<a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a>                             v_proj
+<a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a> 7  Gemm                     attn_out, W_o       o_proj           Output projection
+<a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a> 8  ElementwiseBinary(Add)   x, o_proj           residual1        Residual connection
+<a id="__codelineno-1-13" name="__codelineno-1-13" href="#__codelineno-1-13"></a> 9  RmsNorm                  residual1           norm2            Pre-MLP norm
+<a id="__codelineno-1-14" name="__codelineno-1-14" href="#__codelineno-1-14"></a>10  ElementwiseBinary(Mul)   norm2, mlp_norm_w   norm2_scaled     Scale by weight
+<a id="__codelineno-1-15" name="__codelineno-1-15" href="#__codelineno-1-15"></a>11  Gemm                     norm2_scaled, W_g   gate             Gate projection
+<a id="__codelineno-1-16" name="__codelineno-1-16" href="#__codelineno-1-16"></a>12  Gemm                     norm2_scaled, W_u   up               Up projection
+<a id="__codelineno-1-17" name="__codelineno-1-17" href="#__codelineno-1-17"></a>13  Swiglu                   gate, up            activated        SwiGLU activation
+<a id="__codelineno-1-18" name="__codelineno-1-18" href="#__codelineno-1-18"></a>14  Gemm                     activated, W_d      down             Down projection
+<a id="__codelineno-1-19" name="__codelineno-1-19" href="#__codelineno-1-19"></a>15  ElementwiseBinary(Add)   residual1, down     output           Residual connection
+</code></pre></div>
+<p>That is <strong>16 micro-ops per layer</strong>. For a 32-layer LLaMA-2 7B model, the
+full <code>ComputeGraph</code> contains roughly 512 micro-ops (plus embedding lookup
+at the start and a final norm + output projection at the end).</p>
+<p>The attention sub-block alone is 6 ops: Q/K/V Gemm, RoPE, FlashAttention,
+O Gemm. The MLP sub-block is 4 ops: Gate Gemm, Up Gemm, Swiglu, Down Gemm.
+The remaining ops are norms, residuals, and weight scaling.</p>
+<h2 id="dispatch-and-execution">Dispatch and Execution<a class="headerlink" href="#dispatch-and-execution" title="Permanent link">&para;</a></h2>
+<p>When the <code>Executor</code> processes a <code>ComputeGraph</code>, it calls
+<code>backend.execute_micro_op()</code> for each op in sequence. Inside the backend,
+the op is dispatched through the <code>MicroOpLibrary</code>:</p>
+<ol>
+<li>
+<p><strong>Build signature.</strong> A <code>MicroOpSignature</code> is constructed from the op type
+   discriminant, input shapes, backend type, and data type.</p>
+</li>
+<li>
+<p><strong>Hash lookup.</strong> The signature is hashed. Dimension bucketing rounds
+   tensor dimensions to the nearest power of two (e.g., 4000 and 4096 both
+   bucket to 4096), so similar shapes share the same cache entry.</p>
+</li>
+<li>
+<p><strong>Performance cache.</strong> A lock-free <code>DashMap</code> maps signature hashes to
+   implementation IDs. Cache hits return in under 100 nanoseconds.</p>
+</li>
+<li>
+<p><strong>Compatible variant fallback.</strong> On a cache miss, the library scans
+   registered implementations for one with a matching op type discriminant,
+   backend, and dtype. Among compatible candidates, the one with the highest
+   <code>priority</code> field is selected.</p>
+</li>
+<li>
+<p><strong>Execute kernel.</strong> The winning <code>KernelExecutor</code> function pointer is
+   invoked with raw buffer pointers and a stream handle.</p>
+</li>
+</ol>
+<p>The signature-based dispatch means backends only need to register their
+kernels once at initialization. There is no per-inference compilation or
+specialization step.</p>
+<h2 id="operator-fusion">Operator Fusion<a class="headerlink" href="#operator-fusion" title="Permanent link">&para;</a></h2>
+<p>While Rullur's default execution model is one-op-at-a-time, the
+<code>rullur-compiler</code> crate can identify fusion opportunities and replace
+sequences of micro-ops with fused variants:</p>
+<h3 id="fusedrmsnormgemm">FusedRmsNormGemm<a class="headerlink" href="#fusedrmsnormgemm" title="Permanent link">&para;</a></h3>
+<p>Replaces a <code>RmsNorm</code> followed by a <code>Gemm</code> with a single kernel that
+reads the input once, normalizes, and multiplies. Measured speedup: 1.7x
+over separate kernels. This fusion is common in every transformer layer
+(the pre-attention and pre-MLP norms are always followed by projections).</p>
+<h3 id="fusedgemmgemm">FusedGemmGemm<a class="headerlink" href="#fusedgemmgemm" title="Permanent link">&para;</a></h3>
+<p>Replaces two consecutive <code>Gemm</code> operations where the output of the first
+is the input of the second: C = (A @ B) @ D. The fused kernel avoids
+writing the intermediate result to global memory. Measured speedup: 1.3x,
+primarily from reduced memory bandwidth pressure.</p>
+<h3 id="fusedelementwisechain">FusedElementwiseChain<a class="headerlink" href="#fusedelementwisechain" title="Permanent link">&para;</a></h3>
+<p>Replaces a chain of <code>ElementwiseBinary</code> operations (e.g., add then
+multiply then subtract) with a single pass over memory. Since elementwise
+ops are memory-bound, fusing N ops into one kernel gives close to Nx
+speedup.</p>
+<h3 id="how-fusion-works">How fusion works<a class="headerlink" href="#how-fusion-works" title="Permanent link">&para;</a></h3>
+<p>Each <code>MicroOp</code> carries a <code>fusable: bool</code> field. The compiler scans the
+op sequence for patterns where adjacent fusable ops have matching shapes
+and no other consumers of the intermediate tensors. When a pattern is
+found, the original ops are replaced by the corresponding fused variant
+(<code>FusedRmsNormGemm</code>, <code>FusedGemmGemm</code>, or <code>FusedElementwiseChain</code>), and
+the intermediate tensor allocations are removed from the memory plan.</p>
+<p>Fusion is optional. The <code>Executor</code> can run an unfused graph directly;
+the <code>ZeroAllocExecutor</code> benefits from fusion because it reduces peak
+memory and total kernel launches.</p>
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var tab,labels=set.querySelector(".tabbed-labels");for(tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8v12Z"/></svg>
+            Back to top
+          </button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+        <div class="md-social">
+  
+    
+    
+    
+    
+      
+      
+    
+    <a href="https://github.com/rullur/rullur" target="_blank" rel="noopener" title="github.com" class="md-social__link">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 496 512"><!--! Font Awesome Free 6.4.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2023 Fonticons, Inc.--><path d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></svg>
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    <script id="__config" type="application/json">{"base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy", "content.tabs.link"], "search": "../../assets/javascripts/workers/search.208ed371.min.js", "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.c2be25ad.min.js"></script>
+      
+    
+  </body>
+</html>

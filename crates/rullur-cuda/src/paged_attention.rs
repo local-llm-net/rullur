@@ -2,9 +2,12 @@
 //!
 //! Efficient attention with block-based KV cache layout.
 
-use crate::{CudaBackend, CudaResult, CudaError};
+use crate::{CudaResult, CudaError};
+#[cfg(feature = "cuda")]
+use crate::CudaBackend;
 use std::os::raw::{c_int, c_float};
 
+#[cfg(feature = "cuda")]
 #[link(name = "cuda_kernels", kind = "static")]
 extern "C" {
     fn launch_paged_attention_fp32(
@@ -26,6 +29,7 @@ extern "C" {
 }
 
 /// PagedAttention operator
+#[cfg(feature = "cuda")]
 pub struct PagedAttention {
     num_heads: usize,
     head_dim: usize,
@@ -34,6 +38,7 @@ pub struct PagedAttention {
     scale: f32,
 }
 
+#[cfg(feature = "cuda")]
 impl PagedAttention {
     /// Create new PagedAttention operator
     pub fn new(
@@ -136,7 +141,7 @@ impl PagedAttention {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "cuda"))]
 mod tests {
     use super::*;
 

@@ -1,0 +1,5098 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="High-performance LLM inference engine in Rust">
+      
+      
+      
+        <link rel="canonical" href="https://rullur.dev/extending/micro-op-reference/">
+      
+      
+        <link rel="prev" href="../adding-quantization/">
+      
+      
+        <link rel="next" href="../../comparison/">
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.4.3, mkdocs-material-9.1.12">
+    
+    
+      
+        <title>Micro-Op Reference - Rullur</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.85bb2934.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.a6bdf11c.min.css">
+      
+      
+
+    
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="amber">
+  
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&"object"==typeof palette.color)for(var key of Object.keys(palette.color))document.body.setAttribute("data-md-color-"+key,palette.color[key])</script>
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#micro-op-reference" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Rullur" class="md-header__button md-logo" aria-label="Rullur" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54Z"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3V6m0 5h18v2H3v-2m0 5h18v2H3v-2Z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Rullur
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Micro-Op Reference
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+          
+            
+            
+            
+            <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="amber"  aria-label="Dark mode"  type="radio" name="__palette" id="__palette_1">
+            
+              <label class="md-header__button md-icon" title="Dark mode" for="__palette_2" hidden>
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12 20 8.69Z"/></svg>
+              </label>
+            
+          
+            
+            
+            
+            <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="amber"  aria-label="Light mode"  type="radio" name="__palette" id="__palette_2">
+            
+              <label class="md-header__button md-icon" title="Light mode" for="__palette_1" hidden>
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12c0-2.42-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12 20 8.69Z"/></svg>
+              </label>
+            
+          
+        </form>
+      
+    
+    
+    
+      <label class="md-header__button md-icon" for="__search">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.516 6.516 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5Z"/></svg>
+      </label>
+      <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.516 6.516 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5Z"/></svg>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11h12Z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12 19 6.41Z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/rullur/rullur" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 496 512"><!--! Font Awesome Free 6.4.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2023 Fonticons, Inc.--><path d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></svg>
+  </div>
+  <div class="md-source__repository">
+    rullur/rullur
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+
+
+  <li class="md-tabs__item">
+    <a href="../.." class="md-tabs__link">
+      Home
+    </a>
+  </li>
+
+      
+        
+  
+  
+
+
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../getting-started/" class="md-tabs__link">
+        Getting Started
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+
+
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/" class="md-tabs__link">
+        Architecture
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+
+
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../user-guide/" class="md-tabs__link">
+        User Guide
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+
+
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../models/" class="md-tabs__link">
+        Models
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+    
+  
+
+
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../" class="md-tabs__link md-tabs__link--active">
+        Extending Rullur
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+
+
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../comparison/" class="md-tabs__link">
+        Comparison
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+
+
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../deployment/" class="md-tabs__link">
+        Deployment
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+
+
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../backends/" class="md-tabs__link">
+        Backends
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+
+
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../performance/" class="md-tabs__link">
+        Performance
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+
+
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../reference/config/" class="md-tabs__link">
+        Reference
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+
+
+  <li class="md-tabs__item">
+    <a href="../../troubleshooting/" class="md-tabs__link">
+      Troubleshooting
+    </a>
+  </li>
+
+      
+        
+  
+  
+
+
+  <li class="md-tabs__item">
+    <a href="../../faq/" class="md-tabs__link">
+      FAQ
+    </a>
+  </li>
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Rullur" class="md-nav__button md-logo" aria-label="Rullur" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54Z"/></svg>
+
+    </a>
+    Rullur
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/rullur/rullur" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 496 512"><!--! Font Awesome Free 6.4.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2023 Fonticons, Inc.--><path d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></svg>
+  </div>
+  <div class="md-source__repository">
+    rullur/rullur
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+      
+
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        Home
+      </a>
+    </li>
+  
+
+    
+      
+      
+      
+
+  
+  
+  
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+      
+      
+      
+        
+      
+      <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_2" >
+      
+      
+      
+        <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+          Getting Started
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+        <label class="md-nav__title" for="__nav_2">
+          <span class="md-nav__icon md-icon"></span>
+          Getting Started
+        </label>
+        <ul class="md-nav__list" data-md-scrollfix>
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/" class="md-nav__link">
+        Getting Started
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/installation/" class="md-nav__link">
+        Installation
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/quick-start/" class="md-nav__link">
+        Quick Start
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/configuration/" class="md-nav__link">
+        Configuration
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/first-request/" class="md-nav__link">
+        First Request
+      </a>
+    </li>
+  
+
+            
+          
+        </ul>
+      </nav>
+    </li>
+  
+
+    
+      
+      
+      
+
+  
+  
+  
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+      
+      
+      
+        
+      
+      <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_3" >
+      
+      
+      
+        <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+          Architecture
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+        <label class="md-nav__title" for="__nav_3">
+          <span class="md-nav__icon md-icon"></span>
+          Architecture
+        </label>
+        <ul class="md-nav__list" data-md-scrollfix>
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/" class="md-nav__link">
+        Architecture Overview
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/micro-op-pipeline/" class="md-nav__link">
+        Micro-Op Pipeline
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/crate-map/" class="md-nav__link">
+        Crate Map
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/computation-graphs/" class="md-nav__link">
+        Computation Graphs
+      </a>
+    </li>
+  
+
+            
+          
+        </ul>
+      </nav>
+    </li>
+  
+
+    
+      
+      
+      
+
+  
+  
+  
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+      
+      
+      
+        
+      
+      <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_4" >
+      
+      
+      
+        <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="0">
+          User Guide
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+        <label class="md-nav__title" for="__nav_4">
+          <span class="md-nav__icon md-icon"></span>
+          User Guide
+        </label>
+        <ul class="md-nav__list" data-md-scrollfix>
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/" class="md-nav__link">
+        User Guide
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/cli/" class="md-nav__link">
+        CLI Reference
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/running-inference/" class="md-nav__link">
+        Running Inference
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/serving-models/" class="md-nav__link">
+        Serving Models
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/model-management/" class="md-nav__link">
+        Model Management
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/api-reference/" class="md-nav__link">
+        API Reference
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/streaming/" class="md-nav__link">
+        Streaming
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/client-examples/" class="md-nav__link">
+        Client Examples
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/error-handling/" class="md-nav__link">
+        Error Handling
+      </a>
+    </li>
+  
+
+            
+          
+        </ul>
+      </nav>
+    </li>
+  
+
+    
+      
+      
+      
+
+  
+  
+  
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+      
+      
+      
+        
+      
+      <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+      
+      
+      
+        <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+          Models
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+        <label class="md-nav__title" for="__nav_5">
+          <span class="md-nav__icon md-icon"></span>
+          Models
+        </label>
+        <ul class="md-nav__list" data-md-scrollfix>
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../models/" class="md-nav__link">
+        Models
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../models/supported-models/" class="md-nav__link">
+        Supported Models
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../models/model-formats/" class="md-nav__link">
+        Model Formats
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../models/quantization/" class="md-nav__link">
+        Quantization
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../models/lora-adapters/" class="md-nav__link">
+        LoRA Adapters
+      </a>
+    </li>
+  
+
+            
+          
+        </ul>
+      </nav>
+    </li>
+  
+
+    
+      
+      
+      
+
+  
+  
+    
+  
+  
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
+      
+      
+      
+      
+      <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" checked>
+      
+      
+      
+        <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+          Extending Rullur
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="true">
+        <label class="md-nav__title" for="__nav_6">
+          <span class="md-nav__icon md-icon"></span>
+          Extending Rullur
+        </label>
+        <ul class="md-nav__list" data-md-scrollfix>
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../" class="md-nav__link">
+        Extending Rullur
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../adding-models/" class="md-nav__link">
+        Adding Models
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../adding-backend-ops/" class="md-nav__link">
+        Adding Backend Ops
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../adding-quantization/" class="md-nav__link">
+        Adding Quantization
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+    
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          Micro-Op Reference
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        Micro-Op Reference
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#compute-ops" class="md-nav__link">
+    Compute Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Compute Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#gemm" class="md-nav__link">
+    Gemm
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#gemmint4" class="md-nav__link">
+    GemmInt4
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#attention" class="md-nav__link">
+    Attention
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#flashattention" class="md-nav__link">
+    FlashAttention
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#ringattention" class="md-nav__link">
+    RingAttention
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#slidingwindowattention" class="md-nav__link">
+    SlidingWindowAttention
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#mla" class="md-nav__link">
+    MLA
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#vitattention" class="md-nav__link">
+    ViTAttention
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fusedqkvproj" class="md-nav__link">
+    FusedQKVProj
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fusedqkvattention" class="md-nav__link">
+    FusedQKVAttention
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#fused-ops" class="md-nav__link">
+    Fused Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Fused Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#fusedrmsnormgemm" class="md-nav__link">
+    FusedRmsNormGemm
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fusedelementwisechain" class="md-nav__link">
+    FusedElementwiseChain
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fusedgemmgemm" class="md-nav__link">
+    FusedGemmGemm
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#activation-ops" class="md-nav__link">
+    Activation Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Activation Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#swiglu" class="md-nav__link">
+    Swiglu
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#geglu" class="md-nav__link">
+    Geglu
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#gelu" class="md-nav__link">
+    Gelu
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#relu" class="md-nav__link">
+    Relu
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#silu" class="md-nav__link">
+    Silu
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#elementwise-ops" class="md-nav__link">
+    Elementwise Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Elementwise Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#elementwisebinary" class="md-nav__link">
+    ElementwiseBinary
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#biasadd" class="md-nav__link">
+    BiasAdd
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#normalization-ops" class="md-nav__link">
+    Normalization Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Normalization Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#rmsnorm" class="md-nav__link">
+    RmsNorm
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#layernorm" class="md-nav__link">
+    LayerNorm
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#positional-encoding-ops" class="md-nav__link">
+    Positional Encoding Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Positional Encoding Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#rope" class="md-nav__link">
+    RoPE
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#alibi" class="md-nav__link">
+    ALiBi
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#partialrope" class="md-nav__link">
+    PartialRoPE
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#dynamicntkrope" class="md-nav__link">
+    DynamicNTKRoPE
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#embedding-ops" class="md-nav__link">
+    Embedding Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Embedding Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#embeddinglookup" class="md-nav__link">
+    EmbeddingLookup
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pooling-ops" class="md-nav__link">
+    Pooling Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Pooling Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#meanpooling" class="md-nav__link">
+    MeanPooling
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#clspooling" class="md-nav__link">
+    CLSPooling
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#lasttokenpooling" class="md-nav__link">
+    LastTokenPooling
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#l2normalize" class="md-nav__link">
+    L2Normalize
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#matryoshkaslice" class="md-nav__link">
+    MatryoshkaSlice
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tensor-manipulation-ops" class="md-nav__link">
+    Tensor Manipulation Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Tensor Manipulation Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#im2col" class="md-nav__link">
+    Im2Col
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#concat" class="md-nav__link">
+    Concat
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#split" class="md-nav__link">
+    Split
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#reshape" class="md-nav__link">
+    Reshape
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#transpose" class="md-nav__link">
+    Transpose
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#communication-ops" class="md-nav__link">
+    Communication Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Communication Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#allreduce" class="md-nav__link">
+    AllReduce
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#allgather" class="md-nav__link">
+    AllGather
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#reducescatter" class="md-nav__link">
+    ReduceScatter
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#p2psend-p2precv" class="md-nav__link">
+    P2PSend / P2PRecv
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#moe-ops" class="md-nav__link">
+    MoE Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="MoE Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#moerouting" class="md-nav__link">
+    MoeRouting
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#conditionalexpertcompute" class="md-nav__link">
+    ConditionalExpertCompute
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#moecombine" class="md-nav__link">
+    MoeCombine
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#deepseekmoerouting" class="md-nav__link">
+    DeepSeekMoeRouting
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sharedexpertcompute" class="md-nav__link">
+    SharedExpertCompute
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#lora-ops" class="md-nav__link">
+    LoRA Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="LoRA Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#fusedloragemm" class="md-nav__link">
+    FusedLoraGemm
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#sampling-ops" class="md-nav__link">
+    Sampling Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Sampling Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#topptopksample" class="md-nav__link">
+    TopPTopKSample
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#greedysample" class="md-nav__link">
+    GreedySample
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#beamsearchsample" class="md-nav__link">
+    BeamSearchSample
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#quantization-ops" class="md-nav__link">
+    Quantization Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Quantization Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#quantize" class="md-nav__link">
+    Quantize
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#dequantize" class="md-nav__link">
+    Dequantize
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#gemmint8" class="md-nav__link">
+    GemmInt8
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fp8quantize" class="md-nav__link">
+    Fp8Quantize
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fp8dequantize" class="md-nav__link">
+    Fp8Dequantize
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#gemmfp8" class="md-nav__link">
+    GemmFp8
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#awqdequantize" class="md-nav__link">
+    AwqDequantize
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#awqgemm" class="md-nav__link">
+    AwqGemm
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#vision-ops" class="md-nav__link">
+    Vision Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Vision Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#patchembed" class="md-nav__link">
+    PatchEmbed
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#conv2d" class="md-nav__link">
+    Conv2d
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#audio-ops" class="md-nav__link">
+    Audio Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Audio Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#melspectrogram" class="md-nav__link">
+    MelSpectrogram
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#conv1d" class="md-nav__link">
+    Conv1d
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#multimodal-ops" class="md-nav__link">
+    Multimodal Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Multimodal Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#perceiverresampler" class="md-nav__link">
+    PerceiverResampler
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#state-space-model-ops" class="md-nav__link">
+    State-Space Model Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="State-Space Model Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#selectivescan" class="md-nav__link">
+    SelectiveScan
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#ssmdiscretize" class="md-nav__link">
+    SSMDiscretize
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#causalconv1d" class="md-nav__link">
+    CausalConv1D
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#mambagate" class="md-nav__link">
+    MambaGate
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#ssd" class="md-nav__link">
+    SSD
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#chunkedscan" class="md-nav__link">
+    ChunkedScan
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+            
+          
+        </ul>
+      </nav>
+    </li>
+  
+
+    
+      
+      
+      
+
+  
+  
+  
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+      
+      
+      
+        
+      
+      <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_7" >
+      
+      
+      
+        <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="0">
+          Comparison
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+        <label class="md-nav__title" for="__nav_7">
+          <span class="md-nav__icon md-icon"></span>
+          Comparison
+        </label>
+        <ul class="md-nav__list" data-md-scrollfix>
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../comparison/" class="md-nav__link">
+        How Rullur Compares
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../comparison/vs-vllm/" class="md-nav__link">
+        vs vLLM
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../comparison/vs-sglang/" class="md-nav__link">
+        vs SGLang
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../comparison/vs-modular-max/" class="md-nav__link">
+        vs Modular MAX
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../comparison/feature-matrix/" class="md-nav__link">
+        Feature Matrix
+      </a>
+    </li>
+  
+
+            
+          
+        </ul>
+      </nav>
+    </li>
+  
+
+    
+      
+      
+      
+
+  
+  
+  
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+      
+      
+      
+        
+      
+      <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_8" >
+      
+      
+      
+        <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
+          Deployment
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+        <label class="md-nav__title" for="__nav_8">
+          <span class="md-nav__icon md-icon"></span>
+          Deployment
+        </label>
+        <ul class="md-nav__list" data-md-scrollfix>
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deployment/" class="md-nav__link">
+        Deployment
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deployment/docker/" class="md-nav__link">
+        Docker
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deployment/docker-compose/" class="md-nav__link">
+        Docker Compose
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deployment/kubernetes/" class="md-nav__link">
+        Kubernetes
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deployment/production/" class="md-nav__link">
+        Production
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../deployment/monitoring/" class="md-nav__link">
+        Monitoring
+      </a>
+    </li>
+  
+
+            
+          
+        </ul>
+      </nav>
+    </li>
+  
+
+    
+      
+      
+      
+
+  
+  
+  
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+      
+      
+      
+        
+      
+      <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_9" >
+      
+      
+      
+        <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+          Backends
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+        <label class="md-nav__title" for="__nav_9">
+          <span class="md-nav__icon md-icon"></span>
+          Backends
+        </label>
+        <ul class="md-nav__list" data-md-scrollfix>
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../backends/" class="md-nav__link">
+        Backends
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../backends/cpu/" class="md-nav__link">
+        CPU
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../backends/cuda/" class="md-nav__link">
+        CUDA
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../backends/rocm/" class="md-nav__link">
+        ROCm
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../backends/metal/" class="md-nav__link">
+        Metal
+      </a>
+    </li>
+  
+
+            
+          
+        </ul>
+      </nav>
+    </li>
+  
+
+    
+      
+      
+      
+
+  
+  
+  
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+      
+      
+      
+        
+      
+      <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_10" >
+      
+      
+      
+        <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="0">
+          Performance
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="false">
+        <label class="md-nav__title" for="__nav_10">
+          <span class="md-nav__icon md-icon"></span>
+          Performance
+        </label>
+        <ul class="md-nav__list" data-md-scrollfix>
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../performance/" class="md-nav__link">
+        Performance
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../performance/tuning/" class="md-nav__link">
+        Tuning Guide
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../performance/benchmarks/" class="md-nav__link">
+        Benchmarks
+      </a>
+    </li>
+  
+
+            
+          
+        </ul>
+      </nav>
+    </li>
+  
+
+    
+      
+      
+      
+
+  
+  
+  
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+      
+      
+      
+        
+      
+      <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_11" >
+      
+      
+      
+        <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="0">
+          Reference
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+        <label class="md-nav__title" for="__nav_11">
+          <span class="md-nav__icon md-icon"></span>
+          Reference
+        </label>
+        <ul class="md-nav__list" data-md-scrollfix>
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/config/" class="md-nav__link">
+        Configuration
+      </a>
+    </li>
+  
+
+            
+          
+            
+              
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/environment/" class="md-nav__link">
+        Environment Variables
+      </a>
+    </li>
+  
+
+            
+          
+        </ul>
+      </nav>
+    </li>
+  
+
+    
+      
+      
+      
+
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../troubleshooting/" class="md-nav__link">
+        Troubleshooting
+      </a>
+    </li>
+  
+
+    
+      
+      
+      
+
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../faq/" class="md-nav__link">
+        FAQ
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#compute-ops" class="md-nav__link">
+    Compute Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Compute Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#gemm" class="md-nav__link">
+    Gemm
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#gemmint4" class="md-nav__link">
+    GemmInt4
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#attention" class="md-nav__link">
+    Attention
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#flashattention" class="md-nav__link">
+    FlashAttention
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#ringattention" class="md-nav__link">
+    RingAttention
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#slidingwindowattention" class="md-nav__link">
+    SlidingWindowAttention
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#mla" class="md-nav__link">
+    MLA
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#vitattention" class="md-nav__link">
+    ViTAttention
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fusedqkvproj" class="md-nav__link">
+    FusedQKVProj
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fusedqkvattention" class="md-nav__link">
+    FusedQKVAttention
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#fused-ops" class="md-nav__link">
+    Fused Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Fused Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#fusedrmsnormgemm" class="md-nav__link">
+    FusedRmsNormGemm
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fusedelementwisechain" class="md-nav__link">
+    FusedElementwiseChain
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fusedgemmgemm" class="md-nav__link">
+    FusedGemmGemm
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#activation-ops" class="md-nav__link">
+    Activation Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Activation Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#swiglu" class="md-nav__link">
+    Swiglu
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#geglu" class="md-nav__link">
+    Geglu
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#gelu" class="md-nav__link">
+    Gelu
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#relu" class="md-nav__link">
+    Relu
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#silu" class="md-nav__link">
+    Silu
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#elementwise-ops" class="md-nav__link">
+    Elementwise Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Elementwise Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#elementwisebinary" class="md-nav__link">
+    ElementwiseBinary
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#biasadd" class="md-nav__link">
+    BiasAdd
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#normalization-ops" class="md-nav__link">
+    Normalization Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Normalization Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#rmsnorm" class="md-nav__link">
+    RmsNorm
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#layernorm" class="md-nav__link">
+    LayerNorm
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#positional-encoding-ops" class="md-nav__link">
+    Positional Encoding Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Positional Encoding Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#rope" class="md-nav__link">
+    RoPE
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#alibi" class="md-nav__link">
+    ALiBi
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#partialrope" class="md-nav__link">
+    PartialRoPE
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#dynamicntkrope" class="md-nav__link">
+    DynamicNTKRoPE
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#embedding-ops" class="md-nav__link">
+    Embedding Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Embedding Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#embeddinglookup" class="md-nav__link">
+    EmbeddingLookup
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pooling-ops" class="md-nav__link">
+    Pooling Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Pooling Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#meanpooling" class="md-nav__link">
+    MeanPooling
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#clspooling" class="md-nav__link">
+    CLSPooling
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#lasttokenpooling" class="md-nav__link">
+    LastTokenPooling
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#l2normalize" class="md-nav__link">
+    L2Normalize
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#matryoshkaslice" class="md-nav__link">
+    MatryoshkaSlice
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tensor-manipulation-ops" class="md-nav__link">
+    Tensor Manipulation Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Tensor Manipulation Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#im2col" class="md-nav__link">
+    Im2Col
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#concat" class="md-nav__link">
+    Concat
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#split" class="md-nav__link">
+    Split
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#reshape" class="md-nav__link">
+    Reshape
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#transpose" class="md-nav__link">
+    Transpose
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#communication-ops" class="md-nav__link">
+    Communication Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Communication Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#allreduce" class="md-nav__link">
+    AllReduce
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#allgather" class="md-nav__link">
+    AllGather
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#reducescatter" class="md-nav__link">
+    ReduceScatter
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#p2psend-p2precv" class="md-nav__link">
+    P2PSend / P2PRecv
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#moe-ops" class="md-nav__link">
+    MoE Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="MoE Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#moerouting" class="md-nav__link">
+    MoeRouting
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#conditionalexpertcompute" class="md-nav__link">
+    ConditionalExpertCompute
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#moecombine" class="md-nav__link">
+    MoeCombine
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#deepseekmoerouting" class="md-nav__link">
+    DeepSeekMoeRouting
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sharedexpertcompute" class="md-nav__link">
+    SharedExpertCompute
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#lora-ops" class="md-nav__link">
+    LoRA Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="LoRA Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#fusedloragemm" class="md-nav__link">
+    FusedLoraGemm
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#sampling-ops" class="md-nav__link">
+    Sampling Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Sampling Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#topptopksample" class="md-nav__link">
+    TopPTopKSample
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#greedysample" class="md-nav__link">
+    GreedySample
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#beamsearchsample" class="md-nav__link">
+    BeamSearchSample
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#quantization-ops" class="md-nav__link">
+    Quantization Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Quantization Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#quantize" class="md-nav__link">
+    Quantize
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#dequantize" class="md-nav__link">
+    Dequantize
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#gemmint8" class="md-nav__link">
+    GemmInt8
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fp8quantize" class="md-nav__link">
+    Fp8Quantize
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fp8dequantize" class="md-nav__link">
+    Fp8Dequantize
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#gemmfp8" class="md-nav__link">
+    GemmFp8
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#awqdequantize" class="md-nav__link">
+    AwqDequantize
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#awqgemm" class="md-nav__link">
+    AwqGemm
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#vision-ops" class="md-nav__link">
+    Vision Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Vision Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#patchembed" class="md-nav__link">
+    PatchEmbed
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#conv2d" class="md-nav__link">
+    Conv2d
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#audio-ops" class="md-nav__link">
+    Audio Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Audio Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#melspectrogram" class="md-nav__link">
+    MelSpectrogram
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#conv1d" class="md-nav__link">
+    Conv1d
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#multimodal-ops" class="md-nav__link">
+    Multimodal Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="Multimodal Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#perceiverresampler" class="md-nav__link">
+    PerceiverResampler
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#state-space-model-ops" class="md-nav__link">
+    State-Space Model Ops
+  </a>
+  
+    <nav class="md-nav" aria-label="State-Space Model Ops">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#selectivescan" class="md-nav__link">
+    SelectiveScan
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#ssmdiscretize" class="md-nav__link">
+    SSMDiscretize
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#causalconv1d" class="md-nav__link">
+    CausalConv1D
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#mambagate" class="md-nav__link">
+    MambaGate
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#ssd" class="md-nav__link">
+    SSD
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#chunkedscan" class="md-nav__link">
+    ChunkedScan
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+  
+  
+
+
+<h1 id="micro-op-reference">Micro-Op Reference<a class="headerlink" href="#micro-op-reference" title="Permanent link">&para;</a></h1>
+<p>This is a comprehensive reference for every micro-op type defined in Rullur. Each entry lists the op's parameters, a description of what it computes, and which architecture patterns use it.</p>
+<p>All micro-ops are defined as variants of <code>MicroOpType</code> in <code>crates/rullur-micro-ops/src/micro_op.rs</code>.</p>
+<h2 id="compute-ops">Compute Ops<a class="headerlink" href="#compute-ops" title="Permanent link">&para;</a></h2>
+<p>These are the core compute-intensive operations: matrix multiplications and attention mechanisms.</p>
+<h3 id="gemm">Gemm<a class="headerlink" href="#gemm" title="Permanent link">&para;</a></h3>
+<p>General Matrix Multiply: <code>C = alpha * A @ B + beta * C</code></p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>trans_a</code></td>
+<td><code>bool</code></td>
+<td>Transpose A before multiply</td>
+</tr>
+<tr>
+<td><code>trans_b</code></td>
+<td><code>bool</code></td>
+<td>Transpose B before multiply</td>
+</tr>
+<tr>
+<td><code>m</code></td>
+<td><code>usize</code></td>
+<td>Rows of output (and A)</td>
+</tr>
+<tr>
+<td><code>n</code></td>
+<td><code>usize</code></td>
+<td>Columns of output (and B)</td>
+</tr>
+<tr>
+<td><code>k</code></td>
+<td><code>usize</code></td>
+<td>Inner dimension (cols of A, rows of B)</td>
+</tr>
+<tr>
+<td><code>alpha</code></td>
+<td><code>f32</code></td>
+<td>Scaling factor for A @ B</td>
+</tr>
+<tr>
+<td><code>beta</code></td>
+<td><code>f32</code></td>
+<td>Scaling factor for existing C</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> All architectures. This is the workhorse op for linear projections (Q/K/V, output, gate, up, down).</p>
+<h3 id="gemmint4">GemmInt4<a class="headerlink" href="#gemmint4" title="Permanent link">&para;</a></h3>
+<p>INT4 quantized GEMM with group-wise dequantization.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>trans_a</code></td>
+<td><code>bool</code></td>
+<td>Transpose A</td>
+</tr>
+<tr>
+<td><code>trans_b</code></td>
+<td><code>bool</code></td>
+<td>Transpose B</td>
+</tr>
+<tr>
+<td><code>m</code></td>
+<td><code>usize</code></td>
+<td>Output rows</td>
+</tr>
+<tr>
+<td><code>n</code></td>
+<td><code>usize</code></td>
+<td>Output columns</td>
+</tr>
+<tr>
+<td><code>k</code></td>
+<td><code>usize</code></td>
+<td>Inner dimension</td>
+</tr>
+<tr>
+<td><code>group_size</code></td>
+<td><code>usize</code></td>
+<td>Quantization group size (typically 128)</td>
+</tr>
+<tr>
+<td><code>bits</code></td>
+<td><code>u8</code></td>
+<td>Bit width (4)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> GPTQ-quantized models.</p>
+<h3 id="attention">Attention<a class="headerlink" href="#attention" title="Permanent link">&para;</a></h3>
+<p>Standard scaled dot-product attention for short sequences.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>num_heads</code></td>
+<td><code>usize</code></td>
+<td>Number of attention heads</td>
+</tr>
+<tr>
+<td><code>head_dim</code></td>
+<td><code>usize</code></td>
+<td>Dimension per head</td>
+</tr>
+<tr>
+<td><code>seq_len</code></td>
+<td><code>usize</code></td>
+<td>Sequence length</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Fallback when FlashAttention is not available.</p>
+<h3 id="flashattention">FlashAttention<a class="headerlink" href="#flashattention" title="Permanent link">&para;</a></h3>
+<p>FlashAttention v2 -- memory-efficient fused attention with tiling.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>num_heads</code></td>
+<td><code>usize</code></td>
+<td>Number of attention heads</td>
+</tr>
+<tr>
+<td><code>head_dim</code></td>
+<td><code>usize</code></td>
+<td>Dimension per head</td>
+</tr>
+<tr>
+<td><code>seq_len</code></td>
+<td><code>usize</code></td>
+<td>Sequence length</td>
+</tr>
+<tr>
+<td><code>causal</code></td>
+<td><code>bool</code></td>
+<td>Apply causal mask (true for autoregressive)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> LLaMA, Llama3, Mistral, Phi, Qwen, Gemma, Yi, CodeLlama, CommandR, GPT-NeoX, GPT-J, StableLM, InternLM, Baichuan, ChatGLM, Aquila, StarCoder, and all multimodal/embedding models (for the LLM backbone).</p>
+<h3 id="ringattention">RingAttention<a class="headerlink" href="#ringattention" title="Permanent link">&para;</a></h3>
+<p>Ring attention for very long sequences distributed across multiple GPUs.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>num_heads</code></td>
+<td><code>usize</code></td>
+<td>Number of attention heads</td>
+</tr>
+<tr>
+<td><code>head_dim</code></td>
+<td><code>usize</code></td>
+<td>Dimension per head</td>
+</tr>
+<tr>
+<td><code>seq_len</code></td>
+<td><code>usize</code></td>
+<td>Total sequence length</td>
+</tr>
+<tr>
+<td><code>ring_size</code></td>
+<td><code>usize</code></td>
+<td>Number of GPUs in the ring</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Distributed inference with sequence parallelism.</p>
+<h3 id="slidingwindowattention">SlidingWindowAttention<a class="headerlink" href="#slidingwindowattention" title="Permanent link">&para;</a></h3>
+<p>Sliding window attention where each token attends only to the previous <code>window_size</code> tokens.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>num_heads</code></td>
+<td><code>usize</code></td>
+<td>Number of attention heads</td>
+</tr>
+<tr>
+<td><code>head_dim</code></td>
+<td><code>usize</code></td>
+<td>Dimension per head</td>
+</tr>
+<tr>
+<td><code>seq_len</code></td>
+<td><code>usize</code></td>
+<td>Sequence length</td>
+</tr>
+<tr>
+<td><code>window_size</code></td>
+<td><code>usize</code></td>
+<td>Attention window size</td>
+</tr>
+<tr>
+<td><code>causal</code></td>
+<td><code>bool</code></td>
+<td>Apply causal mask</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Mistral (window=4096), Phi3 (window=2047), CommandR (on non-global layers), StarCoder2.</p>
+<h3 id="mla">MLA<a class="headerlink" href="#mla" title="Permanent link">&para;</a></h3>
+<p>Multi-head Latent Attention. Compresses KV cache into a low-dimensional latent space, significantly reducing memory bandwidth.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>num_heads</code></td>
+<td><code>usize</code></td>
+<td>Number of attention heads</td>
+</tr>
+<tr>
+<td><code>head_dim</code></td>
+<td><code>usize</code></td>
+<td>Dimension per head</td>
+</tr>
+<tr>
+<td><code>kv_compression_dim</code></td>
+<td><code>usize</code></td>
+<td>Dimension of compressed KV latent (typically 512)</td>
+</tr>
+<tr>
+<td><code>rope_head_dim</code></td>
+<td><code>usize</code></td>
+<td>Dimension for decoupled RoPE queries</td>
+</tr>
+<tr>
+<td><code>seq_len</code></td>
+<td><code>usize</code></td>
+<td>Sequence length</td>
+</tr>
+<tr>
+<td><code>causal</code></td>
+<td><code>bool</code></td>
+<td>Apply causal mask</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> DeepSeek-V2, DeepSeek-V3.</p>
+<h3 id="vitattention">ViTAttention<a class="headerlink" href="#vitattention" title="Permanent link">&para;</a></h3>
+<p>Vision Transformer attention (non-causal) for image patch sequences.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>num_heads</code></td>
+<td><code>usize</code></td>
+<td>Number of attention heads</td>
+</tr>
+<tr>
+<td><code>head_dim</code></td>
+<td><code>usize</code></td>
+<td>Dimension per head</td>
+</tr>
+<tr>
+<td><code>num_patches</code></td>
+<td><code>usize</code></td>
+<td>Number of image patches</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> InternVL (vision encoder), Phi3Vision (vision encoder), LLaVA (CLIP encoder).</p>
+<h3 id="fusedqkvproj">FusedQKVProj<a class="headerlink" href="#fusedqkvproj" title="Permanent link">&para;</a></h3>
+<p>Fused Q, K, V projection using a single weight matrix.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>hidden_size</code></td>
+<td><code>usize</code></td>
+<td>Model hidden dimension</td>
+</tr>
+<tr>
+<td><code>num_heads</code></td>
+<td><code>usize</code></td>
+<td>Number of Q heads</td>
+</tr>
+<tr>
+<td><code>num_kv_heads</code></td>
+<td><code>usize</code></td>
+<td>Number of KV heads</td>
+</tr>
+<tr>
+<td><code>head_dim</code></td>
+<td><code>usize</code></td>
+<td>Dimension per head</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Falcon, BLOOM, GPT-NeoX.</p>
+<h3 id="fusedqkvattention">FusedQKVAttention<a class="headerlink" href="#fusedqkvattention" title="Permanent link">&para;</a></h3>
+<p>Fused QKV split and attention computation. Takes fused QKV output and computes attention in one operation.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>num_heads</code></td>
+<td><code>usize</code></td>
+<td>Number of Q heads</td>
+</tr>
+<tr>
+<td><code>num_kv_heads</code></td>
+<td><code>usize</code></td>
+<td>Number of KV heads</td>
+</tr>
+<tr>
+<td><code>head_dim</code></td>
+<td><code>usize</code></td>
+<td>Dimension per head</td>
+</tr>
+<tr>
+<td><code>seq_len</code></td>
+<td><code>usize</code></td>
+<td>Sequence length</td>
+</tr>
+<tr>
+<td><code>use_alibi</code></td>
+<td><code>bool</code></td>
+<td>Apply ALiBi positional bias</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Falcon, BLOOM.</p>
+<h2 id="fused-ops">Fused Ops<a class="headerlink" href="#fused-ops" title="Permanent link">&para;</a></h2>
+<p>Operator fusion combines multiple operations into a single kernel for better performance.</p>
+<h3 id="fusedrmsnormgemm">FusedRmsNormGemm<a class="headerlink" href="#fusedrmsnormgemm" title="Permanent link">&para;</a></h3>
+<p>Combines RMS normalization with matrix multiplication. Expected speedup: 1.7x.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>eps</code></td>
+<td><code>f32</code></td>
+<td>Normalization epsilon</td>
+</tr>
+<tr>
+<td><code>hidden_size</code></td>
+<td><code>usize</code></td>
+<td>Hidden dimension</td>
+</tr>
+<tr>
+<td><code>trans_a</code>, <code>trans_b</code></td>
+<td><code>bool</code></td>
+<td>Transpose flags</td>
+</tr>
+<tr>
+<td><code>m</code>, <code>n</code>, <code>k</code></td>
+<td><code>usize</code></td>
+<td>GEMM dimensions</td>
+</tr>
+<tr>
+<td><code>alpha</code>, <code>beta</code></td>
+<td><code>f32</code></td>
+<td>GEMM scaling factors</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Optimization pass on any architecture using RmsNorm + Gemm sequences.</p>
+<h3 id="fusedelementwisechain">FusedElementwiseChain<a class="headerlink" href="#fusedelementwisechain" title="Permanent link">&para;</a></h3>
+<p>Combines multiple elementwise operations into a single kernel. Expected speedup: 2x for simple chains.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ops</code></td>
+<td><code>Vec&lt;BinaryOp&gt;</code></td>
+<td>Chain of binary operations (Add, Sub, Mul, Div)</td>
+</tr>
+<tr>
+<td><code>num_inputs</code></td>
+<td><code>usize</code></td>
+<td>Number of input tensors</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Optimization pass.</p>
+<h3 id="fusedgemmgemm">FusedGemmGemm<a class="headerlink" href="#fusedgemmgemm" title="Permanent link">&para;</a></h3>
+<p>Combines two consecutive matrix multiplications: <code>C = (A @ B) @ D</code>. Expected speedup: 1.3x.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>m</code>, <code>n</code>, <code>k</code>, <code>p</code></td>
+<td><code>usize</code></td>
+<td>Dimensions (A is m x k, B is k x n, D is n x p)</td>
+</tr>
+<tr>
+<td><code>trans_a1</code>, <code>trans_b1</code></td>
+<td><code>bool</code></td>
+<td>Transpose flags for first GEMM</td>
+</tr>
+<tr>
+<td><code>trans_a2</code>, <code>trans_b2</code></td>
+<td><code>bool</code></td>
+<td>Transpose flags for second GEMM</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Optimization pass.</p>
+<h2 id="activation-ops">Activation Ops<a class="headerlink" href="#activation-ops" title="Permanent link">&para;</a></h2>
+<p>Non-linear activation functions applied element-wise.</p>
+<h3 id="swiglu">Swiglu<a class="headerlink" href="#swiglu" title="Permanent link">&para;</a></h3>
+<p>SwiGLU activation: <code>swish(gate) * up</code>. Takes two inputs (gate and up projections) and produces one output.</p>
+<p><strong>Parameters:</strong> None (unit variant).</p>
+<p><strong>Used by:</strong> LLaMA, Llama3, Mistral, Mixtral, Qwen, Yi, CodeLlama, CommandR, DeepSeek, Baichuan, InternLM, ChatGLM, DBRX, Aquila.</p>
+<h3 id="geglu">Geglu<a class="headerlink" href="#geglu" title="Permanent link">&para;</a></h3>
+<p>GeGLU activation: <code>gelu(gate) * up</code>. Takes two inputs.</p>
+<p><strong>Parameters:</strong> None (unit variant).</p>
+<p><strong>Used by:</strong> Gemma.</p>
+<h3 id="gelu">Gelu<a class="headerlink" href="#gelu" title="Permanent link">&para;</a></h3>
+<p>GELU activation applied element-wise.</p>
+<p><strong>Parameters:</strong> None (unit variant).</p>
+<p><strong>Used by:</strong> Falcon, BLOOM, GPT-NeoX, GPT-J, StableLM, MPT, StarCoder, BGE (BERT-based).</p>
+<h3 id="relu">Relu<a class="headerlink" href="#relu" title="Permanent link">&para;</a></h3>
+<p>ReLU activation applied element-wise.</p>
+<p><strong>Parameters:</strong> None (unit variant).</p>
+<p><strong>Used by:</strong> Available as fallback; not the primary activation for any current architecture.</p>
+<h3 id="silu">Silu<a class="headerlink" href="#silu" title="Permanent link">&para;</a></h3>
+<p>SiLU (Swish) activation applied element-wise: <code>x * sigmoid(x)</code>.</p>
+<p><strong>Parameters:</strong> None (unit variant).</p>
+<p><strong>Used by:</strong> Phi (standalone, not as part of SwiGLU), Mamba (within gating).</p>
+<h2 id="elementwise-ops">Elementwise Ops<a class="headerlink" href="#elementwise-ops" title="Permanent link">&para;</a></h2>
+<h3 id="elementwisebinary">ElementwiseBinary<a class="headerlink" href="#elementwisebinary" title="Permanent link">&para;</a></h3>
+<p>Element-wise binary operation between two tensors.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>op</code></td>
+<td><code>BinaryOp</code></td>
+<td>Operation: <code>Add</code>, <code>Sub</code>, <code>Mul</code>, or <code>Div</code></td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> All architectures (residual connections use Add; RmsNorm weight scaling uses Mul).</p>
+<h3 id="biasadd">BiasAdd<a class="headerlink" href="#biasadd" title="Permanent link">&para;</a></h3>
+<p>Broadcast bias addition across batch and sequence dimensions.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>size</code></td>
+<td><code>usize</code></td>
+<td>Bias vector size (hidden dimension)</td>
+</tr>
+</tbody>
+</table>
+<p>Input: <code>[batch, seq, hidden]</code>, Bias: <code>[hidden]</code>, Output: <code>[batch, seq, hidden]</code>.</p>
+<p><strong>Used by:</strong> Falcon, BLOOM, GPT-NeoX, GPT-J, StarCoder, MPT.</p>
+<h2 id="normalization-ops">Normalization Ops<a class="headerlink" href="#normalization-ops" title="Permanent link">&para;</a></h2>
+<h3 id="rmsnorm">RmsNorm<a class="headerlink" href="#rmsnorm" title="Permanent link">&para;</a></h3>
+<p>RMS Normalization: <code>x / sqrt(mean(x^2) + eps)</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>eps</code></td>
+<td><code>f32</code></td>
+<td>Small constant for numerical stability</td>
+</tr>
+<tr>
+<td><code>hidden_size</code></td>
+<td><code>usize</code></td>
+<td>Dimension to normalize over</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> LLaMA, Llama3, Mistral, Mixtral, Phi, Qwen, Gemma, Yi, CodeLlama, CommandR, DeepSeek, Baichuan, InternLM, ChatGLM, DBRX, Aquila, Mamba, Mamba2, StableLM, all embedding and multimodal models (LLM backbone).</p>
+<h3 id="layernorm">LayerNorm<a class="headerlink" href="#layernorm" title="Permanent link">&para;</a></h3>
+<p>Layer Normalization: <code>(x - mean) / sqrt(var + eps)</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>eps</code></td>
+<td><code>f32</code></td>
+<td>Small constant for numerical stability</td>
+</tr>
+<tr>
+<td><code>hidden_size</code></td>
+<td><code>usize</code></td>
+<td>Dimension to normalize over</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Falcon, BLOOM, GPT-NeoX, GPT-J, MPT, StarCoder, InternVL (vision encoder), Phi3Vision (vision encoder), BGE (BERT encoder).</p>
+<h2 id="positional-encoding-ops">Positional Encoding Ops<a class="headerlink" href="#positional-encoding-ops" title="Permanent link">&para;</a></h2>
+<h3 id="rope">RoPE<a class="headerlink" href="#rope" title="Permanent link">&para;</a></h3>
+<p>Rotary Position Embedding. Encodes position by rotating pairs of dimensions.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>theta</code></td>
+<td><code>f32</code></td>
+<td>Base frequency (10000.0 default, up to 5M for long context)</td>
+</tr>
+<tr>
+<td><code>max_seq_len</code></td>
+<td><code>usize</code></td>
+<td>Maximum supported sequence length</td>
+</tr>
+<tr>
+<td><code>rotary_dim</code></td>
+<td><code>usize</code></td>
+<td>Number of dimensions to rotate (typically head_dim)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> LLaMA, Llama3, Mistral, Mixtral, Phi, Qwen, Gemma, Yi, CodeLlama, CommandR, Baichuan (7B), InternLM, ChatGLM, Aquila, StableLM, all embedding models, all multimodal models (LLM backbone).</p>
+<h3 id="alibi">ALiBi<a class="headerlink" href="#alibi" title="Permanent link">&para;</a></h3>
+<p>Attention with Linear Biases. Adds position-dependent bias directly to attention scores.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>num_heads</code></td>
+<td><code>usize</code></td>
+<td>Number of attention heads</td>
+</tr>
+<tr>
+<td><code>max_seq_len</code></td>
+<td><code>usize</code></td>
+<td>Maximum sequence length</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Falcon, BLOOM, MPT, Baichuan2 (13B).</p>
+<h3 id="partialrope">PartialRoPE<a class="headerlink" href="#partialrope" title="Permanent link">&para;</a></h3>
+<p>Partial Rotary Position Embedding. Only applies rotation to a fraction of dimensions.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>theta</code></td>
+<td><code>f32</code></td>
+<td>Base frequency</td>
+</tr>
+<tr>
+<td><code>max_seq_len</code></td>
+<td><code>usize</code></td>
+<td>Maximum sequence length</td>
+</tr>
+<tr>
+<td><code>rotary_dim</code></td>
+<td><code>usize</code></td>
+<td>Total rotary dimension</td>
+</tr>
+<tr>
+<td><code>rotary_pct</code></td>
+<td><code>f32</code></td>
+<td>Fraction of dimensions to rotate (e.g., 0.25 for GPT-NeoX)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> GPT-NeoX, StableLM.</p>
+<h3 id="dynamicntkrope">DynamicNTKRoPE<a class="headerlink" href="#dynamicntkrope" title="Permanent link">&para;</a></h3>
+<p>Dynamic NTK-aware RoPE scaling for extended context lengths.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>theta</code></td>
+<td><code>f32</code></td>
+<td>Base frequency</td>
+</tr>
+<tr>
+<td><code>max_seq_len</code></td>
+<td><code>usize</code></td>
+<td>Maximum sequence length</td>
+</tr>
+<tr>
+<td><code>rotary_dim</code></td>
+<td><code>usize</code></td>
+<td>Rotary dimension</td>
+</tr>
+<tr>
+<td><code>scaling_factor</code></td>
+<td><code>f32</code></td>
+<td>Base scaling factor</td>
+</tr>
+<tr>
+<td><code>ntk_alpha</code></td>
+<td><code>f32</code></td>
+<td>NTK alpha for frequency adjustment</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> InternLM.</p>
+<h2 id="embedding-ops">Embedding Ops<a class="headerlink" href="#embedding-ops" title="Permanent link">&para;</a></h2>
+<h3 id="embeddinglookup">EmbeddingLookup<a class="headerlink" href="#embeddinglookup" title="Permanent link">&para;</a></h3>
+<p>Token ID to embedding vector lookup.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>vocab_size</code></td>
+<td><code>usize</code></td>
+<td>Vocabulary size</td>
+</tr>
+<tr>
+<td><code>hidden_size</code></td>
+<td><code>usize</code></td>
+<td>Embedding dimension</td>
+</tr>
+</tbody>
+</table>
+<p>Input: <code>[batch, seq_len]</code> (token IDs), Weight: <code>[vocab_size, hidden_size]</code>, Output: <code>[batch, seq_len, hidden_size]</code>.</p>
+<p><strong>Used by:</strong> All architectures (first op in every model).</p>
+<h2 id="pooling-ops">Pooling Ops<a class="headerlink" href="#pooling-ops" title="Permanent link">&para;</a></h2>
+<p>Used by embedding models to collapse sequence-length dimension into a fixed-size vector.</p>
+<h3 id="meanpooling">MeanPooling<a class="headerlink" href="#meanpooling" title="Permanent link">&para;</a></h3>
+<p>Average hidden states across the sequence dimension, optionally masked.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>seq_len</code></td>
+<td><code>usize</code></td>
+<td>Sequence length</td>
+</tr>
+<tr>
+<td><code>hidden_dim</code></td>
+<td><code>usize</code></td>
+<td>Hidden dimension</td>
+</tr>
+</tbody>
+</table>
+<p>Input: <code>[batch, seq_len, hidden_dim]</code>, Output: <code>[batch, hidden_dim]</code>.</p>
+<p><strong>Used by:</strong> GTE-Qwen.</p>
+<h3 id="clspooling">CLSPooling<a class="headerlink" href="#clspooling" title="Permanent link">&para;</a></h3>
+<p>Extract the first token's (CLS token) representation.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>hidden_dim</code></td>
+<td><code>usize</code></td>
+<td>Hidden dimension</td>
+</tr>
+</tbody>
+</table>
+<p>Input: <code>[batch, seq_len, hidden_dim]</code>, Output: <code>[batch, hidden_dim]</code>.</p>
+<p><strong>Used by:</strong> BGE.</p>
+<h3 id="lasttokenpooling">LastTokenPooling<a class="headerlink" href="#lasttokenpooling" title="Permanent link">&para;</a></h3>
+<p>Extract the last non-padding token's representation.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>hidden_dim</code></td>
+<td><code>usize</code></td>
+<td>Hidden dimension</td>
+</tr>
+</tbody>
+</table>
+<p>Input: <code>[batch, seq_len, hidden_dim]</code>, Output: <code>[batch, hidden_dim]</code>.</p>
+<p><strong>Used by:</strong> E5-Mistral.</p>
+<h3 id="l2normalize">L2Normalize<a class="headerlink" href="#l2normalize" title="Permanent link">&para;</a></h3>
+<p>Normalize vectors to unit length.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>dim</code></td>
+<td><code>usize</code></td>
+<td>Vector dimension</td>
+</tr>
+<tr>
+<td><code>eps</code></td>
+<td><code>f32</code></td>
+<td>Epsilon for numerical stability</td>
+</tr>
+</tbody>
+</table>
+<p>Input: <code>[batch, dim]</code>, Output: <code>[batch, dim]</code> (unit vectors).</p>
+<p><strong>Used by:</strong> E5-Mistral, GTE-Qwen, BGE (final normalization step for embedding models).</p>
+<h3 id="matryoshkaslice">MatryoshkaSlice<a class="headerlink" href="#matryoshkaslice" title="Permanent link">&para;</a></h3>
+<p>Truncate embeddings to a smaller target dimension (Matryoshka representation learning).</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>full_dim</code></td>
+<td><code>usize</code></td>
+<td>Original embedding dimension</td>
+</tr>
+<tr>
+<td><code>target_dim</code></td>
+<td><code>usize</code></td>
+<td>Target (truncated) dimension</td>
+</tr>
+</tbody>
+</table>
+<p>Input: <code>[batch, full_dim]</code>, Output: <code>[batch, target_dim]</code>.</p>
+<p><strong>Used by:</strong> Embedding models that support flexible dimensionality.</p>
+<h2 id="tensor-manipulation-ops">Tensor Manipulation Ops<a class="headerlink" href="#tensor-manipulation-ops" title="Permanent link">&para;</a></h2>
+<h3 id="im2col">Im2Col<a class="headerlink" href="#im2col" title="Permanent link">&para;</a></h3>
+<p>Reshape image patches for efficient convolution and patch extraction.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>kernel_h</code></td>
+<td><code>usize</code></td>
+<td>Kernel height</td>
+</tr>
+<tr>
+<td><code>kernel_w</code></td>
+<td><code>usize</code></td>
+<td>Kernel width</td>
+</tr>
+<tr>
+<td><code>stride_h</code></td>
+<td><code>usize</code></td>
+<td>Vertical stride</td>
+</tr>
+<tr>
+<td><code>stride_w</code></td>
+<td><code>usize</code></td>
+<td>Horizontal stride</td>
+</tr>
+<tr>
+<td><code>pad_h</code></td>
+<td><code>usize</code></td>
+<td>Vertical padding</td>
+</tr>
+<tr>
+<td><code>pad_w</code></td>
+<td><code>usize</code></td>
+<td>Horizontal padding</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Vision encoders (InternVL, Phi3Vision) for patch embedding.</p>
+<h3 id="concat">Concat<a class="headerlink" href="#concat" title="Permanent link">&para;</a></h3>
+<p>Concatenate tensors along a specified axis.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>axis</code></td>
+<td><code>usize</code></td>
+<td>Axis to concatenate along</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Models with split/concat patterns (fused QKV split, MoE expert combination).</p>
+<h3 id="split">Split<a class="headerlink" href="#split" title="Permanent link">&para;</a></h3>
+<p>Split a tensor into equal parts along an axis.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>axis</code></td>
+<td><code>usize</code></td>
+<td>Axis to split along</td>
+</tr>
+<tr>
+<td><code>num_splits</code></td>
+<td><code>usize</code></td>
+<td>Number of output tensors</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Fused QKV projection (split into Q, K, V after projection).</p>
+<h3 id="reshape">Reshape<a class="headerlink" href="#reshape" title="Permanent link">&para;</a></h3>
+<p>Reshape a tensor without data movement (view change only).</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>new_shape</code></td>
+<td><code>Vec&lt;usize&gt;</code></td>
+<td>Target shape</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Many architectures for reshaping between [batch, seq, heads, head_dim] and [batch, seq, hidden].</p>
+<h3 id="transpose">Transpose<a class="headerlink" href="#transpose" title="Permanent link">&para;</a></h3>
+<p>Transpose tensor dimensions according to a permutation.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>perm</code></td>
+<td><code>Vec&lt;usize&gt;</code></td>
+<td>Dimension permutation</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Attention mechanisms (transposing to [batch, heads, seq, head_dim]).</p>
+<h2 id="communication-ops">Communication Ops<a class="headerlink" href="#communication-ops" title="Permanent link">&para;</a></h2>
+<p>For multi-GPU distributed inference.</p>
+<h3 id="allreduce">AllReduce<a class="headerlink" href="#allreduce" title="Permanent link">&para;</a></h3>
+<p>Reduce a tensor across all GPUs and broadcast the result.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>op</code></td>
+<td><code>ReductionOp</code></td>
+<td>Reduction operation: <code>Sum</code>, <code>Product</code>, <code>Max</code>, <code>Min</code></td>
+</tr>
+<tr>
+<td><code>size</code></td>
+<td><code>usize</code></td>
+<td>Tensor size in elements</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Tensor-parallel models (after column-parallel or row-parallel linear layers).</p>
+<h3 id="allgather">AllGather<a class="headerlink" href="#allgather" title="Permanent link">&para;</a></h3>
+<p>Gather tensor chunks from all GPUs into a complete tensor on every GPU.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>size</code></td>
+<td><code>usize</code></td>
+<td>Size of each GPU's chunk</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Tensor-parallel inference (gathering split embeddings or outputs).</p>
+<h3 id="reducescatter">ReduceScatter<a class="headerlink" href="#reducescatter" title="Permanent link">&para;</a></h3>
+<p>Reduce a tensor across GPUs and scatter equal chunks to each.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>op</code></td>
+<td><code>ReductionOp</code></td>
+<td>Reduction operation</td>
+</tr>
+<tr>
+<td><code>size</code></td>
+<td><code>usize</code></td>
+<td>Total tensor size</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Pipeline-parallel and tensor-parallel patterns.</p>
+<h3 id="p2psend-p2precv">P2PSend / P2PRecv<a class="headerlink" href="#p2psend-p2precv" title="Permanent link">&para;</a></h3>
+<p>Point-to-point tensor transfer between specific GPUs.</p>
+<table>
+<thead>
+<tr>
+<th>P2PSend Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>target_rank</code></td>
+<td><code>usize</code></td>
+<td>Destination GPU rank</td>
+</tr>
+<tr>
+<td><code>size</code></td>
+<td><code>usize</code></td>
+<td>Tensor size</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>P2PRecv Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>source_rank</code></td>
+<td><code>usize</code></td>
+<td>Source GPU rank</td>
+</tr>
+<tr>
+<td><code>size</code></td>
+<td><code>usize</code></td>
+<td>Tensor size</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Pipeline parallelism (sending activations between pipeline stages).</p>
+<h2 id="moe-ops">MoE Ops<a class="headerlink" href="#moe-ops" title="Permanent link">&para;</a></h2>
+<p>Mixture-of-Experts operations for sparse models.</p>
+<h3 id="moerouting">MoeRouting<a class="headerlink" href="#moerouting" title="Permanent link">&para;</a></h3>
+<p>Route tokens to top-k experts based on a gating network.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>num_experts</code></td>
+<td><code>usize</code></td>
+<td>Total number of experts</td>
+</tr>
+<tr>
+<td><code>top_k</code></td>
+<td><code>usize</code></td>
+<td>Number of experts per token</td>
+</tr>
+<tr>
+<td><code>capacity_factor</code></td>
+<td><code>f32</code></td>
+<td>Expert capacity scaling factor for load balancing</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Mixtral, DBRX.</p>
+<h3 id="conditionalexpertcompute">ConditionalExpertCompute<a class="headerlink" href="#conditionalexpertcompute" title="Permanent link">&para;</a></h3>
+<p>Compute the output of a single expert for its assigned tokens.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>expert_id</code></td>
+<td><code>usize</code></td>
+<td>Which expert to execute</td>
+</tr>
+<tr>
+<td><code>num_experts</code></td>
+<td><code>usize</code></td>
+<td>Total expert count</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Mixtral, DBRX.</p>
+<h3 id="moecombine">MoeCombine<a class="headerlink" href="#moecombine" title="Permanent link">&para;</a></h3>
+<p>Combine outputs from top-k experts using routing weights.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>num_experts</code></td>
+<td><code>usize</code></td>
+<td>Total expert count</td>
+</tr>
+<tr>
+<td><code>top_k</code></td>
+<td><code>usize</code></td>
+<td>Number of experts combined</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Mixtral, DBRX.</p>
+<h3 id="deepseekmoerouting">DeepSeekMoeRouting<a class="headerlink" href="#deepseekmoerouting" title="Permanent link">&para;</a></h3>
+<p>Fine-grained MoE routing with shared experts (DeepSeek-specific).</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>num_experts</code></td>
+<td><code>usize</code></td>
+<td>Total routed experts (e.g., 256)</td>
+</tr>
+<tr>
+<td><code>num_shared_experts</code></td>
+<td><code>usize</code></td>
+<td>Always-active shared experts (e.g., 1)</td>
+</tr>
+<tr>
+<td><code>top_k</code></td>
+<td><code>usize</code></td>
+<td>Routed experts per token (e.g., 6-8)</td>
+</tr>
+<tr>
+<td><code>capacity_factor</code></td>
+<td><code>f32</code></td>
+<td>Load balancing factor</td>
+</tr>
+<tr>
+<td><code>routed_scaling_factor</code></td>
+<td><code>f32</code></td>
+<td>Scaling for routed expert outputs</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> DeepSeek-V2, DeepSeek-V3.</p>
+<h3 id="sharedexpertcompute">SharedExpertCompute<a class="headerlink" href="#sharedexpertcompute" title="Permanent link">&para;</a></h3>
+<p>Always-active expert computation (processes all tokens regardless of routing).</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>num_shared_experts</code></td>
+<td><code>usize</code></td>
+<td>Number of shared experts</td>
+</tr>
+<tr>
+<td><code>hidden_size</code></td>
+<td><code>usize</code></td>
+<td>Hidden dimension</td>
+</tr>
+<tr>
+<td><code>intermediate_size</code></td>
+<td><code>usize</code></td>
+<td>FFN intermediate dimension</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> DeepSeek-V2, DeepSeek-V3.</p>
+<h2 id="lora-ops">LoRA Ops<a class="headerlink" href="#lora-ops" title="Permanent link">&para;</a></h2>
+<h3 id="fusedloragemm">FusedLoraGemm<a class="headerlink" href="#fusedloragemm" title="Permanent link">&para;</a></h3>
+<p>Fused LoRA GEMM: <code>output = x @ W + (x @ A @ B) * scale</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>m</code></td>
+<td><code>usize</code></td>
+<td>Output rows</td>
+</tr>
+<tr>
+<td><code>n</code></td>
+<td><code>usize</code></td>
+<td>Output columns</td>
+</tr>
+<tr>
+<td><code>k</code></td>
+<td><code>usize</code></td>
+<td>Inner dimension</td>
+</tr>
+<tr>
+<td><code>rank</code></td>
+<td><code>usize</code></td>
+<td>LoRA rank</td>
+</tr>
+<tr>
+<td><code>scale</code></td>
+<td><code>f32</code></td>
+<td>LoRA scaling factor (alpha / rank)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Any model with LoRA adapters applied.</p>
+<h2 id="sampling-ops">Sampling Ops<a class="headerlink" href="#sampling-ops" title="Permanent link">&para;</a></h2>
+<h3 id="topptopksample">TopPTopKSample<a class="headerlink" href="#topptopksample" title="Permanent link">&para;</a></h3>
+<p>Combined top-p (nucleus) and top-k sampling with temperature.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>vocab_size</code></td>
+<td><code>usize</code></td>
+<td>Vocabulary size</td>
+</tr>
+<tr>
+<td><code>top_p</code></td>
+<td><code>f32</code></td>
+<td>Nucleus sampling threshold (0.0-1.0)</td>
+</tr>
+<tr>
+<td><code>top_k</code></td>
+<td><code>usize</code></td>
+<td>Top-k cutoff (0 = disabled)</td>
+</tr>
+<tr>
+<td><code>temperature</code></td>
+<td><code>f32</code></td>
+<td>Temperature scaling</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> All generative models.</p>
+<h3 id="greedysample">GreedySample<a class="headerlink" href="#greedysample" title="Permanent link">&para;</a></h3>
+<p>Greedy decoding (argmax over logits).</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>vocab_size</code></td>
+<td><code>usize</code></td>
+<td>Vocabulary size</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> All generative models (when temperature = 0).</p>
+<h3 id="beamsearchsample">BeamSearchSample<a class="headerlink" href="#beamsearchsample" title="Permanent link">&para;</a></h3>
+<p>Beam search decoding maintaining multiple hypotheses.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>vocab_size</code></td>
+<td><code>usize</code></td>
+<td>Vocabulary size</td>
+</tr>
+<tr>
+<td><code>beam_size</code></td>
+<td><code>usize</code></td>
+<td>Number of beams</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Translation and summarization tasks.</p>
+<h2 id="quantization-ops">Quantization Ops<a class="headerlink" href="#quantization-ops" title="Permanent link">&para;</a></h2>
+<h3 id="quantize">Quantize<a class="headerlink" href="#quantize" title="Permanent link">&para;</a></h3>
+<p>Quantize a tensor from FP32 to INT8 or INT4.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>size</code></td>
+<td><code>usize</code></td>
+<td>Number of elements</td>
+</tr>
+<tr>
+<td><code>bits</code></td>
+<td><code>u8</code></td>
+<td>Target bit width (4 or 8)</td>
+</tr>
+<tr>
+<td><code>symmetric</code></td>
+<td><code>bool</code></td>
+<td>Use symmetric quantization (zero-point = 0)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Dynamic quantization pipelines.</p>
+<h3 id="dequantize">Dequantize<a class="headerlink" href="#dequantize" title="Permanent link">&para;</a></h3>
+<p>Dequantize from INT8/INT4 back to FP32.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>size</code></td>
+<td><code>usize</code></td>
+<td>Number of elements</td>
+</tr>
+<tr>
+<td><code>bits</code></td>
+<td><code>u8</code></td>
+<td>Source bit width (4 or 8)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Dynamic quantization pipelines.</p>
+<h3 id="gemmint8">GemmInt8<a class="headerlink" href="#gemmint8" title="Permanent link">&para;</a></h3>
+<p>INT8 quantized GEMM with separate scales.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>trans_a</code></td>
+<td><code>bool</code></td>
+<td>Transpose A</td>
+</tr>
+<tr>
+<td><code>trans_b</code></td>
+<td><code>bool</code></td>
+<td>Transpose B</td>
+</tr>
+<tr>
+<td><code>m</code>, <code>n</code>, <code>k</code></td>
+<td><code>usize</code></td>
+<td>Matrix dimensions</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> INT8-quantized models.</p>
+<h3 id="fp8quantize">Fp8Quantize<a class="headerlink" href="#fp8quantize" title="Permanent link">&para;</a></h3>
+<p>FP8 quantization with block-wise scaling.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>size</code></td>
+<td><code>usize</code></td>
+<td>Number of elements</td>
+</tr>
+<tr>
+<td><code>block_size</code></td>
+<td><code>usize</code></td>
+<td>Elements per scaling block (32-128)</td>
+</tr>
+<tr>
+<td><code>is_e4m3</code></td>
+<td><code>bool</code></td>
+<td>true = E4M3 (precision), false = E5M2 (range)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> FP8-quantized models on Hopper/Ada GPUs.</p>
+<h3 id="fp8dequantize">Fp8Dequantize<a class="headerlink" href="#fp8dequantize" title="Permanent link">&para;</a></h3>
+<p>FP8 dequantization (reverse of Fp8Quantize).</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>size</code></td>
+<td><code>usize</code></td>
+<td>Number of elements</td>
+</tr>
+<tr>
+<td><code>block_size</code></td>
+<td><code>usize</code></td>
+<td>Block size</td>
+</tr>
+<tr>
+<td><code>is_e4m3</code></td>
+<td><code>bool</code></td>
+<td>Format flag</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> FP8 inference pipelines.</p>
+<h3 id="gemmfp8">GemmFp8<a class="headerlink" href="#gemmfp8" title="Permanent link">&para;</a></h3>
+<p>FP8 GEMM with block-wise scaling.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>trans_a</code>, <code>trans_b</code></td>
+<td><code>bool</code></td>
+<td>Transpose flags</td>
+</tr>
+<tr>
+<td><code>m</code>, <code>n</code>, <code>k</code></td>
+<td><code>usize</code></td>
+<td>Matrix dimensions</td>
+</tr>
+<tr>
+<td><code>block_size</code></td>
+<td><code>usize</code></td>
+<td>Scaling block size</td>
+</tr>
+<tr>
+<td><code>is_e4m3</code></td>
+<td><code>bool</code></td>
+<td>Format flag</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> FP8-quantized models.</p>
+<h3 id="awqdequantize">AwqDequantize<a class="headerlink" href="#awqdequantize" title="Permanent link">&para;</a></h3>
+<p>AWQ dequantization with group-wise scales and zero-points.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>size</code></td>
+<td><code>usize</code></td>
+<td>Total elements</td>
+</tr>
+<tr>
+<td><code>bits</code></td>
+<td><code>u8</code></td>
+<td>Bit width (4 or 8)</td>
+</tr>
+<tr>
+<td><code>group_size</code></td>
+<td><code>usize</code></td>
+<td>Group size (typically 128)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> AWQ-quantized models.</p>
+<h3 id="awqgemm">AwqGemm<a class="headerlink" href="#awqgemm" title="Permanent link">&para;</a></h3>
+<p>Fused AWQ dequantize + GEMM in one kernel.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>m</code>, <code>n</code>, <code>k</code></td>
+<td><code>usize</code></td>
+<td>Matrix dimensions</td>
+</tr>
+<tr>
+<td><code>bits</code></td>
+<td><code>u8</code></td>
+<td>Bit width</td>
+</tr>
+<tr>
+<td><code>group_size</code></td>
+<td><code>usize</code></td>
+<td>Group size</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> AWQ-quantized models.</p>
+<h2 id="vision-ops">Vision Ops<a class="headerlink" href="#vision-ops" title="Permanent link">&para;</a></h2>
+<h3 id="patchembed">PatchEmbed<a class="headerlink" href="#patchembed" title="Permanent link">&para;</a></h3>
+<p>Convert image into patch embeddings for Vision Transformers.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>image_size</code></td>
+<td><code>usize</code></td>
+<td>Input image size (e.g., 224)</td>
+</tr>
+<tr>
+<td><code>patch_size</code></td>
+<td><code>usize</code></td>
+<td>Patch size (e.g., 16)</td>
+</tr>
+<tr>
+<td><code>in_channels</code></td>
+<td><code>usize</code></td>
+<td>Image channels (3 for RGB)</td>
+</tr>
+<tr>
+<td><code>hidden_dim</code></td>
+<td><code>usize</code></td>
+<td>Output embedding dimension (e.g., 768)</td>
+</tr>
+</tbody>
+</table>
+<p>Input: <code>[batch, channels, height, width]</code>, Output: <code>[batch, num_patches, hidden_dim]</code>.</p>
+<p><strong>Used by:</strong> InternVL, Phi3Vision, LLaVA (vision encoder).</p>
+<h3 id="conv2d">Conv2d<a class="headerlink" href="#conv2d" title="Permanent link">&para;</a></h3>
+<p>2D convolution for CNNs and hybrid vision models.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>in_channels</code></td>
+<td><code>usize</code></td>
+<td>Input channels</td>
+</tr>
+<tr>
+<td><code>out_channels</code></td>
+<td><code>usize</code></td>
+<td>Output channels</td>
+</tr>
+<tr>
+<td><code>kernel_size</code></td>
+<td><code>usize</code></td>
+<td>Kernel size</td>
+</tr>
+<tr>
+<td><code>stride</code></td>
+<td><code>usize</code></td>
+<td>Stride</td>
+</tr>
+<tr>
+<td><code>padding</code></td>
+<td><code>usize</code></td>
+<td>Padding</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Hybrid vision encoders, some patch embedding implementations.</p>
+<h2 id="audio-ops">Audio Ops<a class="headerlink" href="#audio-ops" title="Permanent link">&para;</a></h2>
+<h3 id="melspectrogram">MelSpectrogram<a class="headerlink" href="#melspectrogram" title="Permanent link">&para;</a></h3>
+<p>Convert raw audio waveform to mel-spectrogram representation.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>sample_rate</code></td>
+<td><code>usize</code></td>
+<td>Audio sample rate (e.g., 16000)</td>
+</tr>
+<tr>
+<td><code>n_fft</code></td>
+<td><code>usize</code></td>
+<td>FFT size (e.g., 400)</td>
+</tr>
+<tr>
+<td><code>hop_length</code></td>
+<td><code>usize</code></td>
+<td>Hop length between frames (e.g., 160)</td>
+</tr>
+<tr>
+<td><code>n_mels</code></td>
+<td><code>usize</code></td>
+<td>Number of mel filterbanks (e.g., 80)</td>
+</tr>
+</tbody>
+</table>
+<p>Input: <code>[batch, channels, samples]</code>, Output: <code>[batch, n_mels, time_frames]</code>.</p>
+<p><strong>Used by:</strong> Audio encoders (Whisper-style models).</p>
+<h3 id="conv1d">Conv1d<a class="headerlink" href="#conv1d" title="Permanent link">&para;</a></h3>
+<p>1D convolution for audio processing.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>in_channels</code></td>
+<td><code>usize</code></td>
+<td>Input channels</td>
+</tr>
+<tr>
+<td><code>out_channels</code></td>
+<td><code>usize</code></td>
+<td>Output channels</td>
+</tr>
+<tr>
+<td><code>kernel_size</code></td>
+<td><code>usize</code></td>
+<td>Kernel size</td>
+</tr>
+<tr>
+<td><code>stride</code></td>
+<td><code>usize</code></td>
+<td>Stride</td>
+</tr>
+<tr>
+<td><code>padding</code></td>
+<td><code>usize</code></td>
+<td>Padding</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Audio feature extraction pipelines.</p>
+<h2 id="multimodal-ops">Multimodal Ops<a class="headerlink" href="#multimodal-ops" title="Permanent link">&para;</a></h2>
+<h3 id="perceiverresampler">PerceiverResampler<a class="headerlink" href="#perceiverresampler" title="Permanent link">&para;</a></h3>
+<p>Flamingo-style perceiver resampler. Reduces the number of vision/audio tokens using cross-attention with learned queries.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>num_queries</code></td>
+<td><code>usize</code></td>
+<td>Number of output tokens (e.g., 64)</td>
+</tr>
+<tr>
+<td><code>dim</code></td>
+<td><code>usize</code></td>
+<td>Hidden dimension (e.g., 768)</td>
+</tr>
+<tr>
+<td><code>num_heads</code></td>
+<td><code>usize</code></td>
+<td>Number of cross-attention heads</td>
+</tr>
+<tr>
+<td><code>num_layers</code></td>
+<td><code>usize</code></td>
+<td>Number of resampler layers</td>
+</tr>
+</tbody>
+</table>
+<p>Input: <code>[batch, num_tokens_in, dim]</code>, Output: <code>[batch, num_queries, dim]</code>.</p>
+<p><strong>Used by:</strong> Multimodal models using perceiver-style token reduction.</p>
+<h2 id="state-space-model-ops">State-Space Model Ops<a class="headerlink" href="#state-space-model-ops" title="Permanent link">&para;</a></h2>
+<h3 id="selectivescan">SelectiveScan<a class="headerlink" href="#selectivescan" title="Permanent link">&para;</a></h3>
+<p>Core operation of Mamba-1. Input-dependent state transitions: <code>h_t = A_bar * h_{t-1} + B_bar * x_t; y_t = C * h_t</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>d_model</code></td>
+<td><code>usize</code></td>
+<td>Model dimension</td>
+</tr>
+<tr>
+<td><code>d_state</code></td>
+<td><code>usize</code></td>
+<td>SSM state dimension (typically 16)</td>
+</tr>
+<tr>
+<td><code>d_inner</code></td>
+<td><code>usize</code></td>
+<td>Inner dimension (d_model * expand)</td>
+</tr>
+<tr>
+<td><code>d_conv</code></td>
+<td><code>usize</code></td>
+<td>Conv kernel size (typically 4)</td>
+</tr>
+<tr>
+<td><code>expand</code></td>
+<td><code>usize</code></td>
+<td>Expansion factor (typically 2)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Mamba.</p>
+<h3 id="ssmdiscretize">SSMDiscretize<a class="headerlink" href="#ssmdiscretize" title="Permanent link">&para;</a></h3>
+<p>Convert continuous SSM parameters (A, B) to discrete (A_bar, B_bar) using zero-order hold discretization.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>d_state</code></td>
+<td><code>usize</code></td>
+<td>State dimension</td>
+</tr>
+<tr>
+<td><code>d_inner</code></td>
+<td><code>usize</code></td>
+<td>Inner dimension</td>
+</tr>
+<tr>
+<td><code>dt_rank</code></td>
+<td><code>usize</code></td>
+<td>Rank for delta projection (d_model / 16)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Mamba.</p>
+<h3 id="causalconv1d">CausalConv1D<a class="headerlink" href="#causalconv1d" title="Permanent link">&para;</a></h3>
+<p>Short causal 1D convolution for local context before the SSM. Typically depth-wise.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>in_channels</code></td>
+<td><code>usize</code></td>
+<td>Number of channels (d_inner)</td>
+</tr>
+<tr>
+<td><code>kernel_size</code></td>
+<td><code>usize</code></td>
+<td>Kernel size (typically 4)</td>
+</tr>
+<tr>
+<td><code>groups</code></td>
+<td><code>usize</code></td>
+<td>Number of groups (same as in_channels for depth-wise)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Mamba, Mamba2.</p>
+<h3 id="mambagate">MambaGate<a class="headerlink" href="#mambagate" title="Permanent link">&para;</a></h3>
+<p>Final gating operation: <code>output = ssm_output * silu(z)</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>d_inner</code></td>
+<td><code>usize</code></td>
+<td>Inner dimension</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Mamba.</p>
+<h3 id="ssd">SSD<a class="headerlink" href="#ssd" title="Permanent link">&para;</a></h3>
+<p>Structured State-Space Duality (Mamba-2 core). Uses head structure for GPU parallelism with chunked computation.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>d_model</code></td>
+<td><code>usize</code></td>
+<td>Model dimension</td>
+</tr>
+<tr>
+<td><code>d_state</code></td>
+<td><code>usize</code></td>
+<td>State dimension per head (64-128)</td>
+</tr>
+<tr>
+<td><code>nheads</code></td>
+<td><code>usize</code></td>
+<td>Number of heads</td>
+</tr>
+<tr>
+<td><code>headdim</code></td>
+<td><code>usize</code></td>
+<td>Dimension per head</td>
+</tr>
+<tr>
+<td><code>chunk_size</code></td>
+<td><code>usize</code></td>
+<td>Chunk size for parallel scan (typically 256)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Mamba2.</p>
+<h3 id="chunkedscan">ChunkedScan<a class="headerlink" href="#chunkedscan" title="Permanent link">&para;</a></h3>
+<p>GPU-efficient chunked parallel scan for Mamba-2. Computes intra-chunk in parallel, inter-chunk sequentially.</p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>d_state</code></td>
+<td><code>usize</code></td>
+<td>State dimension</td>
+</tr>
+<tr>
+<td><code>chunk_size</code></td>
+<td><code>usize</code></td>
+<td>Chunk size</td>
+</tr>
+<tr>
+<td><code>nheads</code></td>
+<td><code>usize</code></td>
+<td>Number of heads</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Used by:</strong> Mamba2.</p>
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var tab,labels=set.querySelector(".tabbed-labels");for(tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8v12Z"/></svg>
+            Back to top
+          </button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+        <div class="md-social">
+  
+    
+    
+    
+    
+      
+      
+    
+    <a href="https://github.com/rullur/rullur" target="_blank" rel="noopener" title="github.com" class="md-social__link">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 496 512"><!--! Font Awesome Free 6.4.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2023 Fonticons, Inc.--><path d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></svg>
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    <script id="__config" type="application/json">{"base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy", "content.tabs.link"], "search": "../../assets/javascripts/workers/search.208ed371.min.js", "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.c2be25ad.min.js"></script>
+      
+    
+  </body>
+</html>

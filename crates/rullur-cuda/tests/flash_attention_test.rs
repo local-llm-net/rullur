@@ -1,3 +1,4 @@
+#![cfg(feature = "cuda")]
 //! Integration tests for CUDA Flash Attention
 //!
 //! These tests require an NVIDIA GPU with CUDA installed.

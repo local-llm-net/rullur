@@ -29,3 +29,7 @@ rocm = []
 name = "rocm_benchmarks"
 harness = false
 required-features = ["rocm"]
+
+[[example]]
+name = "flash_attention_demo"
+required-features = ["rocm"]

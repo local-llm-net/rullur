@@ -3,6 +3,7 @@
 use crate::{CudaBuffer, CudaResult, check_cuda_error};
 use std::ptr;
 
+#[cfg(feature = "cuda")]
 #[link(name = "awq_kernels", kind = "static")]
 extern "C" {
     fn awq_dequantize_int4_cuda(
@@ -43,11 +44,13 @@ extern "C" {
 }
 
 /// AWQ Dequantization
+#[cfg(feature = "cuda")]
 pub struct AwqDequantize {
     bits: u8,
     group_size: usize,
 }
 
+#[cfg(feature = "cuda")]
 impl AwqDequantize {
     pub fn new(bits: u8, group_size: usize) -> Self {
         assert!(bits == 4 || bits == 8, "AWQ only supports 4 or 8 bits");
@@ -97,12 +100,14 @@ impl AwqDequantize {
 }
 
 /// Fused AWQ GEMM
+#[cfg(feature = "cuda")]
 pub struct AwqGemm {
     bits: u8,
     group_size: usize,
     use_tiled: bool,
 }
 
+#[cfg(feature = "cuda")]
 impl AwqGemm {
     pub fn new(bits: u8, group_size: usize, use_tiled: bool) -> Self {
         assert!(bits == 4 || bits == 8, "AWQ only supports 4 or 8 bits");
@@ -155,7 +160,7 @@ impl AwqGemm {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "cuda"))]
 mod tests {
     use super::*;
 

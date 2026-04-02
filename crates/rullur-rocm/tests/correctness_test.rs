@@ -1,3 +1,4 @@
+#![cfg(feature = "rocm")]
 //! Correctness Tests: ROCm vs CPU
 //!
 //! Validates that ROCm kernels produce correct results by comparing

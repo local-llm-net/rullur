@@ -2,6 +2,11 @@ use std::env;
 use std::path::PathBuf;
 
 fn main() {
+    // Only build CUDA code if cuda feature is enabled
+    if cfg!(not(feature = "cuda")) {
+        return;
+    }
+
     // Only build CUDA code if CUDA is available
     if !has_cuda() {
         println!("cargo:warning=CUDA not found, skipping CUDA build");

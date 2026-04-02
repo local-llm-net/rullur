@@ -23,6 +23,8 @@ rullur-core = { path = "../rullur-core" }
 rullur-model-loader = { path = "../rullur-model-loader" }
 rullur-cpu = { path = "../rullur-cpu" }
 rullur-executor = { path = "../rullur-executor" }
+rullur-api = { path = "../rullur-api", default-features = false }
+rullur-metal = { path = "../rullur-metal", optional = true }
 
 # HuggingFace Hub
 hf-hub = { workspace = true }
@@ -49,3 +51,14 @@ dirs = "5.0"
 
 # HTTP client for direct downloads (fallback for hf-hub)
 ureq = "2.9"
+
+# Logging (for serve command)
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
+
+[features]
+default = ["jemalloc"]
+cuda = ["rullur-api/cuda"]
+metal = ["rullur-metal", "rullur-api/metal"]
+jemalloc = ["rullur-api/jemalloc"]
+mimalloc = ["rullur-api/mimalloc"]

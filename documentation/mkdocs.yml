@@ -57,9 +57,16 @@ nav:
     - Quick Start: getting-started/quick-start.md
     - Configuration: getting-started/configuration.md
     - First Request: getting-started/first-request.md
+  - Architecture:
+    - architecture/index.md
+    - Micro-Op Pipeline: architecture/micro-op-pipeline.md
+    - Crate Map: architecture/crate-map.md
+    - Computation Graphs: architecture/computation-graphs.md
   - User Guide:
     - user-guide/index.md
-    - Running the Server: user-guide/running-server.md
+    - CLI Reference: user-guide/cli.md
+    - Running Inference: user-guide/running-inference.md
+    - Serving Models: user-guide/serving-models.md
     - Model Management: user-guide/model-management.md
     - API Reference: user-guide/api-reference.md
     - Streaming: user-guide/streaming.md
@@ -71,6 +78,18 @@ nav:
     - Model Formats: models/model-formats.md
     - Quantization: models/quantization.md
     - LoRA Adapters: models/lora-adapters.md
+  - Extending Rullur:
+    - extending/index.md
+    - Adding Models: extending/adding-models.md
+    - Adding Backend Ops: extending/adding-backend-ops.md
+    - Adding Quantization: extending/adding-quantization.md
+    - Micro-Op Reference: extending/micro-op-reference.md
+  - Comparison:
+    - comparison/index.md
+    - vs vLLM: comparison/vs-vllm.md
+    - vs SGLang: comparison/vs-sglang.md
+    - vs Modular MAX: comparison/vs-modular-max.md
+    - Feature Matrix: comparison/feature-matrix.md
   - Deployment:
     - deployment/index.md
     - Docker: deployment/docker.md
@@ -89,7 +108,6 @@ nav:
     - Tuning Guide: performance/tuning.md
     - Benchmarks: performance/benchmarks.md
   - Reference:
-    - CLI: reference/cli.md
     - Configuration: reference/config.md
     - Environment Variables: reference/environment.md
   - Troubleshooting: troubleshooting.md

@@ -6,6 +6,7 @@
 //! - Audio operations (Conv1D, mel filterbank)
 //! - Perceiver resampler (cross-attention, GELU)
 
+#[cfg(feature = "rocm")]
 use crate::hip_context::HipDeviceMemory;
 use std::ptr;
 
@@ -32,6 +33,7 @@ impl std::error::Error for HipOpError {}
 pub type HipOpResult<T> = Result<T, HipOpError>;
 
 // External C interface to HIP kernels
+#[cfg(feature = "rocm")]
 #[link(name = "new_ops_hip", kind = "static")]
 extern "C" {
     fn awq_dequantize_int4_hip(
@@ -131,11 +133,13 @@ extern "C" {
 // AWQ OPERATIONS
 // ==========================================
 
+#[cfg(feature = "rocm")]
 /// AWQ INT4 Dequantization (HIP)
 pub struct AwqDequantizeHip {
     group_size: usize,
 }
 
+#[cfg(feature = "rocm")]
 impl AwqDequantizeHip {
     pub fn new(group_size: usize) -> Self {
         Self { group_size }
@@ -172,11 +176,13 @@ impl AwqDequantizeHip {
     }
 }
 
+#[cfg(feature = "rocm")]
 /// Fused AWQ GEMM (HIP)
 pub struct AwqGemmHip {
     group_size: usize,
 }
 
+#[cfg(feature = "rocm")]
 impl AwqGemmHip {
     pub fn new(group_size: usize) -> Self {
         Self { group_size }
@@ -221,12 +227,14 @@ impl AwqGemmHip {
 // VISION OPERATIONS
 // ==========================================
 
+#[cfg(feature = "rocm")]
 /// Patch Embedding (HIP)
 pub struct PatchEmbedHip {
     patch_size: usize,
     hidden_dim: usize,
 }
 
+#[cfg(feature = "rocm")]
 impl PatchEmbedHip {
     pub fn new(patch_size: usize, hidden_dim: usize) -> Self {
         Self {
@@ -265,6 +273,7 @@ impl PatchEmbedHip {
     }
 }
 
+#[cfg(feature = "rocm")]
 /// 2D Convolution (HIP)
 pub struct Conv2dHip {
     kernel_h: usize,
@@ -273,6 +282,7 @@ pub struct Conv2dHip {
     padding: usize,
 }
 
+#[cfg(feature = "rocm")]
 impl Conv2dHip {
     pub fn new(kernel_h: usize, kernel_w: usize, stride: usize, padding: usize) -> Self {
         Self {
@@ -331,6 +341,7 @@ impl Conv2dHip {
 // AUDIO OPERATIONS
 // ==========================================
 
+#[cfg(feature = "rocm")]
 /// 1D Convolution (HIP)
 pub struct Conv1dHip {
     kernel_size: usize,
@@ -338,6 +349,7 @@ pub struct Conv1dHip {
     padding: usize,
 }
 
+#[cfg(feature = "rocm")]
 impl Conv1dHip {
     pub fn new(kernel_size: usize, stride: usize, padding: usize) -> Self {
         Self {
@@ -390,11 +402,13 @@ impl Conv1dHip {
 // PERCEIVER OPERATIONS
 // ==========================================
 
+#[cfg(feature = "rocm")]
 /// Perceiver Cross-Attention (HIP)
 pub struct PerceiverCrossAttentionHip {
     num_heads: usize,
 }
 
+#[cfg(feature = "rocm")]
 impl PerceiverCrossAttentionHip {
     pub fn new(num_heads: usize) -> Self {
         Self { num_heads }
@@ -431,9 +445,11 @@ impl PerceiverCrossAttentionHip {
     }
 }
 
+#[cfg(feature = "rocm")]
 /// GELU Activation (HIP)
 pub struct GeluHip;
 
+#[cfg(feature = "rocm")]
 impl GeluHip {
     pub fn new() -> Self {
         Self
@@ -459,13 +475,14 @@ impl GeluHip {
     }
 }
 
+#[cfg(feature = "rocm")]
 impl Default for GeluHip {
     fn default() -> Self {
         Self::new()
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rocm"))]
 mod tests {
     use super::*;
 

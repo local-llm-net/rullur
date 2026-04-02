@@ -5,9 +5,14 @@
 //!
 //! Performance: 8-16x faster than regular CUDA cores for matrix operations.
 
+#[cfg(feature = "cuda")]
 use crate::{CudaBuffer, CudaResult, check_cuda_error, CudaError};
+#[cfg(not(feature = "cuda"))]
+use crate::CudaError;
+#[cfg(feature = "cuda")]
 use std::ptr;
 
+#[cfg(feature = "cuda")]
 #[link(name = "tensor_cores", kind = "static")]
 extern "C" {
     fn tensor_core_gemm_fp16(
@@ -59,6 +64,7 @@ pub enum TensorCoreCapability {
 
 impl TensorCoreCapability {
     /// Detect tensor core capability
+    #[cfg(feature = "cuda")]
     pub fn detect() -> Self {
         unsafe {
             let cc = check_tensor_core_support();
@@ -72,6 +78,12 @@ impl TensorCoreCapability {
                 _ => Self::None,
             }
         }
+    }
+
+    /// Detect tensor core capability (no CUDA)
+    #[cfg(not(feature = "cuda"))]
+    pub fn detect() -> Self {
+        Self::None
     }
 
     /// Check if tensor cores are available
@@ -111,11 +123,13 @@ impl TensorCoreCapability {
 /// Computes: C = alpha * A @ B + beta * C
 ///
 /// Uses FP16 inputs with FP32 accumulation for numerical stability.
+#[cfg(feature = "cuda")]
 pub struct TensorCoreGemm {
     capability: TensorCoreCapability,
     use_tiled: bool,
 }
 
+#[cfg(feature = "cuda")]
 impl TensorCoreGemm {
     /// Create new Tensor Core GEMM operator
     ///
@@ -195,10 +209,12 @@ impl TensorCoreGemm {
 /// Computes: C = GELU(alpha * A @ B + bias)
 ///
 /// Fuses three operations into one kernel for better performance.
+#[cfg(feature = "cuda")]
 pub struct TensorCoreGemmBiasGelu {
     capability: TensorCoreCapability,
 }
 
+#[cfg(feature = "cuda")]
 impl TensorCoreGemmBiasGelu {
     /// Create new fused operator
     pub fn new() -> CudaResult<Self> {
@@ -259,6 +275,7 @@ impl TensorCoreGemmBiasGelu {
     }
 }
 
+#[cfg(feature = "cuda")]
 impl Default for TensorCoreGemmBiasGelu {
     fn default() -> Self {
         Self::new().expect("Tensor Cores not available")
@@ -266,6 +283,7 @@ impl Default for TensorCoreGemmBiasGelu {
 }
 
 /// Initialize and detect tensor cores
+#[cfg(feature = "cuda")]
 pub fn init_tensor_cores() {
     let capability = TensorCoreCapability::detect();
 
@@ -280,7 +298,7 @@ pub fn init_tensor_cores() {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "cuda"))]
 mod tests {
     use super::*;
 

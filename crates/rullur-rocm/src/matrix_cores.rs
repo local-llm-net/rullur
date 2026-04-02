@@ -5,6 +5,7 @@
 //!
 //! Performance: 8-12x faster than regular compute units for matrix operations.
 
+#[cfg(feature = "rocm")]
 use crate::hip_context::HipDeviceMemory;
 use std::ptr;
 
@@ -30,6 +31,7 @@ impl std::error::Error for MfmaError {}
 
 pub type MfmaResult<T> = Result<T, MfmaError>;
 
+#[cfg(feature = "rocm")]
 #[link(name = "matrix_cores_hip", kind = "static")]
 extern "C" {
     fn mfma_gemm_fp16_hip(
@@ -80,17 +82,20 @@ pub enum MfmaCapability {
 impl MfmaCapability {
     /// Detect MFMA capability
     pub fn detect() -> Self {
+        #[cfg(feature = "rocm")]
         unsafe {
             let arch = check_mfma_support();
-            match arch {
+            return match arch {
                 942 => Self::MI300,
                 941 => Self::MI300A,
                 940 => Self::MI300X,
                 90 => Self::MI200,
                 908 => Self::MI100,
                 _ => Self::None,
-            }
+            };
         }
+        #[cfg(not(feature = "rocm"))]
+        Self::None
     }
 
     /// Check if MFMA is available
@@ -133,6 +138,7 @@ impl MfmaCapability {
     }
 }
 
+#[cfg(feature = "rocm")]
 /// AMD Matrix Core GEMM operator
 ///
 /// Computes: C = alpha * A @ B + beta * C
@@ -143,6 +149,7 @@ pub struct MfmaGemm {
     use_tiled: bool,
 }
 
+#[cfg(feature = "rocm")]
 impl MfmaGemm {
     /// Create new MFMA GEMM operator
     ///
@@ -218,6 +225,7 @@ impl MfmaGemm {
     }
 }
 
+#[cfg(feature = "rocm")]
 /// Fused MFMA GEMM + Bias + GELU
 ///
 /// Computes: C = GELU(alpha * A @ B + bias)
@@ -225,6 +233,7 @@ pub struct MfmaGemmBiasGelu {
     capability: MfmaCapability,
 }
 
+#[cfg(feature = "rocm")]
 impl MfmaGemmBiasGelu {
     /// Create new fused operator
     pub fn new() -> MfmaResult<Self> {
@@ -278,12 +287,14 @@ impl MfmaGemmBiasGelu {
     }
 }
 
+#[cfg(feature = "rocm")]
 impl Default for MfmaGemmBiasGelu {
     fn default() -> Self {
         Self::new().expect("Matrix Cores not available")
     }
 }
 
+#[cfg(feature = "rocm")]
 /// Initialize and detect matrix cores
 pub fn init_matrix_cores() {
     let capability = MfmaCapability::detect();
@@ -300,7 +311,7 @@ pub fn init_matrix_cores() {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rocm"))]
 mod tests {
     use super::*;
 

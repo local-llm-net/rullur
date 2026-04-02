@@ -256,6 +256,8 @@ impl ModelConfig {
             "cpu" => BackendSelection::Cpu,
             #[cfg(feature = "cuda")]
             "cuda" => BackendSelection::Cuda,
+            #[cfg(feature = "metal")]
+            "metal" => BackendSelection::Metal,
             "auto" => BackendSelection::Auto,
             _ => {
                 tracing::warn!(
@@ -377,6 +379,11 @@ impl ModelLoader {
                 CudaBackend::new()
                     .map(|b| Arc::new(b) as Arc<dyn Backend>)
                     .map_err(|e| ApiError::Internal(format!("Failed to create CUDA backend: {}", e)))
+            }
+            #[cfg(feature = "metal")]
+            BackendSelection::Metal => {
+                tracing::info!("Metal backend selected, using CPU backend (Metal integration pending)");
+                Ok(Arc::new(CpuBackend::new()) as Arc<dyn Backend>)
             }
             BackendSelection::Auto => {
                 #[cfg(feature = "cuda")]

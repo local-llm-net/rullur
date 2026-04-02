@@ -10,6 +10,7 @@ pub type RocblasHandle = *mut c_void;
 // Flash Attention
 // ============================================================================
 
+#[cfg(feature = "rocm")]
 extern "C" {
     pub fn launch_flash_attention_fp32(
         q: *const c_float,
@@ -44,6 +45,7 @@ extern "C" {
 // Fused Kernels
 // ============================================================================
 
+#[cfg(feature = "rocm")]
 extern "C" {
     pub fn gemm_bias_gelu_fp32(
         handle: RocblasHandle,
@@ -107,6 +109,7 @@ extern "C" {
 // RoPE
 // ============================================================================
 
+#[cfg(feature = "rocm")]
 extern "C" {
     pub fn launch_rope_forward_fp32(
         input: *const c_float,
@@ -169,6 +172,7 @@ extern "C" {
 // INT8 GEMM
 // ============================================================================
 
+#[cfg(feature = "rocm")]
 extern "C" {
     pub fn launch_int8_gemm_fp32(
         a: *const c_float,
@@ -241,6 +245,7 @@ pub enum HipError {
     UnknownError = 999,
 }
 
+#[cfg(feature = "rocm")]
 #[link(name = "amdhip64")]
 extern "C" {
     pub fn hipMalloc(ptr: *mut *mut c_void, size: usize) -> HipError;
@@ -307,6 +312,7 @@ pub enum RocblasOperation {
     ConjugateTranspose = 113,
 }
 
+#[cfg(feature = "rocm")]
 #[link(name = "rocblas")]
 extern "C" {
     pub fn rocblas_create_handle(handle: *mut RocblasHandle) -> RocblasStatus;

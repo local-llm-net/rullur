@@ -18,6 +18,7 @@ pub struct CublasHandle {
 pub type CudaStreamT = *mut CudaStream;
 pub type CublasHandleT = *mut CublasHandle;
 
+#[cfg(feature = "cuda")]
 extern "C" {
     // ========================================================================
     // Flash Attention

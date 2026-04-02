@@ -1,6 +1,6 @@
 # Model Management
 
-This guide covers loading, configuring, and managing models in Rullur.
+This guide covers downloading, converting, inspecting, and managing models in Rullur.
 
 ## Supported Models
 
@@ -51,20 +51,25 @@ Rullur supports 32 model architectures across multiple categories:
 
 ## Downloading Models
 
-### From HuggingFace
+### Using the Rullur CLI
+
+The `rullur download` command downloads models directly from HuggingFace Hub:
 
 ```bash
-# Install huggingface-cli
-pip install huggingface_hub
+# List recommended small models for testing
+rullur download --list
 
-# Download a model
-huggingface-cli download meta-llama/Llama-2-7b-hf \
-    --local-dir ./models/llama-2-7b
+# Download a model (saved to ~/.cache/rullur/models/<model_name>)
+rullur download HuggingFaceTB/SmolLM2-135M
 
 # Download TinyLlama for testing
-huggingface-cli download TinyLlama/TinyLlama-1.1B-Chat-v1.0 \
-    --local-dir ./models/tinyllama
+rullur download TinyLlama/TinyLlama-1.1B-Chat-v1.0
+
+# Download to a custom directory
+rullur download meta-llama/Llama-2-7b-hf -o ./models/llama-2-7b
 ```
+
+By default, models are stored in `~/.cache/rullur/models/<model_name>`. Use the `-o` flag to specify a different output directory.
 
 ### Model Requirements
 
@@ -144,6 +149,57 @@ path = "./models/llama-2-7b"
 format = "pytorch"
 ```
 
+### Converting to Rullur Format
+
+Use `rullur convert` to convert models to Rullur's native `.rullur` format for optimized loading:
+
+```bash
+# Convert SafeTensors to Rullur format
+rullur convert -i ./models/llama-2-7b/model.safetensors -o ./models/llama-2-7b.rullur
+
+# Convert with INT4 quantization
+rullur convert -i ./models/llama-2-7b/model.safetensors -o ./models/llama-2-7b-int4.rullur -q int4
+
+# Convert with verbose progress
+rullur convert -i ./models/mistral-7b/model.safetensors -o ./models/mistral-7b.rullur -v
+```
+
+Available quantization options for `--quantize` (`-q`):
+
+| Method | Description |
+|--------|-------------|
+| `int8` | 8-bit integer quantization. Good balance of size and quality. |
+| `int4` | 4-bit integer quantization. Smaller, with moderate quality loss. |
+| `nf4` | 4-bit NormalFloat quantization. Better quality than INT4 at the same size. |
+
+### Inspecting Model Files
+
+Use `rullur info` to view metadata and structure information for `.rullur` files:
+
+```bash
+rullur info ./models/llama-2-7b.rullur
+```
+
+### Validating Model Files
+
+Use `rullur validate` to verify the integrity of `.rullur` files after download or conversion:
+
+```bash
+rullur validate ./models/llama-2-7b.rullur
+```
+
+### Benchmarking Load Performance
+
+Use `rullur benchmark` to measure loading speed:
+
+```bash
+# Default: 100 iterations
+rullur benchmark ./models/llama-2-7b.rullur
+
+# Custom iteration count
+rullur benchmark ./models/llama-2-7b.rullur -i 50
+```
+
 ---
 
 ## Model Size Considerations
@@ -165,7 +221,7 @@ Memory also depends on batch size and sequence length:
 
 ```
 Total Memory = Model Weights + KV Cache
-KV Cache = batch_size × max_seq_len × num_layers × hidden_dim × 2
+KV Cache = batch_size x max_seq_len x num_layers x hidden_dim x 2
 ```
 
 ---
@@ -197,6 +253,20 @@ group_size = 128
 [quantization]
 type = "awq"
 bits = 4
+```
+
+### Converting with Quantization
+
+You can also apply quantization during format conversion using the CLI:
+
+```bash
+# Convert and quantize to INT8
+rullur convert -i ./models/llama-2-7b/model.safetensors \
+    -o ./models/llama-2-7b-int8.rullur -q int8
+
+# Convert and quantize to NF4
+rullur convert -i ./models/llama-2-7b/model.safetensors \
+    -o ./models/llama-2-7b-nf4.rullur -q nf4
 ```
 
 See [Quantization Guide](../models/quantization.md) for details.
@@ -253,7 +323,7 @@ num_threads = 8         # CPU threads for inference
 
 ## Model Listing
 
-Check available models via API:
+Check available models via the API when running `rullur serve`:
 
 ```bash
 curl http://localhost:8000/v1/models
@@ -299,7 +369,7 @@ architecture = "mistral"
 
 ### 3. Consider Quantization
 
-For limited VRAM, use GPTQ or AWQ quantized models.
+For limited VRAM, use GPTQ or AWQ quantized models, or convert with `rullur convert -q int4`.
 
 ### 4. Set Appropriate Sequence Length
 
@@ -309,6 +379,15 @@ Don't set `max_seq_len` higher than needed:
 [runtime]
 max_seq_len = 2048      # Good for most use cases
 # max_seq_len = 8192    # Only if needed, uses more memory
+```
+
+### 5. Validate After Conversion
+
+Always validate `.rullur` files after conversion to catch corruption early:
+
+```bash
+rullur convert -i model.safetensors -o model.rullur -q int4
+rullur validate model.rullur
 ```
 
 ---
@@ -324,6 +403,7 @@ Error: Model not found
 - Verify `weights.path` exists
 - Check file permissions
 - Ensure SafeTensors files are present
+- If using `rullur download`, check `~/.cache/rullur/models/` for the downloaded model
 
 ### Architecture mismatch
 
@@ -333,6 +413,7 @@ Error: Unexpected model architecture
 
 - Verify `architecture` matches the model
 - Check model's `config.json` for architecture hints
+- Use `rullur info` on `.rullur` files to confirm the stored architecture
 
 ### Out of memory
 
@@ -340,10 +421,20 @@ Error: Unexpected model architecture
 Error: CUDA out of memory
 ```
 
-- Use quantized model (GPTQ/AWQ)
+- Use quantized model (GPTQ/AWQ) or convert with `rullur convert -q int4`
 - Reduce `max_batch_size`
 - Reduce `max_seq_len`
 - Use smaller model
+
+### Conversion failures
+
+```
+Error: Failed to convert model
+```
+
+- Ensure the input file exists and is not corrupted
+- Use `-v` for detailed error output: `rullur convert -i input -o output -v`
+- Validate the source file format is supported (SafeTensors, GGUF, PyTorch)
 
 ---
 
@@ -352,3 +443,6 @@ Error: CUDA out of memory
 - [Supported Models](../models/supported-models.md) - Full architecture list
 - [Quantization](../models/quantization.md) - Reduce memory usage
 - [LoRA Adapters](../models/lora-adapters.md) - Fine-tuning
+- [CLI Reference](cli.md) - Complete command-line reference
+- [Running Inference](running-inference.md) - Local text generation
+- [Serving Models](serving-models.md) - Deploy as an HTTP API

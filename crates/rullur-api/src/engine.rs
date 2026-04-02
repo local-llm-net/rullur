@@ -139,8 +139,15 @@ impl InferenceEngine {
                 Ok(Arc::new(CudaBackend::new()
                     .map_err(|e| ApiError::Internal(format!("Failed to create CUDA backend: {}", e)))?) as Arc<dyn Backend>)
             }
+            #[cfg(feature = "metal")]
+            BackendSelection::Metal => {
+                // Metal backend is only available on macOS
+                // For now, fall back to CPU since MetalBackend doesn't impl Backend trait yet
+                tracing::info!("Metal backend selected, using CPU backend (Metal integration pending)");
+                Ok(Arc::new(CpuBackend::new()) as Arc<dyn Backend>)
+            }
             BackendSelection::Auto => {
-                // Try CUDA first, fall back to CPU
+                // Try CUDA first, then Metal, fall back to CPU
                 #[cfg(feature = "cuda")]
                 {
                     use rullur_cuda::CudaBackend;
