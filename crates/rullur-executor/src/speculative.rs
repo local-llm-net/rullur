@@ -191,19 +191,19 @@ impl SpeculativeGenerator {
                 // Speculative decoding round
                 let n_spec = self.get_speculation_count();
 
-                let result = self.speculative_round(
-                    &tokens,
-                    n_spec,
-                    sampling_strategy,
-                    stop_tokens,
-                )?;
+                let result =
+                    self.speculative_round(&tokens, n_spec, sampling_strategy, stop_tokens)?;
 
                 // Add accepted tokens
                 tokens.extend_from_slice(&result.accepted_tokens);
                 generated += result.accepted_tokens.len();
 
                 // Check for stop token
-                if result.accepted_tokens.iter().any(|t| stop_tokens.contains(t)) {
+                if result
+                    .accepted_tokens
+                    .iter()
+                    .any(|t| stop_tokens.contains(t))
+                {
                     break;
                 }
             } else {
@@ -296,7 +296,8 @@ impl SpeculativeGenerator {
                 for _ in 0..n_tokens {
                     let token = ((context.len() + tokens.len()) % 1000) as u32;
                     tokens.push(token);
-                    let prob_dist = vec![1.0 / self.config.vocab_size as f32; self.config.vocab_size];
+                    let prob_dist =
+                        vec![1.0 / self.config.vocab_size as f32; self.config.vocab_size];
                     probs.push(prob_dist);
                 }
                 return Ok(DraftResult { tokens, probs });
@@ -436,8 +437,7 @@ impl SpeculativeGenerator {
     /// Run target model forward pass for one token
     fn forward_step_target(&self, token_id: u32) -> Result<Vec<f32>> {
         // Convert token ID to bytes for session input
-        let token_f32 = token_id as f32;
-        let token_bytes = token_f32.to_le_bytes().to_vec();
+        let token_bytes = token_id.to_le_bytes().to_vec();
 
         // Set token as input
         self.target_session.set_input(0, &token_bytes)?;
@@ -461,13 +461,13 @@ impl SpeculativeGenerator {
 
     /// Run draft model forward pass for one token
     fn forward_step_draft(&self, token_id: u32) -> Result<Vec<f32>> {
-        let draft_session = self.draft_session.as_ref().ok_or_else(|| {
-            RullurError::InvalidRequest("No draft session available".to_string())
-        })?;
+        let draft_session = self
+            .draft_session
+            .as_ref()
+            .ok_or_else(|| RullurError::InvalidRequest("No draft session available".to_string()))?;
 
         // Convert token ID to bytes for session input
-        let token_f32 = token_id as f32;
-        let token_bytes = token_f32.to_le_bytes().to_vec();
+        let token_bytes = token_id.to_le_bytes().to_vec();
 
         // Set token as input
         draft_session.set_input(0, &token_bytes)?;

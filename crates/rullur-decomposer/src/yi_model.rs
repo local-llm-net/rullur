@@ -227,7 +227,8 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-        };
+tie_word_embeddings: false,
+eos_token_id: None,        };
 
         let model = YiModel::new(metadata);
         let mut builder = GraphBuilder::new();

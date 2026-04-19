@@ -7,7 +7,6 @@ pub mod session;
 pub mod sampling;
 pub mod kv_cache;
 pub mod memory_pool;
-pub mod paged_kv_cache;
 pub mod zero_alloc_executor;
 pub mod backend_manager;
 pub mod backend_detection;
@@ -25,11 +24,11 @@ pub mod structured_generation;
 pub mod serving_engine;
 
 pub use executor::Executor;
-pub use session::InferenceSession;
+pub use session::{InferenceSession, AttentionOpInfo, AttentionType, DecodeSnapshot};
 pub use sampling::{sample_token, SamplingStrategy};
 pub use kv_cache::{KVCache, LayerCache};
 pub use memory_pool::{MemoryPoolManager, PoolType, BlockHandle, PoolStats};
-pub use paged_kv_cache::{PagedKVCache, PagedKVCacheStats, DEFAULT_BLOCK_SIZE};
+pub use paged_attention::{PagedKVCache, CacheConfig};
 pub use zero_alloc_executor::{ZeroAllocExecutor, ZeroAllocStats};
 pub use backend_manager::{BackendRegistry, BackendContext, BackendCapabilities, MemoryStats};
 pub use generator::{GenerationConfig, GenerationStats, TextGenerator};
@@ -55,5 +54,6 @@ pub use structured_generation::{
 pub use serving_engine::{
     ServingEngine, ServingConfig, GenerationParams, GenerationOutput,
     StopReason as ServingStopReason, StreamToken as ServingStreamToken, EngineStats,
-    ServableModel, Tokenizer as ServingTokenizer,
+    ServableModel,
 };
+pub use paged_attention::radix_cache::RadixStats;

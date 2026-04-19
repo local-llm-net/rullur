@@ -10,7 +10,7 @@
 //!
 //! For CUDA implementation, see `rullur-cuda/src/flash_attention_v2.rs`
 
-use ndarray::{Array2, s};
+use ndarray::{s, Array2};
 use rullur_core::{Result, RullurError};
 
 /// Flash Attention configuration
@@ -98,7 +98,7 @@ fn flash_attention_online_softmax(
     // Initialize output and running statistics for each query position
     let mut output = Array2::zeros((seq_len, head_dim));
     let mut m_running = vec![f32::NEG_INFINITY; seq_len]; // Running max for numerical stability
-    let mut l_running = vec![0.0f32; seq_len];            // Running sum of exp(scores - max)
+    let mut l_running = vec![0.0f32; seq_len]; // Running sum of exp(scores - max)
 
     // Number of K/V blocks to process
     let num_kv_blocks = (seq_len + block_size - 1) / block_size;
@@ -193,7 +193,7 @@ fn flash_attention_online_softmax(
 /// # Returns
 /// Output tensor [batch, num_heads, seq_len, head_dim]
 pub fn flash_attention_multi_head(
-    queries: &[Array2<f32>],  // One per head
+    queries: &[Array2<f32>], // One per head
     keys: &[Array2<f32>],
     values: &[Array2<f32>],
     config: FlashAttentionConfig,
@@ -220,9 +220,9 @@ pub fn flash_attention_multi_head(
 /// Supports different numbers of Q heads and KV heads.
 /// Each KV head is shared by (num_q_heads / num_kv_heads) Q heads.
 pub fn flash_attention_gqa(
-    queries: &[Array2<f32>],   // [num_q_heads] arrays of [seq_len, head_dim]
-    keys: &[Array2<f32>],      // [num_kv_heads] arrays
-    values: &[Array2<f32>],    // [num_kv_heads] arrays
+    queries: &[Array2<f32>], // [num_q_heads] arrays of [seq_len, head_dim]
+    keys: &[Array2<f32>],    // [num_kv_heads] arrays
+    values: &[Array2<f32>],  // [num_kv_heads] arrays
     config: FlashAttentionConfig,
 ) -> Result<Vec<Array2<f32>>> {
     let num_q_heads = queries.len();
@@ -245,12 +245,8 @@ pub fn flash_attention_gqa(
 
     for q_head in 0..num_q_heads {
         let kv_head = q_head / heads_per_group;
-        let output = flash_attention_forward(
-            &queries[q_head],
-            &keys[kv_head],
-            &values[kv_head],
-            config,
-        )?;
+        let output =
+            flash_attention_forward(&queries[q_head], &keys[kv_head], &values[kv_head], config)?;
         outputs.push(output);
     }
 
@@ -317,15 +313,9 @@ mod tests {
         let head_dim = 4;
         let scale = 1.0 / (head_dim as f32).sqrt();
 
-        let query = Array2::from_shape_fn((seq_len, head_dim), |(i, j)| {
-            (i + j) as f32 * 0.1
-        });
-        let key = Array2::from_shape_fn((seq_len, head_dim), |(i, j)| {
-            (i + j) as f32 * 0.1
-        });
-        let value = Array2::from_shape_fn((seq_len, head_dim), |(i, j)| {
-            (i as f32 + j as f32)
-        });
+        let query = Array2::from_shape_fn((seq_len, head_dim), |(i, j)| (i + j) as f32 * 0.1);
+        let key = Array2::from_shape_fn((seq_len, head_dim), |(i, j)| (i + j) as f32 * 0.1);
+        let value = Array2::from_shape_fn((seq_len, head_dim), |(i, j)| (i as f32 + j as f32));
 
         let config = FlashAttentionConfig {
             block_size: 4,
@@ -412,12 +402,9 @@ mod tests {
         let head_dim = 4;
         let scale = 1.0 / (head_dim as f32).sqrt();
 
-        let query = Array2::from_shape_fn((seq_len, head_dim), |(i, j)| {
-            ((i + j) % 5) as f32 / 5.0
-        });
-        let key = Array2::from_shape_fn((seq_len, head_dim), |(i, j)| {
-            ((i * 2 + j) % 7) as f32 / 7.0
-        });
+        let query = Array2::from_shape_fn((seq_len, head_dim), |(i, j)| ((i + j) % 5) as f32 / 5.0);
+        let key =
+            Array2::from_shape_fn((seq_len, head_dim), |(i, j)| ((i * 2 + j) % 7) as f32 / 7.0);
         let value = Array2::from_shape_fn((seq_len, head_dim), |(i, j)| {
             ((i + j * 3) % 11) as f32 / 11.0
         });

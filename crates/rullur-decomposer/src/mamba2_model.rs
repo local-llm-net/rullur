@@ -214,7 +214,8 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-        };
+tie_word_embeddings: false,
+eos_token_id: None,        };
 
         let model = Mamba2Model::new(metadata);
         let mut builder = GraphBuilder::new();

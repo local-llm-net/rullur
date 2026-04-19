@@ -95,7 +95,10 @@ impl MptDecomposer {
         let v = builder.alloc_tensor(v_shape);
 
         builder.add_op(
-            MicroOpType::Split { axis: 2, num_splits: 3 },
+            MicroOpType::Split {
+                axis: 2,
+                num_splits: 3,
+            },
             vec![qkv],
             vec![q, k, v],
             (batch_size * seq_len * 3 * hidden) as u64,
@@ -122,8 +125,8 @@ impl MptDecomposer {
         builder.add_op(
             MicroOpType::FusedQKVAttention {
                 num_heads,
-                num_kv_heads: num_heads,
-                head_dim,
+                num_kv_heads: Some(num_heads), // MPT uses MHA
+                head_dim: Some(head_dim),
                 seq_len,
                 use_alibi: true,
             },
@@ -350,7 +353,8 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-        }
+tie_word_embeddings: false,
+eos_token_id: None,        }
     }
 
     #[test]
@@ -373,11 +377,7 @@ mod tests {
         let out_proj = builder.alloc_tensor(out_proj_shape);
 
         let _output = decomposer
-            .decompose_attention(
-                &mut builder,
-                input, wqkv, out_proj,
-                batch_size, seq_len,
-            )
+            .decompose_attention(&mut builder, input, wqkv, out_proj, batch_size, seq_len)
             .unwrap();
 
         // Should have: 1 GEMM (QKV) + 1 SplitQKV + 1 ALiBi + 1 Attention + 1 GEMM (out) = 5 ops
@@ -407,8 +407,11 @@ mod tests {
         let _output = decomposer
             .decompose_mlp(
                 &mut builder,
-                input, up_weight, down_weight,
-                batch_size, seq_len,
+                input,
+                up_weight,
+                down_weight,
+                batch_size,
+                seq_len,
             )
             .unwrap();
 
@@ -438,7 +441,8 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-        };
+tie_word_embeddings: false,
+eos_token_id: None,        };
 
         let decomposer = MptDecomposer::new(metadata.clone());
 
@@ -456,11 +460,15 @@ mod tests {
         // Allocate layer weights
         let weights = MptLayerWeights {
             norm_1_weight: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-            wqkv_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, 3 * hidden], DataType::F32)),
-            out_proj_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
+            wqkv_weight: builder
+                .alloc_tensor(TensorShape::new(vec![hidden, 3 * hidden], DataType::F32)),
+            out_proj_weight: builder
+                .alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
             norm_2_weight: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-            ffn_up_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
-            ffn_down_weight: builder.alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
+            ffn_up_weight: builder
+                .alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
+            ffn_down_weight: builder
+                .alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
         };
 
         let _output = decomposer

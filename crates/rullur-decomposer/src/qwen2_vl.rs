@@ -236,10 +236,8 @@ impl Qwen2VLDecomposer {
         let num_patches = num_patches_h * num_patches_w;
 
         // Im2Col for patch extraction
-        let patches_shape = TensorShape::new(
-            vec![batch_size, num_patches, patch_dim],
-            DataType::F32,
-        );
+        let patches_shape =
+            TensorShape::new(vec![batch_size, num_patches, patch_dim], DataType::F32);
         let patches = builder.alloc_tensor(patches_shape);
 
         builder.add_op(
@@ -257,10 +255,7 @@ impl Qwen2VLDecomposer {
         )?;
 
         // Project to hidden dim
-        let embedded_shape = TensorShape::new(
-            vec![batch_size, num_patches, hidden],
-            DataType::F32,
-        );
+        let embedded_shape = TensorShape::new(vec![batch_size, num_patches, hidden], DataType::F32);
         let embedded = builder.alloc_tensor(embedded_shape);
 
         builder.add_op(
@@ -333,8 +328,8 @@ impl Qwen2VLDecomposer {
         builder.add_op(
             MicroOpType::FusedQKVAttention {
                 num_heads,
-                num_kv_heads: num_heads, // Full attention
-                head_dim,
+                num_kv_heads: Some(num_heads), // Full attention
+                head_dim: Some(head_dim),
                 seq_len: num_patches,
                 use_alibi: false,
             },
@@ -384,7 +379,8 @@ impl Qwen2VLDecomposer {
         let intermediate = self.config.vision_config.intermediate_size;
 
         // FC1
-        let fc1_shape = TensorShape::new(vec![batch_size, num_patches, intermediate], DataType::F32);
+        let fc1_shape =
+            TensorShape::new(vec![batch_size, num_patches, intermediate], DataType::F32);
         let fc1 = builder.alloc_tensor(fc1_shape.clone());
 
         builder.add_op(
@@ -544,12 +540,15 @@ impl Qwen2VLDecomposer {
             },
             vec![normed, weights.merger_mlp_fc1_weight],
             vec![fc1],
-            (2 * batch_size * merged_patches * hidden * merge_size * merge_size * output_hidden) as u64,
+            (2 * batch_size * merged_patches * hidden * merge_size * merge_size * output_hidden)
+                as u64,
         )?;
 
         let fc1_biased = builder.alloc_tensor(fc1_shape.clone());
         builder.add_op(
-            MicroOpType::BiasAdd { size: output_hidden },
+            MicroOpType::BiasAdd {
+                size: output_hidden,
+            },
             vec![fc1, weights.merger_mlp_fc1_bias],
             vec![fc1_biased],
             (batch_size * merged_patches * output_hidden) as u64,
@@ -581,7 +580,9 @@ impl Qwen2VLDecomposer {
 
         let output_biased = builder.alloc_tensor(fc1_shape);
         builder.add_op(
-            MicroOpType::BiasAdd { size: output_hidden },
+            MicroOpType::BiasAdd {
+                size: output_hidden,
+            },
             vec![output, weights.merger_mlp_fc2_bias],
             vec![output_biased],
             (batch_size * merged_patches * output_hidden) as u64,

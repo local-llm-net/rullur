@@ -1,6 +1,6 @@
 //! Audio Encoder Operations (CPU implementation)
 
-use ndarray::{Array2, Array3, Array4, ArrayView3, s};
+use ndarray::{s, Array2, Array3, Array4, ArrayView3};
 use rullur_core::{Result, RullurError};
 use std::f32::consts::PI;
 
@@ -268,14 +268,8 @@ mod tests {
 
         let waveform = Array3::zeros((batch, channels, samples));
 
-        let spec = mel_spectrogram(
-            waveform.view(),
-            sample_rate,
-            n_fft,
-            hop_length,
-            n_mels,
-        )
-        .unwrap();
+        let spec =
+            mel_spectrogram(waveform.view(), sample_rate, n_fft, hop_length, n_mels).unwrap();
 
         let n_frames = (samples - n_fft) / hop_length + 1;
         assert_eq!(spec.shape(), &[batch, n_mels, n_frames]);
@@ -313,9 +307,7 @@ mod tests {
         let out_channels = 1;
         let length_in = 10;
 
-        let input = Array3::from_shape_fn((batch, in_channels, length_in), |(_, _, l)| {
-            l as f32
-        });
+        let input = Array3::from_shape_fn((batch, in_channels, length_in), |(_, _, l)| l as f32);
 
         let weight = Array3::ones((out_channels, in_channels, 3));
 

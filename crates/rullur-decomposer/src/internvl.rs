@@ -175,13 +175,12 @@ impl InternVLDecomposer {
         )?;
 
         // Add CLS token and position embeddings
-        let embeddings_shape = TensorShape::new(vec![batch_size, num_patches + 1, hidden], DataType::F32);
+        let embeddings_shape =
+            TensorShape::new(vec![batch_size, num_patches + 1, hidden], DataType::F32);
         let embeddings = builder.alloc_tensor(embeddings_shape);
 
         builder.add_op(
-            MicroOpType::ElementwiseBinary {
-                op: BinaryOp::Add,
-            },
+            MicroOpType::ElementwiseBinary { op: BinaryOp::Add },
             vec![patches, cls_token, pos_embed],
             vec![embeddings],
             (batch_size * (num_patches + 1) * hidden) as u64,
@@ -246,7 +245,8 @@ impl InternVLDecomposer {
                 num_heads,
                 head_dim,
                 seq_len,
-                causal: false, // Bidirectional for vision
+                causal: false,      // Bidirectional for vision
+                num_kv_heads: None, // Standard MHA
             },
             vec![qkv],
             vec![attn_out],
@@ -277,9 +277,7 @@ impl InternVLDecomposer {
         let res1 = builder.alloc_tensor(res1_shape);
 
         builder.add_op(
-            MicroOpType::ElementwiseBinary {
-                op: BinaryOp::Add,
-            },
+            MicroOpType::ElementwiseBinary { op: BinaryOp::Add },
             vec![input, proj_out],
             vec![res1],
             (batch_size * seq_len * hidden) as u64,
@@ -300,7 +298,8 @@ impl InternVLDecomposer {
         )?;
 
         // MLP fc1
-        let fc1_out_shape = TensorShape::new(vec![batch_size, seq_len, intermediate], DataType::F32);
+        let fc1_out_shape =
+            TensorShape::new(vec![batch_size, seq_len, intermediate], DataType::F32);
         let fc1_out = builder.alloc_tensor(fc1_out_shape.clone());
 
         builder.add_op(
@@ -352,9 +351,7 @@ impl InternVLDecomposer {
         let output = builder.alloc_tensor(output_shape);
 
         builder.add_op(
-            MicroOpType::ElementwiseBinary {
-                op: BinaryOp::Add,
-            },
+            MicroOpType::ElementwiseBinary { op: BinaryOp::Add },
             vec![res1, fc2_out],
             vec![output],
             (batch_size * seq_len * hidden) as u64,
@@ -376,7 +373,8 @@ impl InternVLDecomposer {
         let llm_hidden = self.config.llm_hidden;
 
         // First linear layer
-        let linear1_out_shape = TensorShape::new(vec![batch_size, seq_len, llm_hidden], DataType::F32);
+        let linear1_out_shape =
+            TensorShape::new(vec![batch_size, seq_len, llm_hidden], DataType::F32);
         let linear1_out = builder.alloc_tensor(linear1_out_shape.clone());
 
         builder.add_op(
@@ -415,7 +413,8 @@ impl InternVLDecomposer {
         )?;
 
         // Second linear layer
-        let linear2_out_shape = TensorShape::new(vec![batch_size, seq_len, llm_hidden], DataType::F32);
+        let linear2_out_shape =
+            TensorShape::new(vec![batch_size, seq_len, llm_hidden], DataType::F32);
         let linear2_out = builder.alloc_tensor(linear2_out_shape.clone());
 
         builder.add_op(
@@ -473,7 +472,8 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-        }
+tie_word_embeddings: false,
+eos_token_id: None,        }
     }
 
     #[test]
@@ -526,9 +526,15 @@ mod tests {
         let input = builder.alloc_tensor(input_shape);
 
         let weights = InternVLProjectorWeights {
-            linear1_weight: builder.alloc_tensor(TensorShape::new(vec![vision_hidden, llm_hidden], DataType::F32)),
+            linear1_weight: builder.alloc_tensor(TensorShape::new(
+                vec![vision_hidden, llm_hidden],
+                DataType::F32,
+            )),
             linear1_bias: builder.alloc_tensor(TensorShape::new(vec![llm_hidden], DataType::F32)),
-            linear2_weight: builder.alloc_tensor(TensorShape::new(vec![llm_hidden, llm_hidden], DataType::F32)),
+            linear2_weight: builder.alloc_tensor(TensorShape::new(
+                vec![llm_hidden, llm_hidden],
+                DataType::F32,
+            )),
             linear2_bias: builder.alloc_tensor(TensorShape::new(vec![llm_hidden], DataType::F32)),
         };
 

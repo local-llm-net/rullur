@@ -7,7 +7,7 @@
 //! 4. Compare performance
 
 use rullur_format::converters::{convert_safetensors_to_rullur, ConvertOptions};
-use rullur_model_loader::{ModelWeights, ModelMetadata, ModelArchitecture};
+use rullur_model_loader::{ModelArchitecture, ModelMetadata, ModelWeights};
 use std::time::Instant;
 
 fn create_test_safetensors() -> Result<String, Box<dyn std::error::Error>> {
@@ -78,7 +78,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("📦 Step 1: Creating test SafeTensors model...");
     let safetensors_path = create_test_safetensors()?;
     let safetensors_size = std::fs::metadata(&safetensors_path)?.len();
-    println!("   ✓ Created: {} ({} MB)", safetensors_path, safetensors_size / 1_000_000);
+    println!(
+        "   ✓ Created: {} ({} MB)",
+        safetensors_path,
+        safetensors_size / 1_000_000
+    );
     println!();
 
     // Step 2: Convert to .rullur
@@ -98,8 +102,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let rullur_size = std::fs::metadata(rullur_path)?.len();
     println!("   ✓ Converted {} tensors", stats.tensors_converted);
-    println!("   ✓ Output: {} ({} MB)", rullur_path, rullur_size / 1_000_000);
-    println!("   ✓ Conversion time: {:.2}ms", convert_time.as_secs_f64() * 1000.0);
+    println!(
+        "   ✓ Output: {} ({} MB)",
+        rullur_path,
+        rullur_size / 1_000_000
+    );
+    println!(
+        "   ✓ Conversion time: {:.2}ms",
+        convert_time.as_secs_f64() * 1000.0
+    );
     println!();
 
     // Step 3: Load from SafeTensors (baseline)
@@ -124,6 +135,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         first_moe_layer: None,
         routed_scaling_factor: None,
         rope_head_dim: None,
+        tie_word_embeddings: false,
+        eos_token_id: None,
     };
 
     let safetensors_start = Instant::now();
@@ -131,7 +144,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let safetensors_load_time = safetensors_start.elapsed();
 
     println!("   ✓ Loaded {} tensors", weights_st.len());
-    println!("   ✓ Load time: {:.2}ms", safetensors_load_time.as_secs_f64() * 1000.0);
+    println!(
+        "   ✓ Load time: {:.2}ms",
+        safetensors_load_time.as_secs_f64() * 1000.0
+    );
     println!();
 
     // Step 4: Load from .rullur (standard)
@@ -141,7 +157,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let rullur_load_time = rullur_start.elapsed();
 
     println!("   ✓ Loaded {} tensors", weights_rullur.len());
-    println!("   ✓ Load time: {:.2}ms", rullur_load_time.as_secs_f64() * 1000.0);
+    println!(
+        "   ✓ Load time: {:.2}ms",
+        rullur_load_time.as_secs_f64() * 1000.0
+    );
     println!();
 
     // Step 5: Load from .rullur (memory-mapped)
@@ -151,7 +170,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mmap_load_time = mmap_start.elapsed();
 
     println!("   ✓ Loaded {} tensors", weights_mmap.len());
-    println!("   ✓ Load time: {:.2}ms", mmap_load_time.as_secs_f64() * 1000.0);
+    println!(
+        "   ✓ Load time: {:.2}ms",
+        mmap_load_time.as_secs_f64() * 1000.0
+    );
     println!();
 
     // Step 6: Verify tensor data
@@ -162,8 +184,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let data_rullur = weights_rullur.get(test_tensor).unwrap();
     let data_mmap = weights_mmap.get(test_tensor).unwrap();
 
-    assert_eq!(data_st.len(), data_rullur.len(), "SafeTensors vs .rullur size mismatch");
-    assert_eq!(data_st.len(), data_mmap.len(), "SafeTensors vs mmap size mismatch");
+    assert_eq!(
+        data_st.len(),
+        data_rullur.len(),
+        "SafeTensors vs .rullur size mismatch"
+    );
+    assert_eq!(
+        data_st.len(),
+        data_mmap.len(),
+        "SafeTensors vs mmap size mismatch"
+    );
     assert_eq!(data_st, data_rullur, "SafeTensors vs .rullur data mismatch");
     assert_eq!(data_st, data_mmap, "SafeTensors vs mmap data mismatch");
 
@@ -178,18 +208,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("File Sizes:");
     println!("  SafeTensors:  {} MB", safetensors_size / 1_000_000);
     println!("  .rullur:      {} MB", rullur_size / 1_000_000);
-    println!("  Overhead:     {:.1}%", ((rullur_size as f64 / safetensors_size as f64) - 1.0) * 100.0);
+    println!(
+        "  Overhead:     {:.1}%",
+        ((rullur_size as f64 / safetensors_size as f64) - 1.0) * 100.0
+    );
     println!();
 
     println!("Loading Times:");
-    println!("  SafeTensors:      {:.2}ms", safetensors_load_time.as_secs_f64() * 1000.0);
-    println!("  .rullur (std):    {:.2}ms", rullur_load_time.as_secs_f64() * 1000.0);
-    println!("  .rullur (mmap):   {:.2}ms", mmap_load_time.as_secs_f64() * 1000.0);
+    println!(
+        "  SafeTensors:      {:.2}ms",
+        safetensors_load_time.as_secs_f64() * 1000.0
+    );
+    println!(
+        "  .rullur (std):    {:.2}ms",
+        rullur_load_time.as_secs_f64() * 1000.0
+    );
+    println!(
+        "  .rullur (mmap):   {:.2}ms",
+        mmap_load_time.as_secs_f64() * 1000.0
+    );
     println!();
 
     println!("Speedup:");
-    println!("  vs SafeTensors (std):   {:.1}x", safetensors_load_time.as_secs_f64() / rullur_load_time.as_secs_f64());
-    println!("  vs SafeTensors (mmap):  {:.1}x", safetensors_load_time.as_secs_f64() / mmap_load_time.as_secs_f64());
+    println!(
+        "  vs SafeTensors (std):   {:.1}x",
+        safetensors_load_time.as_secs_f64() / rullur_load_time.as_secs_f64()
+    );
+    println!(
+        "  vs SafeTensors (mmap):  {:.1}x",
+        safetensors_load_time.as_secs_f64() / mmap_load_time.as_secs_f64()
+    );
     println!();
 
     println!("═══════════════════════════════════════════════════");

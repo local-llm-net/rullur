@@ -103,8 +103,8 @@ impl FalconDecomposer {
         builder.add_op(
             MicroOpType::FusedQKVAttention {
                 num_heads,
-                num_kv_heads,
-                head_dim,
+                num_kv_heads: Some(num_kv_heads),
+                head_dim: Some(head_dim),
                 seq_len,
                 use_alibi: true,
             },
@@ -271,8 +271,12 @@ impl FalconDecomposer {
             self.decompose_layer_norm(
                 builder,
                 input,
-                layer_weights.mlp_norm_weight.expect("New arch requires MLP norm"),
-                layer_weights.mlp_norm_bias.expect("New arch requires MLP norm"),
+                layer_weights
+                    .mlp_norm_weight
+                    .expect("New arch requires MLP norm"),
+                layer_weights
+                    .mlp_norm_bias
+                    .expect("New arch requires MLP norm"),
                 batch_size,
                 seq_len,
             )?

@@ -63,7 +63,10 @@ pub fn gemm_fp16(
     // Dispatch to best available implementation
     #[cfg(target_arch = "x86_64")]
     {
-        if is_x86_feature_detected!("f16c") && is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+        if is_x86_feature_detected!("f16c")
+            && is_x86_feature_detected!("avx2")
+            && is_x86_feature_detected!("fma")
+        {
             unsafe {
                 gemm_fp16_avx2_f16c(a, b, c, m, n, k, alpha, beta);
             }
@@ -280,7 +283,10 @@ pub fn gemm_fp32_fp16(
 
     #[cfg(target_arch = "x86_64")]
     {
-        if is_x86_feature_detected!("f16c") && is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+        if is_x86_feature_detected!("f16c")
+            && is_x86_feature_detected!("avx2")
+            && is_x86_feature_detected!("fma")
+        {
             unsafe {
                 gemm_fp32_fp16_avx2(a_f32, b_fp16, c, m, n, k, alpha);
             }
@@ -392,12 +398,8 @@ mod tests {
         let k = 5;
 
         // Create test matrices in FP32
-        let a_f32: Vec<f32> = (0..m * k)
-            .map(|i| (i % 10) as f32 / 10.0)
-            .collect();
-        let b_f32: Vec<f32> = (0..k * n)
-            .map(|i| ((i * 3) % 10) as f32 / 10.0)
-            .collect();
+        let a_f32: Vec<f32> = (0..m * k).map(|i| (i % 10) as f32 / 10.0).collect();
+        let b_f32: Vec<f32> = (0..k * n).map(|i| ((i * 3) % 10) as f32 / 10.0).collect();
 
         // Convert to FP16
         let a_f16 = convert_f32_to_f16(&a_f32);
@@ -489,12 +491,8 @@ mod tests {
         let n = 64;
         let k = 64;
 
-        let a_f32: Vec<f32> = (0..m * k)
-            .map(|i| ((i * 7) % 17) as f32 / 17.0)
-            .collect();
-        let b_f32: Vec<f32> = (0..k * n)
-            .map(|i| ((i * 11) % 19) as f32 / 19.0)
-            .collect();
+        let a_f32: Vec<f32> = (0..m * k).map(|i| ((i * 7) % 17) as f32 / 17.0).collect();
+        let b_f32: Vec<f32> = (0..k * n).map(|i| ((i * 11) % 19) as f32 / 19.0).collect();
 
         let a_f16 = convert_f32_to_f16(&a_f32);
         let b_f16 = convert_f32_to_f16(&b_f32);

@@ -92,8 +92,8 @@ impl BloomDecomposer {
         builder.add_op(
             MicroOpType::FusedQKVAttention {
                 num_heads,
-                num_kv_heads: num_heads, // BLOOM uses MHA
-                head_dim,
+                num_kv_heads: Some(num_heads), // BLOOM uses MHA
+                head_dim: Some(head_dim),
                 seq_len,
                 use_alibi: true,
             },

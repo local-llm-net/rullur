@@ -54,7 +54,10 @@ impl StableLMDecomposer {
     ///
     /// `rotary_pct`: Fraction of head dimensions to apply RoPE to (e.g., 0.25 for 25%)
     pub fn new(metadata: ModelMetadata, rotary_pct: f32) -> Self {
-        Self { metadata, rotary_pct }
+        Self {
+            metadata,
+            rotary_pct,
+        }
     }
 
     /// Create a StableLM decomposer with default 25% rotary
@@ -157,6 +160,10 @@ impl StableLMDecomposer {
                 max_seq_len: self.metadata.max_seq_len,
                 rotary_dim,
                 rotary_pct: self.rotary_pct,
+                num_q_heads: num_heads,
+                num_kv_heads,
+                head_dim,
+                start_pos: 0,
             },
             vec![q, k],
             vec![q_rope, k_rope],
@@ -170,8 +177,8 @@ impl StableLMDecomposer {
         builder.add_op(
             MicroOpType::FusedQKVAttention {
                 num_heads,
-                num_kv_heads,
-                head_dim,
+                num_kv_heads: Some(num_kv_heads),
+                head_dim: Some(head_dim),
                 seq_len,
                 use_alibi: false,
             },
@@ -355,13 +362,8 @@ impl StableLMDecomposer {
         )?;
 
         // Pre-MLP norm
-        let mlp_normed = self.decompose_rms_norm(
-            builder,
-            res1,
-            weights.mlp_norm_weight,
-            batch_size,
-            seq_len,
-        )?;
+        let mlp_normed =
+            self.decompose_rms_norm(builder, res1, weights.mlp_norm_weight, batch_size, seq_len)?;
 
         // MLP
         let mlp_out = self.decompose_mlp(
@@ -416,7 +418,8 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-        }
+tie_word_embeddings: false,
+eos_token_id: None,        }
     }
 
     #[test]
@@ -444,8 +447,13 @@ mod tests {
         let _output = decomposer
             .decompose_attention(
                 &mut builder,
-                input, q_weight, k_weight, v_weight, o_weight,
-                batch_size, seq_len,
+                input,
+                q_weight,
+                k_weight,
+                v_weight,
+                o_weight,
+                batch_size,
+                seq_len,
             )
             .unwrap();
 
@@ -486,8 +494,12 @@ mod tests {
         let _output = decomposer
             .decompose_mlp(
                 &mut builder,
-                input, gate_weight, up_weight, down_weight,
-                batch_size, seq_len,
+                input,
+                gate_weight,
+                up_weight,
+                down_weight,
+                batch_size,
+                seq_len,
             )
             .unwrap();
 
@@ -517,7 +529,8 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-        };
+tie_word_embeddings: false,
+eos_token_id: None,        };
 
         let decomposer = StableLMDecomposer::with_default_rotary(metadata.clone());
 
@@ -540,9 +553,12 @@ mod tests {
             v_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
             o_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
             mlp_norm_weight: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-            gate_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
-            up_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
-            down_weight: builder.alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
+            gate_weight: builder
+                .alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
+            up_weight: builder
+                .alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
+            down_weight: builder
+                .alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
         };
 
         let _output = decomposer

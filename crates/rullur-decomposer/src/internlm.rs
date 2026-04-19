@@ -156,8 +156,8 @@ impl InternLMDecomposer {
         builder.add_op(
             MicroOpType::FusedQKVAttention {
                 num_heads,
-                num_kv_heads,
-                head_dim,
+                num_kv_heads: Some(num_kv_heads),
+                head_dim: Some(head_dim),
                 seq_len,
                 use_alibi: false,
             },
@@ -345,13 +345,8 @@ impl InternLMDecomposer {
         )?;
 
         // Pre-MLP norm
-        let mlp_normed = self.decompose_rms_norm(
-            builder,
-            res1,
-            weights.mlp_norm_weight,
-            batch_size,
-            seq_len,
-        )?;
+        let mlp_normed =
+            self.decompose_rms_norm(builder, res1, weights.mlp_norm_weight, batch_size, seq_len)?;
 
         // MLP
         let mlp_out = self.decompose_mlp(
@@ -406,7 +401,8 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-        }
+tie_word_embeddings: false,
+eos_token_id: None,        }
     }
 
     #[test]
@@ -432,8 +428,13 @@ mod tests {
         let _output = decomposer
             .decompose_attention(
                 &mut builder,
-                input, q_weight, k_weight, v_weight, o_weight,
-                batch_size, seq_len,
+                input,
+                q_weight,
+                k_weight,
+                v_weight,
+                o_weight,
+                batch_size,
+                seq_len,
             )
             .unwrap();
 
@@ -466,8 +467,12 @@ mod tests {
         let _output = decomposer
             .decompose_mlp(
                 &mut builder,
-                input, gate_weight, up_weight, down_weight,
-                batch_size, seq_len,
+                input,
+                gate_weight,
+                up_weight,
+                down_weight,
+                batch_size,
+                seq_len,
             )
             .unwrap();
 
@@ -497,7 +502,8 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-        };
+tie_word_embeddings: false,
+eos_token_id: None,        };
 
         let decomposer = InternLMDecomposer::new(metadata.clone());
 
@@ -516,13 +522,20 @@ mod tests {
         let weights = InternLMLayerWeights {
             attn_norm_weight: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
             q_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
-            k_weight: Some(builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32))),
-            v_weight: Some(builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32))),
+            k_weight: Some(
+                builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
+            ),
+            v_weight: Some(
+                builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
+            ),
             o_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
             mlp_norm_weight: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-            gate_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
-            up_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
-            down_weight: builder.alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
+            gate_weight: builder
+                .alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
+            up_weight: builder
+                .alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
+            down_weight: builder
+                .alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
         };
 
         let _output = decomposer

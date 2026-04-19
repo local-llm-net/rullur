@@ -23,7 +23,10 @@ pub struct GptNeoXDecomposer {
 impl GptNeoXDecomposer {
     /// Create a new GPT-NeoX decomposer
     pub fn new(metadata: ModelMetadata, rotary_pct: f32) -> Self {
-        Self { metadata, rotary_pct }
+        Self {
+            metadata,
+            rotary_pct,
+        }
     }
 
     /// Create a GPT-NeoX 20B decomposer
@@ -98,6 +101,10 @@ impl GptNeoXDecomposer {
                 max_seq_len: self.metadata.max_seq_len,
                 rotary_dim,
                 rotary_pct: self.rotary_pct,
+                num_q_heads: num_heads,
+                num_kv_heads: num_heads, // GPT-NeoX uses MHA
+                head_dim,
+                start_pos: 0,
             },
             vec![qkv_with_bias],
             vec![qkv_with_rope],
@@ -111,8 +118,8 @@ impl GptNeoXDecomposer {
         builder.add_op(
             MicroOpType::FusedQKVAttention {
                 num_heads,
-                num_kv_heads: num_heads, // GPT-NeoX uses MHA
-                head_dim,
+                num_kv_heads: Some(num_heads), // GPT-NeoX uses MHA
+                head_dim: Some(head_dim),
                 seq_len,
                 use_alibi: false,
             },

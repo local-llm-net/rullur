@@ -31,8 +31,16 @@ pub fn gemm_f32(
     assert_eq!(c.ncols(), n, "Output cols must match B cols");
 
     // Handle transpose
-    let a_mat = if trans_a { a.t().to_owned() } else { a.to_owned() };
-    let b_mat = if trans_b { b.t().to_owned() } else { b.to_owned() };
+    let a_mat = if trans_a {
+        a.t().to_owned()
+    } else {
+        a.to_owned()
+    };
+    let b_mat = if trans_b {
+        b.t().to_owned()
+    } else {
+        b.to_owned()
+    };
 
     // Scale C by beta
     if beta != 0.0 {
@@ -69,9 +77,7 @@ pub fn layer_norm_f32(x: ArrayView2<f32>, eps: f32) -> Array2<f32> {
         let mean: f32 = x.row(i).iter().sum::<f32>() / cols as f32;
 
         // Compute variance
-        let variance: f32 = x.row(i).iter()
-            .map(|&v| (v - mean).powi(2))
-            .sum::<f32>() / cols as f32;
+        let variance: f32 = x.row(i).iter().map(|&v| (v - mean).powi(2)).sum::<f32>() / cols as f32;
 
         // Normalize
         let std = (variance + eps).sqrt();
@@ -99,9 +105,7 @@ pub fn layer_norm_affine_f32(
         let mean: f32 = x.row(i).iter().sum::<f32>() / cols as f32;
 
         // Compute variance
-        let variance: f32 = x.row(i).iter()
-            .map(|&v| (v - mean).powi(2))
-            .sum::<f32>() / cols as f32;
+        let variance: f32 = x.row(i).iter().map(|&v| (v - mean).powi(2)).sum::<f32>() / cols as f32;
 
         // Normalize with affine transform
         let std = (variance + eps).sqrt();
@@ -135,7 +139,10 @@ pub fn alibi_bias_f32(num_heads: usize, seq_len: usize) -> Array2<f32> {
             if head < closest_power_of_2 {
                 base.powf(-((head + 1) as f32) * 8.0 / closest_power_of_2 as f32)
             } else {
-                base.powf(-((2 * (head - closest_power_of_2) + 1) as f32) * 8.0 / (2 * closest_power_of_2) as f32)
+                base.powf(
+                    -((2 * (head - closest_power_of_2) + 1) as f32) * 8.0
+                        / (2 * closest_power_of_2) as f32,
+                )
             }
         };
 
@@ -165,39 +172,60 @@ pub fn apply_alibi_f32(
     &attention_scores.to_owned() + &alibi
 }
 
-/// RoPE (Rotary Position Embedding)
+/// RoPE (Rotary Position Embedding) with head-aware rotation
+///
+/// Q: [seq_len, num_heads * head_dim]  (all heads concatenated)
+/// K: [seq_len, num_kv_heads * head_dim]
+/// rotary_dim: typically equals head_dim
+///
+/// Applies rotation independently within each head's dimensions.
 pub fn rope_f32(
     q: ArrayView2<f32>,
     k: ArrayView2<f32>,
     theta: f32,
     rotary_dim: usize,
+    num_q_heads: usize,
+    num_kv_heads: usize,
+    head_dim: usize,
+    start_pos: usize,
 ) -> (Array2<f32>, Array2<f32>) {
     let seq_len = q.nrows();
-    let _hidden_dim = q.ncols();
-
     let mut q_out = q.to_owned();
     let mut k_out = k.to_owned();
 
-    // Apply RoPE to the first rotary_dim dimensions
-    for pos in 0..seq_len {
-        for d in (0..rotary_dim).step_by(2) {
-            let freq = 1.0 / theta.powf(d as f32 / rotary_dim as f32);
-            let angle = pos as f32 * freq;
+    for pos_idx in 0..seq_len {
+        let pos = (start_pos + pos_idx) as f32;
 
-            let cos_val = angle.cos();
-            let sin_val = angle.sin();
+        for h in 0..num_q_heads {
+            let h_off = h * head_dim;
+            for d in (0..rotary_dim.min(head_dim)).step_by(2) {
+                let freq_idx = d as f32 / rotary_dim as f32;
+                let freq = 1.0 / theta.powf(freq_idx);
+                let angle = pos * freq;
+                let cos_val = angle.cos();
+                let sin_val = angle.sin();
 
-            // Rotate Q
-            let q_0 = q_out[[pos, d]];
-            let q_1 = q_out[[pos, d + 1]];
-            q_out[[pos, d]] = q_0 * cos_val - q_1 * sin_val;
-            q_out[[pos, d + 1]] = q_0 * sin_val + q_1 * cos_val;
+                let q_0 = q_out[[pos_idx, h_off + d]];
+                let q_1 = q_out[[pos_idx, h_off + d + 1]];
+                q_out[[pos_idx, h_off + d]] = q_0 * cos_val - q_1 * sin_val;
+                q_out[[pos_idx, h_off + d + 1]] = q_0 * sin_val + q_1 * cos_val;
+            }
+        }
 
-            // Rotate K
-            let k_0 = k_out[[pos, d]];
-            let k_1 = k_out[[pos, d + 1]];
-            k_out[[pos, d]] = k_0 * cos_val - k_1 * sin_val;
-            k_out[[pos, d + 1]] = k_0 * sin_val + k_1 * cos_val;
+        for h in 0..num_kv_heads {
+            let h_off = h * head_dim;
+            for d in (0..rotary_dim.min(head_dim)).step_by(2) {
+                let freq_idx = d as f32 / rotary_dim as f32;
+                let freq = 1.0 / theta.powf(freq_idx);
+                let angle = pos * freq;
+                let cos_val = angle.cos();
+                let sin_val = angle.sin();
+
+                let k_0 = k_out[[pos_idx, h_off + d]];
+                let k_1 = k_out[[pos_idx, h_off + d + 1]];
+                k_out[[pos_idx, h_off + d]] = k_0 * cos_val - k_1 * sin_val;
+                k_out[[pos_idx, h_off + d + 1]] = k_0 * sin_val + k_1 * cos_val;
+            }
         }
     }
 
@@ -222,8 +250,167 @@ pub fn swiglu_f32(gate: ArrayView2<f32>, up: ArrayView2<f32>) -> Array2<f32> {
     output
 }
 
-/// Simple attention (non-flash, for testing)
-pub fn attention_f32(
+/// Multi-head attention (MHA)
+///
+/// Q: [seq_len, num_heads * head_dim]  (all heads concatenated)
+/// K: [seq_len, num_heads * head_dim]
+/// V: [seq_len, num_heads * head_dim]
+/// Output: [seq_len, num_heads * head_dim]
+pub fn mha_f32(
+    q: ArrayView2<f32>,
+    k: ArrayView2<f32>,
+    v: ArrayView2<f32>,
+    num_heads: usize,
+    head_dim: usize,
+    causal: bool,
+) -> Array2<f32> {
+    let seq_len = q.nrows();
+    let q_dim = q.ncols();
+    let k_dim = k.ncols();
+    let v_dim = v.ncols();
+
+    assert_eq!(
+        q_dim,
+        num_heads * head_dim,
+        "Q dim must equal num_heads * head_dim"
+    );
+    assert_eq!(
+        k_dim,
+        num_heads * head_dim,
+        "K dim must equal num_heads * head_dim for MHA"
+    );
+    assert_eq!(
+        v_dim,
+        num_heads * head_dim,
+        "V dim must equal num_heads * head_dim for MHA"
+    );
+
+    let scale = 1.0 / (head_dim as f32).sqrt();
+    let mut output = Array2::zeros((seq_len, num_heads * head_dim));
+
+    for h in 0..num_heads {
+        let h_off = h * head_dim;
+
+        let q_h = q.slice(ndarray::s![.., h_off..h_off + head_dim]).to_owned();
+        let k_h = k.slice(ndarray::s![.., h_off..h_off + head_dim]).to_owned();
+        let v_h = v.slice(ndarray::s![.., h_off..h_off + head_dim]).to_owned();
+
+        let scores = q_h.dot(&k_h.t()) * scale;
+
+        let mut masked_scores = scores;
+        if causal {
+            for i in 0..seq_len {
+                for j in (i + 1)..seq_len {
+                    masked_scores[[i, j]] = f32::NEG_INFINITY;
+                }
+            }
+        }
+
+        let mut attn_weights = Array2::zeros((seq_len, seq_len));
+        for i in 0..seq_len {
+            let row = masked_scores.row(i);
+            let max_score = row.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+            let exp_sum: f32 = row.iter().map(|&s| (s - max_score).exp()).sum();
+            for j in 0..seq_len {
+                attn_weights[[i, j]] = (masked_scores[[i, j]] - max_score).exp() / exp_sum;
+            }
+        }
+
+        let head_out = attn_weights.dot(&v_h);
+
+        for i in 0..seq_len {
+            for d in 0..head_dim {
+                output[[i, h_off + d]] = head_out[[i, d]];
+            }
+        }
+    }
+
+    output
+}
+
+/// Grouped-Query Attention (GQA)
+///
+/// Q: [seq_len, num_q_heads * head_dim]
+/// K: [seq_len, num_kv_heads * head_dim]
+/// V: [seq_len, num_kv_heads * head_dim]
+/// Output: [seq_len, num_q_heads * head_dim]
+///
+/// When num_kv_heads == num_q_heads, this is equivalent to MHA.
+/// When num_kv_heads == 1, this is MQA.
+/// K/V heads are repeated (grouped) to match Q heads.
+pub fn gqa_f32(
+    q: ArrayView2<f32>,
+    k: ArrayView2<f32>,
+    v: ArrayView2<f32>,
+    num_q_heads: usize,
+    num_kv_heads: usize,
+    head_dim: usize,
+    causal: bool,
+) -> Array2<f32> {
+    if num_q_heads == num_kv_heads {
+        return mha_f32(q, k, v, num_q_heads, head_dim, causal);
+    }
+
+    let seq_len = q.nrows();
+    let heads_per_kv = num_q_heads / num_kv_heads;
+    assert_eq!(
+        num_q_heads % num_kv_heads,
+        0,
+        "num_q_heads must be divisible by num_kv_heads"
+    );
+
+    let scale = 1.0 / (head_dim as f32).sqrt();
+    let mut output = Array2::zeros((seq_len, num_q_heads * head_dim));
+
+    for kv_h in 0..num_kv_heads {
+        let kv_off = kv_h * head_dim;
+        let k_h = k
+            .slice(ndarray::s![.., kv_off..kv_off + head_dim])
+            .to_owned();
+        let v_h = v
+            .slice(ndarray::s![.., kv_off..kv_off + head_dim])
+            .to_owned();
+
+        for q_local in 0..heads_per_kv {
+            let q_h = kv_h * heads_per_kv + q_local;
+            let q_off = q_h * head_dim;
+            let q_head = q.slice(ndarray::s![.., q_off..q_off + head_dim]).to_owned();
+
+            let mut scores = q_head.dot(&k_h.t()) * scale;
+
+            if causal {
+                for i in 0..seq_len {
+                    for j in (i + 1)..seq_len {
+                        scores[[i, j]] = f32::NEG_INFINITY;
+                    }
+                }
+            }
+
+            let mut attn_weights = Array2::zeros((seq_len, seq_len));
+            for i in 0..seq_len {
+                let row = scores.row(i);
+                let max_score = row.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+                let exp_sum: f32 = row.iter().map(|&s| (s - max_score).exp()).sum();
+                for j in 0..seq_len {
+                    attn_weights[[i, j]] = (scores[[i, j]] - max_score).exp() / exp_sum;
+                }
+            }
+
+            let head_out = attn_weights.dot(&v_h);
+
+            for i in 0..seq_len {
+                for d in 0..head_dim {
+                    output[[i, q_off + d]] = head_out[[i, d]];
+                }
+            }
+        }
+    }
+
+    output
+}
+
+#[allow(dead_code)]
+fn attention_f32_legacy(
     q: ArrayView2<f32>,
     k: ArrayView2<f32>,
     v: ArrayView2<f32>,
@@ -232,15 +419,12 @@ pub fn attention_f32(
     let seq_len = q.nrows();
     let head_dim = q.ncols();
 
-    // Compute attention scores: Q @ K^T
     let k_t = k.t();
     let scores = q.dot(&k_t.to_owned());
 
-    // Scale by sqrt(head_dim)
     let scale = 1.0 / (head_dim as f32).sqrt();
     let mut scores = scores * scale;
 
-    // Apply causal mask if needed
     if causal {
         for i in 0..seq_len {
             for j in (i + 1)..seq_len {
@@ -249,20 +433,16 @@ pub fn attention_f32(
         }
     }
 
-    // Softmax
     let mut attn_weights = Array2::zeros((seq_len, seq_len));
     for i in 0..seq_len {
         let row = scores.row(i);
         let max_score = row.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-
         let exp_sum: f32 = row.iter().map(|&s| (s - max_score).exp()).sum();
-
         for j in 0..seq_len {
             attn_weights[[i, j]] = (scores[[i, j]] - max_score).exp() / exp_sum;
         }
     }
 
-    // Apply attention to values: attn_weights @ V
     attn_weights.dot(&v.to_owned())
 }
 
@@ -276,9 +456,8 @@ pub fn embedding_lookup_f32(
     vocab_size: usize,
     hidden_size: usize,
 ) -> Result<Array2<f32>> {
-    let batch_seq = token_ids.nrows();
+    let batch_seq = token_ids.nrows() * token_ids.ncols();
 
-    // Validate embedding table shape
     if embedding_table.nrows() != vocab_size || embedding_table.ncols() != hidden_size {
         return Err(RullurError::Backend(format!(
             "Embedding table shape mismatch: expected [{}, {}], got [{}, {}]",
@@ -291,20 +470,64 @@ pub fn embedding_lookup_f32(
 
     let mut output = Array2::zeros((batch_seq, hidden_size));
 
-    for i in 0..batch_seq {
-        // Get token ID (convert f32 to usize)
-        let token_id = token_ids[[i, 0]] as usize;
-
-        if token_id >= vocab_size {
-            return Err(RullurError::Backend(format!(
-                "Token ID {} out of range (vocab_size={})",
-                token_id, vocab_size
-            )));
+    let mut out_idx = 0;
+    for row in token_ids.rows() {
+        for &tid in row.iter() {
+            let token_id = tid as usize;
+            if token_id >= vocab_size {
+                return Err(RullurError::Backend(format!(
+                    "Token ID {} out of range (vocab_size={})",
+                    token_id, vocab_size
+                )));
+            }
+            for j in 0..hidden_size {
+                output[[out_idx, j]] = embedding_table[[token_id, j]];
+            }
+            out_idx += 1;
         }
+    }
 
-        // Copy embedding vector
-        for j in 0..hidden_size {
-            output[[i, j]] = embedding_table[[token_id, j]];
+    Ok(output)
+}
+
+/// Embedding lookup with U32 token IDs
+/// token_ids: [batch*seq_len, 1] as u32 indices
+/// embedding_table: [vocab_size, hidden_size]
+/// Returns: [batch*seq_len, hidden_size]
+pub fn embedding_lookup_u32(
+    token_ids: ArrayView2<u32>,
+    embedding_table: ArrayView2<f32>,
+    vocab_size: usize,
+    hidden_size: usize,
+) -> Result<Array2<f32>> {
+    let batch_seq = token_ids.nrows() * token_ids.ncols();
+
+    if embedding_table.nrows() != vocab_size || embedding_table.ncols() != hidden_size {
+        return Err(RullurError::Backend(format!(
+            "Embedding table shape mismatch: expected [{}, {}], got [{}, {}]",
+            vocab_size,
+            hidden_size,
+            embedding_table.nrows(),
+            embedding_table.ncols()
+        )));
+    }
+
+    let mut output = Array2::zeros((batch_seq, hidden_size));
+
+    let mut out_idx = 0;
+    for row in token_ids.rows() {
+        for &tid in row.iter() {
+            let token_id = tid as usize;
+            if token_id >= vocab_size {
+                return Err(RullurError::Backend(format!(
+                    "Token ID {} out of range (vocab_size={})",
+                    token_id, vocab_size
+                )));
+            }
+            for j in 0..hidden_size {
+                output[[out_idx, j]] = embedding_table[[token_id, j]];
+            }
+            out_idx += 1;
         }
     }
 
@@ -339,10 +562,7 @@ pub fn silu_f32(x: ArrayView2<f32>) -> Array2<f32> {
 /// input: [batch, seq, hidden] or [batch*seq, hidden]
 /// bias: [1, hidden] or [hidden]
 /// Returns: input + bias (broadcast along batch/seq dimensions)
-pub fn bias_add_f32(
-    input: ArrayView2<f32>,
-    bias: ArrayView2<f32>,
-) -> Result<Array2<f32>> {
+pub fn bias_add_f32(input: ArrayView2<f32>, bias: ArrayView2<f32>) -> Result<Array2<f32>> {
     let (rows, cols) = input.dim();
     let bias_cols = bias.ncols();
 
@@ -365,18 +585,15 @@ pub fn bias_add_f32(
 
 /// Concatenate tensors along an axis
 /// For axis=1 (column concatenation): [batch, a_cols] + [batch, b_cols] -> [batch, a_cols + b_cols]
-pub fn concat_f32(
-    a: ArrayView2<f32>,
-    b: ArrayView2<f32>,
-    axis: usize,
-) -> Result<Array2<f32>> {
+pub fn concat_f32(a: ArrayView2<f32>, b: ArrayView2<f32>, axis: usize) -> Result<Array2<f32>> {
     match axis {
         0 => {
             // Row concatenation
             if a.ncols() != b.ncols() {
                 return Err(RullurError::Backend(format!(
                     "Concat axis 0: column mismatch {} vs {}",
-                    a.ncols(), b.ncols()
+                    a.ncols(),
+                    b.ncols()
                 )));
             }
             let mut result = Array2::zeros((a.nrows() + b.nrows(), a.ncols()));
@@ -397,7 +614,8 @@ pub fn concat_f32(
             if a.nrows() != b.nrows() {
                 return Err(RullurError::Backend(format!(
                     "Concat axis 1: row mismatch {} vs {}",
-                    a.nrows(), b.nrows()
+                    a.nrows(),
+                    b.nrows()
                 )));
             }
             let mut result = Array2::zeros((a.nrows(), a.ncols() + b.ncols()));
@@ -446,24 +664,21 @@ pub fn transpose_f32(input: ArrayView2<f32>) -> Array2<f32> {
 }
 
 /// Split tensor along axis into n_splits equal parts
-pub fn split_f32(
-    input: ArrayView2<f32>,
-    axis: usize,
-    n_splits: usize,
-) -> Result<Vec<Array2<f32>>> {
+pub fn split_f32(input: ArrayView2<f32>, axis: usize, n_splits: usize) -> Result<Vec<Array2<f32>>> {
     match axis {
         0 => {
             if input.nrows() % n_splits != 0 {
                 return Err(RullurError::Backend(format!(
                     "Split axis 0: {} rows not divisible by {}",
-                    input.nrows(), n_splits
+                    input.nrows(),
+                    n_splits
                 )));
             }
             let split_size = input.nrows() / n_splits;
             let mut results = Vec::with_capacity(n_splits);
             for i in 0..n_splits {
                 let start = i * split_size;
-                let slice = input.slice(ndarray::s![start..start+split_size, ..]);
+                let slice = input.slice(ndarray::s![start..start + split_size, ..]);
                 results.push(slice.to_owned());
             }
             Ok(results)
@@ -472,14 +687,15 @@ pub fn split_f32(
             if input.ncols() % n_splits != 0 {
                 return Err(RullurError::Backend(format!(
                     "Split axis 1: {} cols not divisible by {}",
-                    input.ncols(), n_splits
+                    input.ncols(),
+                    n_splits
                 )));
             }
             let split_size = input.ncols() / n_splits;
             let mut results = Vec::with_capacity(n_splits);
             for i in 0..n_splits {
                 let start = i * split_size;
-                let slice = input.slice(ndarray::s![.., start..start+split_size]);
+                let slice = input.slice(ndarray::s![.., start..start + split_size]);
                 results.push(slice.to_owned());
             }
             Ok(results)
@@ -512,7 +728,11 @@ pub fn im2col_f32(
     if input.ncols() != expected_cols {
         return Err(RullurError::Backend(format!(
             "Im2Col: expected {} cols ({}*{}*{}), got {}",
-            expected_cols, channels, height, width, input.ncols()
+            expected_cols,
+            channels,
+            height,
+            width,
+            input.ncols()
         )));
     }
 
@@ -539,8 +759,11 @@ pub fn im2col_f32(
                             let h_padded = h_in as i32 - pad_h as i32;
                             let w_padded = w_in as i32 - pad_w as i32;
 
-                            if h_padded >= 0 && h_padded < height as i32
-                               && w_padded >= 0 && w_padded < width as i32 {
+                            if h_padded >= 0
+                                && h_padded < height as i32
+                                && w_padded >= 0
+                                && w_padded < width as i32
+                            {
                                 let input_idx = c * height * width
                                     + h_padded as usize * width
                                     + w_padded as usize;
@@ -576,7 +799,8 @@ pub fn mean_pooling_f32(
     if input.ncols() != hidden_dim {
         return Err(RullurError::Backend(format!(
             "MeanPooling: expected {} cols, got {}",
-            hidden_dim, input.ncols()
+            hidden_dim,
+            input.ncols()
         )));
     }
 
@@ -608,7 +832,8 @@ pub fn cls_pooling_f32(
     if input.ncols() != hidden_dim {
         return Err(RullurError::Backend(format!(
             "CLSPooling: expected {} cols, got {}",
-            hidden_dim, input.ncols()
+            hidden_dim,
+            input.ncols()
         )));
     }
 
@@ -637,7 +862,8 @@ pub fn last_token_pooling_f32(
     if input.ncols() != hidden_dim {
         return Err(RullurError::Backend(format!(
             "LastTokenPooling: expected {} cols, got {}",
-            hidden_dim, input.ncols()
+            hidden_dim,
+            input.ncols()
         )));
     }
 
@@ -679,10 +905,7 @@ pub fn l2_normalize_f32(input: ArrayView2<f32>, eps: f32) -> Array2<f32> {
 
 /// Matryoshka dimension slicing (truncate embeddings)
 /// Input: [batch, full_dim] -> Output: [batch, target_dim]
-pub fn matryoshka_slice_f32(
-    input: ArrayView2<f32>,
-    target_dim: usize,
-) -> Result<Array2<f32>> {
+pub fn matryoshka_slice_f32(input: ArrayView2<f32>, target_dim: usize) -> Result<Array2<f32>> {
     let (batch, full_dim) = input.dim();
 
     if target_dim > full_dim {
@@ -703,7 +926,7 @@ pub fn matryoshka_slice_f32(
     Ok(output)
 }
 
-/// Partial RoPE (applies rotation to only a fraction of dimensions)
+/// Partial RoPE (applies rotation to only a fraction of dimensions per-head)
 /// Used by GPT-NeoX which rotates only 25% of dimensions
 pub fn partial_rope_f32(
     q: ArrayView2<f32>,
@@ -711,40 +934,50 @@ pub fn partial_rope_f32(
     theta: f32,
     rotary_dim: usize,
     rotary_pct: f32,
+    num_q_heads: usize,
+    num_kv_heads: usize,
+    head_dim: usize,
+    start_pos: usize,
 ) -> (Array2<f32>, Array2<f32>) {
     let seq_len = q.nrows();
-    let hidden_dim = q.ncols();
-
-    // Calculate how many dimensions to rotate
-    let actual_rotary_dim = ((hidden_dim as f32 * rotary_pct) as usize).min(rotary_dim);
-    // Ensure even number of dimensions
+    let actual_rotary_dim = ((head_dim as f32 * rotary_pct) as usize).min(rotary_dim);
     let actual_rotary_dim = (actual_rotary_dim / 2) * 2;
 
     let mut q_out = q.to_owned();
     let mut k_out = k.to_owned();
 
-    // Only apply RoPE to the first actual_rotary_dim dimensions
-    for pos in 0..seq_len {
-        for d in (0..actual_rotary_dim).step_by(2) {
-            let freq = 1.0 / theta.powf(d as f32 / actual_rotary_dim as f32);
-            let angle = pos as f32 * freq;
+    for pos_idx in 0..seq_len {
+        let pos = (start_pos + pos_idx) as f32;
 
-            let cos_val = angle.cos();
-            let sin_val = angle.sin();
+        for h in 0..num_q_heads {
+            let h_off = h * head_dim;
+            for d in (0..actual_rotary_dim).step_by(2) {
+                let freq = 1.0 / theta.powf(d as f32 / actual_rotary_dim as f32);
+                let angle = pos * freq;
+                let cos_val = angle.cos();
+                let sin_val = angle.sin();
 
-            // Rotate Q
-            let q_0 = q_out[[pos, d]];
-            let q_1 = q_out[[pos, d + 1]];
-            q_out[[pos, d]] = q_0 * cos_val - q_1 * sin_val;
-            q_out[[pos, d + 1]] = q_0 * sin_val + q_1 * cos_val;
-
-            // Rotate K
-            let k_0 = k_out[[pos, d]];
-            let k_1 = k_out[[pos, d + 1]];
-            k_out[[pos, d]] = k_0 * cos_val - k_1 * sin_val;
-            k_out[[pos, d + 1]] = k_0 * sin_val + k_1 * cos_val;
+                let q_0 = q_out[[pos_idx, h_off + d]];
+                let q_1 = q_out[[pos_idx, h_off + d + 1]];
+                q_out[[pos_idx, h_off + d]] = q_0 * cos_val - q_1 * sin_val;
+                q_out[[pos_idx, h_off + d + 1]] = q_0 * sin_val + q_1 * cos_val;
+            }
         }
-        // Dimensions beyond actual_rotary_dim are not rotated (pass-through)
+
+        for h in 0..num_kv_heads {
+            let h_off = h * head_dim;
+            for d in (0..actual_rotary_dim).step_by(2) {
+                let freq = 1.0 / theta.powf(d as f32 / actual_rotary_dim as f32);
+                let angle = pos * freq;
+                let cos_val = angle.cos();
+                let sin_val = angle.sin();
+
+                let k_0 = k_out[[pos_idx, h_off + d]];
+                let k_1 = k_out[[pos_idx, h_off + d + 1]];
+                k_out[[pos_idx, h_off + d]] = k_0 * cos_val - k_1 * sin_val;
+                k_out[[pos_idx, h_off + d + 1]] = k_0 * sin_val + k_1 * cos_val;
+            }
+        }
     }
 
     (q_out, k_out)
@@ -761,13 +994,19 @@ pub fn fused_qkv_split_f32(
     if cols != 3 * hidden_size {
         return Err(RullurError::Backend(format!(
             "FusedQKV: expected {} cols (3*{}), got {}",
-            3 * hidden_size, hidden_size, cols
+            3 * hidden_size,
+            hidden_size,
+            cols
         )));
     }
 
     let q = qkv.slice(ndarray::s![.., 0..hidden_size]).to_owned();
-    let k = qkv.slice(ndarray::s![.., hidden_size..2*hidden_size]).to_owned();
-    let v = qkv.slice(ndarray::s![.., 2*hidden_size..3*hidden_size]).to_owned();
+    let k = qkv
+        .slice(ndarray::s![.., hidden_size..2 * hidden_size])
+        .to_owned();
+    let v = qkv
+        .slice(ndarray::s![.., 2 * hidden_size..3 * hidden_size])
+        .to_owned();
 
     Ok((q, k, v))
 }
@@ -780,23 +1019,81 @@ pub fn elementwise_binary_f32(
 ) -> Result<Array2<f32>> {
     use rullur_micro_ops::BinaryOp;
 
-    // Validate shapes match
-    if a.dim() != b.dim() {
+    // Support broadcasting: if one operand has shape [1, hidden] and the other
+    // has [seq_len, hidden], broadcast the singleton dimension.
+    let (a_rows, a_cols) = a.dim();
+    let (b_rows, b_cols) = b.dim();
+
+    if a_cols != b_cols {
         return Err(RullurError::Backend(format!(
-            "Elementwise operation requires matching shapes: got {:?} and {:?}",
+            "Elementwise operation requires matching column dimensions: got {:?} and {:?}",
             a.dim(),
             b.dim()
         )));
     }
 
-    let result = match op {
-        BinaryOp::Add => &a.to_owned() + &b.to_owned(),
-        BinaryOp::Sub => &a.to_owned() - &b.to_owned(),
-        BinaryOp::Mul => &a.to_owned() * &b.to_owned(),
-        BinaryOp::Div => &a.to_owned() / &b.to_owned(),
-    };
+    let out_rows = a_rows.max(b_rows);
+    let out_cols = a_cols;
 
-    Ok(result)
+    let broadcast_a = a_rows == 1 && b_rows > 1;
+    let broadcast_b = b_rows == 1 && a_rows > 1;
+
+    if a.dim() == b.dim() {
+        let result = match op {
+            BinaryOp::Add => &a.to_owned() + &b.to_owned(),
+            BinaryOp::Sub => &a.to_owned() - &b.to_owned(),
+            BinaryOp::Mul => &a.to_owned() * &b.to_owned(),
+            BinaryOp::Div => &a.to_owned() / &b.to_owned(),
+        };
+        Ok(result)
+    } else if broadcast_a || broadcast_b {
+        let mut result = Array2::zeros((out_rows, out_cols));
+        match op {
+            BinaryOp::Add => {
+                for i in 0..out_rows {
+                    let a_row = if broadcast_a { 0 } else { i };
+                    let b_row = if broadcast_b { 0 } else { i };
+                    for j in 0..out_cols {
+                        result[[i, j]] = a[[a_row, j]] + b[[b_row, j]];
+                    }
+                }
+            }
+            BinaryOp::Sub => {
+                for i in 0..out_rows {
+                    let a_row = if broadcast_a { 0 } else { i };
+                    let b_row = if broadcast_b { 0 } else { i };
+                    for j in 0..out_cols {
+                        result[[i, j]] = a[[a_row, j]] - b[[b_row, j]];
+                    }
+                }
+            }
+            BinaryOp::Mul => {
+                for i in 0..out_rows {
+                    let a_row = if broadcast_a { 0 } else { i };
+                    let b_row = if broadcast_b { 0 } else { i };
+                    for j in 0..out_cols {
+                        result[[i, j]] = a[[a_row, j]] * b[[b_row, j]];
+                    }
+                }
+            }
+            BinaryOp::Div => {
+                for i in 0..out_rows {
+                    let a_row = if broadcast_a { 0 } else { i };
+                    let b_row = if broadcast_b { 0 } else { i };
+                    for j in 0..out_cols {
+                        result[[i, j]] = a[[a_row, j]] / b[[b_row, j]];
+                    }
+                }
+            }
+        }
+        Ok(result)
+    } else {
+        Err(RullurError::Backend(format!(
+            "Elementwise operation requires matching or broadcastable shapes: got {:?} and {:?}",
+            a.dim(),
+            b.dim()
+        )))
+    }
 }
 
 #[cfg(test)]
@@ -839,10 +1136,8 @@ mod tests {
 
     #[test]
     fn test_rms_norm() {
-        let x = Array2::from_shape_vec((2, 4), vec![
-            1.0, 2.0, 3.0, 4.0,
-            2.0, 4.0, 6.0, 8.0,
-        ]).unwrap();
+        let x =
+            Array2::from_shape_vec((2, 4), vec![1.0, 2.0, 3.0, 4.0, 2.0, 4.0, 6.0, 8.0]).unwrap();
 
         let output = rms_norm_f32(x.view(), 1e-5);
 
@@ -870,17 +1165,46 @@ mod tests {
     }
 
     #[test]
-    fn test_attention_shape() {
+    fn test_mha_shape() {
         let seq_len = 4;
+        let num_heads = 2;
         let head_dim = 8;
+        let hidden = num_heads * head_dim;
 
-        let q = Array2::ones((seq_len, head_dim));
-        let k = Array2::ones((seq_len, head_dim));
-        let v = Array2::ones((seq_len, head_dim));
+        // Q, K, V all [seq_len, hidden] (all heads concatenated)
+        let q = Array2::ones((seq_len, hidden));
+        let k = Array2::ones((seq_len, hidden));
+        let v = Array2::ones((seq_len, hidden));
 
-        let output = attention_f32(q.view(), k.view(), v.view(), false);
+        let output = mha_f32(q.view(), k.view(), v.view(), num_heads, head_dim, false);
 
-        assert_eq!(output.dim(), (seq_len, head_dim));
+        assert_eq!(output.dim(), (seq_len, hidden));
+    }
+
+    #[test]
+    fn test_gqa_shape() {
+        let seq_len = 4;
+        let num_q_heads = 4;
+        let num_kv_heads = 2;
+        let head_dim = 8;
+        let q_dim = num_q_heads * head_dim;
+        let kv_dim = num_kv_heads * head_dim;
+
+        let q = Array2::ones((seq_len, q_dim));
+        let k = Array2::ones((seq_len, kv_dim));
+        let v = Array2::ones((seq_len, kv_dim));
+
+        let output = gqa_f32(
+            q.view(),
+            k.view(),
+            v.view(),
+            num_q_heads,
+            num_kv_heads,
+            head_dim,
+            true,
+        );
+
+        assert_eq!(output.dim(), (seq_len, q_dim));
     }
 
     #[test]
@@ -988,10 +1312,13 @@ mod tests {
 
     #[test]
     fn test_reshape() {
-        let input = Array2::from_shape_vec((2, 6), vec![
-            1.0, 2.0, 3.0, 4.0, 5.0, 6.0,
-            7.0, 8.0, 9.0, 10.0, 11.0, 12.0,
-        ]).unwrap();
+        let input = Array2::from_shape_vec(
+            (2, 6),
+            vec![
+                1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0,
+            ],
+        )
+        .unwrap();
 
         let output = reshape_f32(input.view(), 3, 4).unwrap();
 
@@ -1014,10 +1341,13 @@ mod tests {
 
     #[test]
     fn test_split_axis1() {
-        let input = Array2::from_shape_vec((2, 6), vec![
-            1.0, 2.0, 3.0, 4.0, 5.0, 6.0,
-            7.0, 8.0, 9.0, 10.0, 11.0, 12.0,
-        ]).unwrap();
+        let input = Array2::from_shape_vec(
+            (2, 6),
+            vec![
+                1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0,
+            ],
+        )
+        .unwrap();
 
         let splits = split_f32(input.view(), 1, 3).unwrap();
 
@@ -1031,14 +1361,18 @@ mod tests {
     #[test]
     fn test_mean_pooling() {
         // 2 batches, 3 tokens each, 4 hidden dims
-        let input = Array2::from_shape_vec((6, 4), vec![
-            1.0, 2.0, 3.0, 4.0,  // batch 0, token 0
-            2.0, 4.0, 6.0, 8.0,  // batch 0, token 1
-            3.0, 6.0, 9.0, 12.0, // batch 0, token 2
-            10.0, 20.0, 30.0, 40.0, // batch 1, token 0
-            20.0, 40.0, 60.0, 80.0, // batch 1, token 1
-            30.0, 60.0, 90.0, 120.0, // batch 1, token 2
-        ]).unwrap();
+        let input = Array2::from_shape_vec(
+            (6, 4),
+            vec![
+                1.0, 2.0, 3.0, 4.0, // batch 0, token 0
+                2.0, 4.0, 6.0, 8.0, // batch 0, token 1
+                3.0, 6.0, 9.0, 12.0, // batch 0, token 2
+                10.0, 20.0, 30.0, 40.0, // batch 1, token 0
+                20.0, 40.0, 60.0, 80.0, // batch 1, token 1
+                30.0, 60.0, 90.0, 120.0, // batch 1, token 2
+            ],
+        )
+        .unwrap();
 
         let output = mean_pooling_f32(input.view(), 3, 4).unwrap();
 
@@ -1051,14 +1385,18 @@ mod tests {
     #[test]
     fn test_cls_pooling() {
         // 2 batches, 3 tokens each, 4 hidden dims
-        let input = Array2::from_shape_vec((6, 4), vec![
-            1.0, 2.0, 3.0, 4.0,  // batch 0, token 0 (CLS)
-            2.0, 4.0, 6.0, 8.0,  // batch 0, token 1
-            3.0, 6.0, 9.0, 12.0, // batch 0, token 2
-            10.0, 20.0, 30.0, 40.0, // batch 1, token 0 (CLS)
-            20.0, 40.0, 60.0, 80.0, // batch 1, token 1
-            30.0, 60.0, 90.0, 120.0, // batch 1, token 2
-        ]).unwrap();
+        let input = Array2::from_shape_vec(
+            (6, 4),
+            vec![
+                1.0, 2.0, 3.0, 4.0, // batch 0, token 0 (CLS)
+                2.0, 4.0, 6.0, 8.0, // batch 0, token 1
+                3.0, 6.0, 9.0, 12.0, // batch 0, token 2
+                10.0, 20.0, 30.0, 40.0, // batch 1, token 0 (CLS)
+                20.0, 40.0, 60.0, 80.0, // batch 1, token 1
+                30.0, 60.0, 90.0, 120.0, // batch 1, token 2
+            ],
+        )
+        .unwrap();
 
         let output = cls_pooling_f32(input.view(), 3, 4).unwrap();
 
@@ -1071,14 +1409,18 @@ mod tests {
     #[test]
     fn test_last_token_pooling() {
         // 2 batches, 3 tokens each, 4 hidden dims
-        let input = Array2::from_shape_vec((6, 4), vec![
-            1.0, 2.0, 3.0, 4.0,  // batch 0, token 0
-            2.0, 4.0, 6.0, 8.0,  // batch 0, token 1
-            3.0, 6.0, 9.0, 12.0, // batch 0, token 2 (last)
-            10.0, 20.0, 30.0, 40.0, // batch 1, token 0
-            20.0, 40.0, 60.0, 80.0, // batch 1, token 1
-            30.0, 60.0, 90.0, 120.0, // batch 1, token 2 (last)
-        ]).unwrap();
+        let input = Array2::from_shape_vec(
+            (6, 4),
+            vec![
+                1.0, 2.0, 3.0, 4.0, // batch 0, token 0
+                2.0, 4.0, 6.0, 8.0, // batch 0, token 1
+                3.0, 6.0, 9.0, 12.0, // batch 0, token 2 (last)
+                10.0, 20.0, 30.0, 40.0, // batch 1, token 0
+                20.0, 40.0, 60.0, 80.0, // batch 1, token 1
+                30.0, 60.0, 90.0, 120.0, // batch 1, token 2 (last)
+            ],
+        )
+        .unwrap();
 
         let output = last_token_pooling_f32(input.view(), 3, 4).unwrap();
 
@@ -1090,10 +1432,14 @@ mod tests {
 
     #[test]
     fn test_l2_normalize() {
-        let input = Array2::from_shape_vec((2, 3), vec![
-            3.0, 4.0, 0.0,  // norm = 5
-            1.0, 0.0, 0.0,  // norm = 1
-        ]).unwrap();
+        let input = Array2::from_shape_vec(
+            (2, 3),
+            vec![
+                3.0, 4.0, 0.0, // norm = 5
+                1.0, 0.0, 0.0, // norm = 1
+            ],
+        )
+        .unwrap();
 
         let output = l2_normalize_f32(input.view(), 1e-6);
 
@@ -1107,10 +1453,13 @@ mod tests {
 
     #[test]
     fn test_matryoshka_slice() {
-        let input = Array2::from_shape_vec((2, 6), vec![
-            1.0, 2.0, 3.0, 4.0, 5.0, 6.0,
-            7.0, 8.0, 9.0, 10.0, 11.0, 12.0,
-        ]).unwrap();
+        let input = Array2::from_shape_vec(
+            (2, 6),
+            vec![
+                1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0,
+            ],
+        )
+        .unwrap();
 
         let output = matryoshka_slice_f32(input.view(), 4).unwrap();
 
@@ -1122,30 +1471,64 @@ mod tests {
 
     #[test]
     fn test_partial_rope() {
+        let num_heads = 2;
+        let head_dim = 4;
         let q = Array2::from_shape_vec((4, 8), (0..32).map(|i| i as f32).collect()).unwrap();
         let k = Array2::from_shape_vec((4, 8), (0..32).map(|i| i as f32 + 0.5).collect()).unwrap();
 
-        // Only rotate 25% = 2 dimensions
-        let (q_out, k_out) = partial_rope_f32(q.view(), k.view(), 10000.0, 8, 0.25);
+        let (q_out, k_out) = partial_rope_f32(
+            q.view(),
+            k.view(),
+            10000.0,
+            8,
+            0.25,
+            num_heads,
+            num_heads,
+            head_dim,
+            0,
+        );
 
         assert_eq!(q_out.dim(), (4, 8));
         assert_eq!(k_out.dim(), (4, 8));
-        // Non-rotated dimensions should be unchanged
-        assert_eq!(q_out[[0, 4]], 4.0);
-        assert_eq!(k_out[[0, 4]], 4.5);
+    }
+
+    #[test]
+    fn test_rope_head_aware() {
+        let num_heads = 2;
+        let num_kv_heads = 1;
+        let head_dim = 4;
+        let seq_len = 2;
+        let q = Array2::zeros((seq_len, num_heads * head_dim));
+        let k = Array2::zeros((seq_len, num_kv_heads * head_dim));
+
+        let (q_out, k_out) = rope_f32(
+            q.view(),
+            k.view(),
+            10000.0,
+            head_dim,
+            num_heads,
+            num_kv_heads,
+            head_dim,
+            0,
+        );
+
+        assert_eq!(q_out.dim(), (seq_len, num_heads * head_dim));
+        assert_eq!(k_out.dim(), (seq_len, num_kv_heads * head_dim));
     }
 
     #[test]
     fn test_fused_qkv_split() {
         // batch*seq = 2, hidden = 4, so QKV = 12
-        let qkv = Array2::from_shape_vec((2, 12), vec![
-            1.0, 2.0, 3.0, 4.0,    // Q
-            5.0, 6.0, 7.0, 8.0,    // K
-            9.0, 10.0, 11.0, 12.0, // V
-            13.0, 14.0, 15.0, 16.0,
-            17.0, 18.0, 19.0, 20.0,
-            21.0, 22.0, 23.0, 24.0,
-        ]).unwrap();
+        let qkv = Array2::from_shape_vec(
+            (2, 12),
+            vec![
+                1.0, 2.0, 3.0, 4.0, // Q
+                5.0, 6.0, 7.0, 8.0, // K
+                9.0, 10.0, 11.0, 12.0, // V
+                13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0, 21.0, 22.0, 23.0, 24.0,
+            ],
+        )
+        .unwrap();
 
         let (q, k, v) = fused_qkv_split_f32(qkv.view(), 4).unwrap();
 

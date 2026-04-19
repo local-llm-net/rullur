@@ -6,8 +6,8 @@
 //! AWQ protects salient weights based on activation magnitudes, achieving
 //! better accuracy than GPTQ with simpler quantization.
 
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use crate::{Result, RullurError};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 
 /// AWQ configuration
 #[derive(Debug, Clone)]
@@ -147,11 +147,8 @@ impl AwqQuantizer {
         let salient_mask = self.identify_salient_weights(weight, &activation_stats);
 
         // Step 3: Compute scales with activation-aware weighting
-        let (qweight, scales, zeros) = self.quantize_with_awareness(
-            weight,
-            &activation_stats,
-            &salient_mask,
-        )?;
+        let (qweight, scales, zeros) =
+            self.quantize_with_awareness(weight, &activation_stats, &salient_mask)?;
 
         Ok(AwqQuantizedWeight {
             qweight,
@@ -171,7 +168,9 @@ impl AwqQuantizer {
         calibration_data: &[Array1<f32>],
         in_features: usize,
     ) -> Result<Array1<f32>> {
-        let n_samples = calibration_data.len().min(self.config.max_calibration_samples);
+        let n_samples = calibration_data
+            .len()
+            .min(self.config.max_calibration_samples);
 
         if n_samples == 0 {
             return Err(RullurError::InvalidRequest(
@@ -315,7 +314,8 @@ impl AwqQuantizer {
     ) -> (f32, f32) {
         if self.config.symmetric {
             // Symmetric: focus on salient weights
-            let max_val = group.iter()
+            let max_val = group
+                .iter()
                 .zip(salient_mask.iter())
                 .filter(|(_, &is_salient)| is_salient)
                 .map(|(w, _)| w.abs())
@@ -329,7 +329,8 @@ impl AwqQuantizer {
             let mut min_val = f32::INFINITY;
             let mut max_val = f32::NEG_INFINITY;
 
-            for ((&w, &act), &is_salient) in group.iter()
+            for ((&w, &act), &is_salient) in group
+                .iter()
                 .zip(activations.iter())
                 .zip(salient_mask.iter())
             {
@@ -419,10 +420,7 @@ mod tests {
         assert_eq!(dequantized.shape(), weight.shape());
 
         // Check approximate reconstruction
-        let error = (&weight - &dequantized)
-            .mapv(|x| x.abs())
-            .mean()
-            .unwrap();
+        let error = (&weight - &dequantized).mapv(|x| x.abs()).mean().unwrap();
 
         println!("Mean absolute error: {}", error);
         // For 4-bit quantization with random weights, error can be significant

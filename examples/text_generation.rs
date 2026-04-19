@@ -38,12 +38,12 @@ fn main() {
     // Create small test model (much smaller than real Llama-2)
     let metadata = ModelMetadata {
         architecture: rullur_model_loader::ModelArchitecture::Llama,
-        hidden_size: 256,      // Small for demo
-        num_layers: 2,         // Just 2 layers
+        hidden_size: 256, // Small for demo
+        num_layers: 2,    // Just 2 layers
         num_heads: 4,
         num_kv_heads: 4,
         intermediate_size: 512,
-        vocab_size: 1000,      // Small vocab
+        vocab_size: 1000, // Small vocab
         max_seq_len: 128,
         rope_theta: 10000.0,
         rms_norm_eps: 1e-5,
@@ -56,6 +56,8 @@ fn main() {
         first_moe_layer: None,
         routed_scaling_factor: None,
         rope_head_dim: None,
+        tie_word_embeddings: false,
+        eos_token_id: None,
     };
 
     println!("Model Configuration:");
@@ -87,15 +89,24 @@ fn main() {
 
     // Create token ID input [1, 1]
     let token_id_shape = TensorShape::new(vec![batch_size, seq_len], DataType::F32);
-    let token_id_input = builder.alloc_tensor(token_id_shape);
+    let token_id_input = builder.alloc_tensor(token_id_shape.clone());
+
+    let position_ids = builder.alloc_tensor(token_id_shape);
 
     // Decompose the full model
     let logits = model
-        .decompose_model(&mut builder, token_id_input, &model_weights, batch_size, seq_len)
+        .decompose_model(
+            &mut builder,
+            token_id_input,
+            position_ids,
+            &model_weights,
+            batch_size,
+            seq_len,
+        )
         .expect("Failed to decompose model");
 
     // Mark inputs (token_id + all weights)
-    let mut input_ids = vec![token_id_input];
+    let mut input_ids = vec![token_id_input, position_ids];
     input_ids.extend(model.get_weight_tensor_ids(&model_weights));
     builder.mark_inputs(input_ids);
     builder.mark_outputs(vec![logits]);
@@ -104,7 +115,10 @@ fn main() {
 
     println!("Graph built in {:.2?}", start.elapsed());
     println!("  Operations: {}", graph.num_ops());
-    println!("  Total FLOPs: {:.2} million", graph.total_flops() as f64 / 1e6);
+    println!(
+        "  Total FLOPs: {:.2} million",
+        graph.total_flops() as f64 / 1e6
+    );
     println!();
 
     // Create inference session

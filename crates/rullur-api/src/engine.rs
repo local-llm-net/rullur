@@ -1,16 +1,18 @@
 //! Inference engine
 //!
-//! Manages model loading and inference execution.
+//! Manages model loading and inference execution through a unified ServingEngine
+//! with continuous batching, PagedAttention, and streaming support.
 
 use crate::errors::{ApiError, ApiResult};
-use crate::models::{SamplingParams, GenerateOutput};
-use parking_lot::{RwLock, Mutex};
+use crate::models::{GenerateOutput, SamplingParams};
 use rullur_core::Backend;
 use rullur_cpu::CpuBackend;
 use rullur_executor::{
-    GenerationConfig, InferenceSession, SamplingStrategy, StreamingGenerator, TextGenerator,
-    StreamConfig,
+    InferenceSession, PagedKVCache, ServingConfig,
+    ServingEngine, ServableModel,
 };
+use rullur_executor::serving_engine::StopReason as ServingStopReason;
+use ndarray::Array2;
 use std::sync::Arc;
 use std::time::Instant;
 use tokenizers::Tokenizer;
@@ -19,35 +21,18 @@ use tokio::sync::mpsc;
 /// Backend selection for inference
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendSelection {
-    /// CPU backend (always available)
     Cpu,
-    /// CUDA backend (requires CUDA support)
     #[cfg(feature = "cuda")]
     Cuda,
-    /// ROCm backend (requires ROCm support)
     #[cfg(feature = "rocm")]
     Rocm,
-    /// Metal backend (requires Metal support)
     #[cfg(feature = "metal")]
     Metal,
-    /// Auto-detect best available backend
     Auto,
 }
 
-/// Inference engine
-pub struct InferenceEngine {
-    model_name: String,
-    tokenizer: Arc<Tokenizer>,
-    backend: Arc<dyn Backend>,
-    backend_type: BackendSelection,
-    // Wrapped in Mutex to allow async operations to take ownership
-    text_generator: Option<Arc<Mutex<TextGenerator>>>,
-    session: Option<Arc<InferenceSession>>,
-    stats: Arc<RwLock<EngineStats>>,
-    vocab_size: usize,
-}
-
-#[derive(Debug, Default)]
+/// Engine statistics for /metrics endpoint
+#[derive(Debug, Default, Clone)]
 pub struct EngineStats {
     pub requests_completed: u64,
     pub requests_failed: u64,
@@ -55,79 +40,1023 @@ pub struct EngineStats {
     pub total_tokens_generated: u64,
     pub num_running: usize,
     pub num_waiting: usize,
+    pub prompt_tokens_processed: u64,
+    pub cache_utilization: f32,
+}
+
+/// Layer boundary within the compute graph for KV cache interception
+#[derive(Debug, Clone)]
+struct LayerBoundary {
+    /// Index of the pre-attention norm op (start of attention block)
+    norm_op_idx: usize,
+    /// Index of the K projection op
+    k_proj_op_idx: usize,
+    /// Index of the V projection op
+    v_proj_op_idx: usize,
+    /// Index of the RoPE op
+    rope_op_idx: usize,
+    /// Index of the FlashAttention op
+    attention_op_idx: usize,
+    /// Output tensor ID of K projection (pre-RoPE)
+    k_proj_output: rullur_core::TensorId,
+    /// Output tensor ID of V projection
+    v_proj_output: rullur_core::TensorId,
+    /// Output tensor ID of K after RoPE (k_rope)
+    k_rope_output: rullur_core::TensorId,
+    /// Output tensor ID of Q after RoPE (q_rope)
+    q_rope_output: rullur_core::TensorId,
+    /// Output tensor ID of attention output
+    attn_output: rullur_core::TensorId,
+    /// Number of KV heads in this layer
+    num_kv_heads: usize,
+    /// Head dimension in this layer
+    head_dim: usize,
+}
+
+/// Inference model backed by an InferenceSession implementing ServableModel
+struct SessionBackedModel {
+    session: Arc<InferenceSession>,
+    vocab_size: usize,
+    eos_token_id: u32,
+    /// Pre-computed layer boundaries for KV cache interception
+    layer_boundaries: Vec<LayerBoundary>,
+    /// Number of transformer layers (inferred from graph)
+    num_layers: usize,
+    /// Number of query attention heads
+    num_heads: usize,
+    /// Number of KV attention heads (for GQA)
+    num_kv_heads: usize,
+    /// Head dimension
+    head_dim: usize,
+    /// Hidden size
+    hidden_size: usize,
+}
+
+impl SessionBackedModel {
+    /// Analyze the compute graph to find layer boundaries for KV cache interception
+    fn analyze_graph(session: &InferenceSession) -> Vec<LayerBoundary> {
+        let ops = &session.graph().ops;
+        let mut boundaries = Vec::new();
+
+        // Find all FlashAttention ops
+        let attn_ops: Vec<(usize, &rullur_micro_ops::MicroOp)> = ops
+            .iter()
+            .enumerate()
+            .filter(|(_, op)| matches!(op.op_type, rullur_micro_ops::MicroOpType::FlashAttention { .. }))
+            .collect();
+
+        for (attn_idx, _attn_op) in &attn_ops {
+            let attn_op = &ops[*attn_idx];
+
+            // Extract attention parameters
+            let (num_kv_heads, head_dim) = match &attn_op.op_type {
+                rullur_micro_ops::MicroOpType::FlashAttention {
+                    num_kv_heads: Some(nkv),
+                    head_dim: hd,
+                    ..
+                } => (*nkv, *hd),
+                rullur_micro_ops::MicroOpType::FlashAttention {
+                    num_heads: nh,
+                    head_dim: hd,
+                    ..
+                } => (*nh, *hd),
+                _ => continue,
+            };
+
+            // FlashAttention inputs: [q_rope, k_rope, v_proj]
+            // The V input (index 2) is the v_proj output
+            let v_proj_output = attn_op.inputs[2];
+
+            // RoPE outputs: [q_rope, k_rope]
+            // RoPE inputs: [q_proj, k_proj]
+            // Find the RoPE op just before this attention
+            let rope_idx = ops[..*attn_idx]
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, op)| matches!(op.op_type, rullur_micro_ops::MicroOpType::RoPE { .. }))
+                .map(|(idx, _)| idx);
+
+            let (k_proj_output, k_rope_output, q_rope_output, rope_idx) = if let Some(ri) = rope_idx {
+                let rope_op = &ops[ri];
+                let k_proj_output = rope_op.inputs[1]; // RoPE input[1] = k_proj
+                let k_rope_output = rope_op.outputs[1]; // RoPE output[1] = k_rope
+                let q_rope_output = rope_op.outputs[0]; // RoPE output[0] = q_rope
+                (k_proj_output, k_rope_output, q_rope_output, ri)
+            } else {
+                continue;
+            };
+
+            // Find K projection Gemm: its output is k_proj_output
+            let k_proj_op_idx = ops[..rope_idx]
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, op)| {
+                    if let rullur_micro_ops::MicroOpType::Gemm { .. } = op.op_type {
+                        op.outputs.contains(&k_proj_output)
+                    } else {
+                        false
+                    }
+                })
+                .map(|(idx, _)| idx)
+                .unwrap_or(0);
+
+            // Find V projection Gemm: its output is v_proj_output
+            let v_proj_op_idx = ops[..rope_idx]
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, op)| {
+                    if let rullur_micro_ops::MicroOpType::Gemm { .. } = op.op_type {
+                        op.outputs.contains(&v_proj_output)
+                    } else {
+                        false
+                    }
+                })
+                .map(|(idx, _)| idx)
+                .unwrap_or(0);
+
+            // Find pre-attention norm: walk backward from k_proj to find RmsNorm
+            let norm_op_idx = ops[..k_proj_op_idx]
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, op)| matches!(op.op_type, rullur_micro_ops::MicroOpType::RmsNorm { .. }))
+                .map(|(idx, _)| idx)
+                .unwrap_or(0);
+
+            // Attention output is the first output of the FlashAttention op
+            let attn_output = attn_op.outputs[0];
+
+            boundaries.push(LayerBoundary {
+                norm_op_idx,
+                k_proj_op_idx,
+                v_proj_op_idx,
+                rope_op_idx: rope_idx,
+                attention_op_idx: *attn_idx,
+                k_proj_output,
+                v_proj_output,
+                k_rope_output,
+                q_rope_output,
+                attn_output,
+                num_kv_heads,
+                head_dim,
+            });
+        }
+
+        boundaries
+    }
+
+    /// Extract K/V tensors from executor buffers after prefill and save to PagedKVCache
+    fn extract_and_save_kv(
+        &self,
+        kv_cache: &PagedKVCache,
+        request_ids: &[rullur_executor::paged_attention::block_manager::RequestId],
+        _seq_len: usize,
+    ) -> rullur_core::Result<()> {
+        let kv_hidden = self.num_kv_heads * self.head_dim;
+
+        for (layer_idx, boundary) in self.layer_boundaries.iter().enumerate() {
+            // Get the shape of K_rope and V projection outputs
+            let k_shape = self.session.tensor_shape(boundary.k_rope_output);
+            let v_shape = self.session.tensor_shape(boundary.v_proj_output);
+
+            if k_shape.is_none() || v_shape.is_none() {
+                tracing::warn!(
+                    "Missing shape for K/V output at layer {}",
+                    layer_idx
+                );
+                continue;
+            }
+            let k_shape = k_shape.unwrap();
+            let v_shape = v_shape.unwrap();
+
+            // Read K_rope output from executor
+            let k_size = k_shape.size_bytes();
+            let mut k_bytes = vec![0u8; k_size];
+            self.session
+                .get_tensor_data(boundary.k_rope_output, &mut k_bytes)
+                .map_err(|e| {
+                    rullur_core::RullurError::Backend(format!(
+                        "Failed to read K_rope layer {}: {}",
+                        layer_idx, e
+                    ))
+                })?;
+
+            let k_data: Vec<f32> = k_bytes
+                .chunks_exact(4)
+                .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                .collect();
+
+            // Read V proj output from executor
+            let v_size = v_shape.size_bytes();
+            let mut v_bytes = vec![0u8; v_size];
+            self.session
+                .get_tensor_data(boundary.v_proj_output, &mut v_bytes)
+                .map_err(|e| {
+                    rullur_core::RullurError::Backend(format!(
+                        "Failed to read V_proj layer {}: {}",
+                        layer_idx, e
+                    ))
+                })?;
+
+            let v_data: Vec<f32> = v_bytes
+                .chunks_exact(4)
+                .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                .collect();
+
+            // Reshape from flat -> [seq_len, num_kv_heads, head_dim]
+            let actual_k_seq = k_data.len() / kv_hidden;
+            let actual_v_seq = v_data.len() / kv_hidden;
+
+            let k_array = ndarray::Array3::from_shape_vec(
+                (actual_k_seq, self.num_kv_heads, self.head_dim),
+                k_data,
+            )
+            .map_err(|e| {
+                rullur_core::RullurError::Backend(format!("Failed to reshape K layer {}: {}", layer_idx, e))
+            })?;
+
+            let v_array = ndarray::Array3::from_shape_vec(
+                (actual_v_seq, self.num_kv_heads, self.head_dim),
+                v_data,
+            )
+            .map_err(|e| {
+                rullur_core::RullurError::Backend(format!("Failed to reshape V layer {}: {}", layer_idx, e))
+            })?;
+
+            // Save K/V to PagedKVCache for each request
+            for request_id in request_ids {
+                kv_cache
+                    .append(*request_id, layer_idx, &k_array, &v_array)
+                    .map_err(|e| {
+                        rullur_core::RullurError::Backend(format!(
+                            "Failed to append KV cache layer {}: {}",
+                            layer_idx, e
+                        ))
+                    })?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Decode step with KV cache injection
+    ///
+    /// Executes the model layer-by-layer, injecting cached K/V from PagedKVCache
+    /// into each attention layer so the model attends over the full context.
+    ///
+    /// For the first token (total_seq_len == 1), runs the full model normally
+    /// since there's no past context to inject.
+    fn decode_with_kv_cache(
+        &self,
+        kv_cache: &PagedKVCache,
+        request_ids: &[rullur_executor::paged_attention::block_manager::RequestId],
+        total_seq_len: usize,
+    ) -> rullur_core::Result<()> {
+        if self.layer_boundaries.is_empty() || request_ids.is_empty() {
+            self.session
+                .run()
+                .map_err(|e| rullur_core::RullurError::Backend(format!("Decode run failed: {}", e)))?;
+            return Ok(());
+        }
+
+        // First token: no past context, run normally and save K/V
+        if total_seq_len <= 1 {
+            self.session
+                .run()
+                .map_err(|e| rullur_core::RullurError::Backend(format!("First token run failed: {}", e)))?;
+            self.extract_and_save_kv(kv_cache, request_ids, 1)?;
+            return Ok(());
+        }
+
+        let request_id = request_ids[0];
+        let kv_hidden = self.num_kv_heads * self.head_dim;
+        let num_layers = self.layer_boundaries.len();
+        let num_ops = self.session.num_ops();
+
+        // For each layer, we execute in three phases:
+        // Phase 1: Run from layer_start through RoPE (produces q_rope, k_rope, v_proj)
+        // Phase 2: Inject cached K/V, resize buffers, set seq_len, run FlashAttention
+        // Phase 3: Resize K/V buffers back, run rest of layer (output proj + residual + MLP + residual)
+        let layer_ends: Vec<usize> = self
+            .layer_boundaries
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                if i + 1 < num_layers {
+                    self.layer_boundaries[i + 1].norm_op_idx
+                } else {
+                    num_ops
+                }
+            })
+            .collect();
+
+        for (layer_idx, boundary) in self.layer_boundaries.iter().enumerate() {
+            let layer_start = boundary.norm_op_idx;
+            let rope_end = boundary.rope_op_idx + 1; // inclusive end → exclusive: +1
+            let attn_idx = boundary.attention_op_idx;
+            let layer_end = layer_ends[layer_idx]; // exclusive
+
+            // Phase 1: Run ops from layer_start through RoPE
+            self.session
+                .run_range(layer_start, rope_end)
+                .map_err(|e| {
+                    rullur_core::RullurError::Backend(format!(
+                        "Decode phase1 layer {} run {}..{} failed: {}",
+                        layer_idx, layer_start, rope_end, e
+                    ))
+                })?;
+
+            // Read new K_rope and V_proj from executor buffers
+            let new_k_data = {
+                let k_shape = self.session.tensor_shape(boundary.k_rope_output);
+                let k_size = k_shape.map(|s| s.size_bytes()).unwrap_or(kv_hidden * 4);
+                let mut k_bytes = vec![0u8; k_size];
+                self.session
+                    .get_tensor_data(boundary.k_rope_output, &mut k_bytes)
+                    .map_err(|e| {
+                        rullur_core::RullurError::Backend(format!(
+                            "Failed to read K_rope layer {}: {}",
+                            layer_idx, e
+                        ))
+                    })?;
+                k_bytes
+                    .chunks_exact(4)
+                    .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                    .collect::<Vec<f32>>()
+            };
+
+            let new_v_data = {
+                let v_shape = self.session.tensor_shape(boundary.v_proj_output);
+                let v_size = v_shape.map(|s| s.size_bytes()).unwrap_or(kv_hidden * 4);
+                let mut v_bytes = vec![0u8; v_size];
+                self.session
+                    .get_tensor_data(boundary.v_proj_output, &mut v_bytes)
+                    .map_err(|e| {
+                        rullur_core::RullurError::Backend(format!(
+                            "Failed to read V_proj layer {}: {}",
+                            layer_idx, e
+                        ))
+                    })?;
+                v_bytes
+                    .chunks_exact(4)
+                    .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                    .collect::<Vec<f32>>()
+            };
+
+            // Save new K/V to PagedKVCache
+            let new_k_seq = new_k_data.len() / kv_hidden;
+            let new_v_seq = new_v_data.len() / kv_hidden;
+            let new_k_array = ndarray::Array3::from_shape_vec(
+                (new_k_seq, self.num_kv_heads, self.head_dim),
+                new_k_data,
+            )
+            .map_err(|e| {
+                rullur_core::RullurError::Backend(format!(
+                    "Failed to reshape new K layer {}: {}",
+                    layer_idx, e
+                ))
+            })?;
+            let new_v_array = ndarray::Array3::from_shape_vec(
+                (new_v_seq, self.num_kv_heads, self.head_dim),
+                new_v_data,
+            )
+            .map_err(|e| {
+                rullur_core::RullurError::Backend(format!(
+                    "Failed to reshape new V layer {}: {}",
+                    layer_idx, e
+                ))
+            })?;
+            kv_cache
+                .append(request_id, layer_idx, &new_k_array, &new_v_array)
+                .map_err(|e| {
+                    rullur_core::RullurError::Backend(format!(
+                        "Failed to append KV cache layer {}: {}",
+                        layer_idx, e
+                    ))
+                })?;
+
+            // Load full cached K/V from PagedKVCache
+            let (cached_k, cached_v) = kv_cache
+                .get(request_id, layer_idx)
+                .map_err(|e| {
+                    rullur_core::RullurError::Backend(format!(
+                        "Failed to get KV cache layer {}: {}",
+                        layer_idx, e
+                    ))
+                })?;
+
+            // Concatenate cached + new K/V into flat f32 buffers
+            // cached_k shape: [total_seq_len, num_kv_heads, head_dim]
+            // After append above, total_seq_len includes the new token
+            let concat_k: Vec<f32> = cached_k
+                .as_slice()
+                .ok_or_else(|| {
+                    rullur_core::RullurError::Backend(format!(
+                        "Failed to flatten cached K layer {}",
+                        layer_idx
+                    ))
+                })?
+                .to_vec();
+            let concat_v: Vec<f32> = cached_v
+                .as_slice()
+                .ok_or_else(|| {
+                    rullur_core::RullurError::Backend(format!(
+                        "Failed to flatten cached V layer {}",
+                        layer_idx
+                    ))
+                })?
+                .to_vec();
+
+            let total_k_len = concat_k.len();
+            let total_v_len = concat_v.len();
+            let cached_seq_len = total_k_len / kv_hidden;
+
+            // Resize K_rope and V_proj buffers to hold full sequence
+            // Shape: [1, cached_seq_len, kv_hidden] (3D) to match graph convention
+            let k_new_shape = rullur_core::TensorShape::new(
+                vec![1, cached_seq_len, kv_hidden],
+                rullur_core::DataType::F32,
+            );
+            let v_new_shape = rullur_core::TensorShape::new(
+                vec![1, cached_seq_len, kv_hidden],
+                rullur_core::DataType::F32,
+            );
+            self.session.resize_buffer(boundary.k_rope_output, k_new_shape.clone())?;
+            self.session.resize_buffer(boundary.v_proj_output, v_new_shape.clone())?;
+
+            // Write concatenated K/V data into the resized buffers
+            let k_bytes: Vec<u8> = concat_k
+                .iter()
+                .flat_map(|f| f.to_le_bytes())
+                .collect();
+            let v_bytes: Vec<u8> = concat_v
+                .iter()
+                .flat_map(|f| f.to_le_bytes())
+                .collect();
+            self.session.set_tensor_data(boundary.k_rope_output, &k_bytes)?;
+            self.session.set_tensor_data(boundary.v_proj_output, &v_bytes)?;
+
+            // Set attention seq_len to full sequence length for this layer
+            {
+                let mut graph = self.session.graph_mut();
+                for op in &mut graph.ops {
+                    if let rullur_micro_ops::MicroOpType::FlashAttention {
+                        seq_len: ref mut sl,
+                        ..
+                    } = op.op_type
+                    {
+                        if op.outputs.contains(&boundary.attn_output) {
+                            *sl = cached_seq_len;
+                        }
+                    }
+                    // Also handle Attention ops (non-flash variant)
+                    if let rullur_micro_ops::MicroOpType::Attention {
+                        seq_len: ref mut sl,
+                        ..
+                    } = op.op_type
+                    {
+                        if op.outputs.contains(&boundary.attn_output) {
+                            *sl = cached_seq_len;
+                        }
+                    }
+                }
+            }
+
+            // Phase 2: Run FlashAttention with full-context K/V
+            self.session
+                .run_range(attn_idx, attn_idx + 1)
+                .map_err(|e| {
+                    rullur_core::RullurError::Backend(format!(
+                        "Decode attention layer {} run {}..{} failed: {}",
+                        layer_idx,
+                        attn_idx,
+                        attn_idx + 1,
+                        e
+                    ))
+                })?;
+
+            // Phase 3: Resize K/V buffers back to decode shape
+            let k_decode_shape = rullur_core::TensorShape::new(
+                vec![1, 1, kv_hidden],
+                rullur_core::DataType::F32,
+            );
+            let v_decode_shape = rullur_core::TensorShape::new(
+                vec![1, 1, kv_hidden],
+                rullur_core::DataType::F32,
+            );
+            self.session
+                .resize_buffer(boundary.k_rope_output, k_decode_shape)?;
+            self.session
+                .resize_buffer(boundary.v_proj_output, v_decode_shape)?;
+
+            // Reset attention seq_len back to 1
+            {
+                let mut graph = self.session.graph_mut();
+                for op in &mut graph.ops {
+                    if let rullur_micro_ops::MicroOpType::FlashAttention {
+                        seq_len: ref mut sl,
+                        ..
+                    } = op.op_type
+                    {
+                        if op.outputs.contains(&boundary.attn_output) {
+                            *sl = 1;
+                        }
+                    }
+                    if let rullur_micro_ops::MicroOpType::Attention {
+                        seq_len: ref mut sl,
+                        ..
+                    } = op.op_type
+                    {
+                        if op.outputs.contains(&boundary.attn_output) {
+                            *sl = 1;
+                        }
+                    }
+                }
+            }
+
+            // Run the rest of the layer (output projection + residual + MLP + residual)
+            self.session
+                .run_range(attn_idx + 1, layer_end)
+                .map_err(|e| {
+                    rullur_core::RullurError::Backend(format!(
+                        "Decode phase3 layer {} run {}..{} failed: {}",
+                        layer_idx,
+                        attn_idx + 1,
+                        layer_end,
+                        e
+                    ))
+                })?;
+        }
+
+        Ok(())
+    }
+}
+
+impl ServableModel for SessionBackedModel {
+    fn forward(
+        &self,
+        input_ids: &Array2<u32>,
+        positions: &Array2<u32>,
+        kv_cache: &PagedKVCache,
+        block_tables: &[Vec<usize>],
+        seq_lens: &[usize],
+        request_ids: &[rullur_executor::paged_attention::block_manager::RequestId],
+    ) -> rullur_core::Result<Array2<f32>> {
+        let _batch_size = input_ids.shape()[0];
+        let seq_len = input_ids.shape()[1];
+        let is_prefill = seq_len > 1;
+
+        let total_seq_len = if is_prefill {
+            seq_len
+        } else {
+            seq_lens.get(0).copied().unwrap_or(seq_len)
+        };
+
+        if is_prefill {
+            // ===== BATCHED PREFILL: Process all prompt tokens in a single forward pass =====
+            let snapshot = self.session.prepare_for_prefill(seq_len)
+                .map_err(|e| rullur_core::RullurError::Backend(format!("prepare_for_prefill failed: {}", e)))?;
+
+            // Set input token IDs — now shaped [1, seq_len]
+            let input_bytes: Vec<u8> = input_ids
+                .iter()
+                .flat_map(|&id| id.to_le_bytes())
+                .collect();
+            self.session
+                .set_input(0, &input_bytes)
+                .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to set input_ids: {}", e)))?;
+
+            // Set position IDs if the graph has a second input
+            if self.session.input_ids().len() > 1 {
+                let pos_bytes: Vec<u8> = positions
+                    .iter()
+                    .flat_map(|&p| p.to_le_bytes())
+                    .collect();
+                self.session
+                    .set_input(1, &pos_bytes)
+                    .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to set positions: {}", e)))?;
+            }
+
+            // Run the full model with batched prefill
+            self.session
+                .run()
+                .map_err(|e| rullur_core::RullurError::Backend(format!("Prefill run failed: {}", e)))?;
+
+            // Extract K/V for each layer and save to PagedKVCache
+            if !self.layer_boundaries.is_empty() && !request_ids.is_empty() {
+                self.extract_and_save_kv(kv_cache, request_ids, seq_len)?;
+            }
+
+            // Extract output logits — we only need the last token's logits for sampling
+            let output_size = {
+                let graph = self.session.graph();
+                let output_shape = graph
+                    .tensor_shapes
+                    .get(&self.session.output_ids()[0])
+                    .ok_or_else(|| rullur_core::RullurError::Backend("No output tensor shape".to_string()))?;
+                output_shape.size_bytes()
+            };
+            let mut output_bytes = vec![0u8; output_size];
+            self.session
+                .get_output(0, &mut output_bytes)
+                .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to get output: {}", e)))?;
+
+            let output_f32: Vec<f32> = output_bytes
+                .chunks_exact(4)
+                .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                .collect();
+
+            // Restore decode shapes before returning
+            self.session.restore_decode_shapes(snapshot)
+                .map_err(|e| rullur_core::RullurError::Backend(format!("restore_decode_shapes failed: {}", e)))?;
+
+            // For prefill, output shape is [seq_len, vocab_size].
+            // We only need the last row for sampling the next token.
+            let vocab_size = self.vocab_size;
+            let total_elements = output_f32.len();
+            let last_token_logits_start = if total_elements > vocab_size {
+                total_elements - vocab_size
+            } else {
+                0
+            };
+
+            let logits: Vec<f32> = output_f32[last_token_logits_start..].to_vec();
+            ndarray::Array2::from_shape_vec((1, vocab_size), logits)
+                .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to reshape output: {}", e)))
+        } else {
+            // ===== DECODE: Layer-by-layer with KV cache injection =====
+            let start_pos = total_seq_len.saturating_sub(1);
+            self.session.set_rope_start_pos(start_pos);
+
+            // Set input token IDs as U32 bytes — single token [1, 1]
+            let input_bytes: Vec<u8> = input_ids
+                .iter()
+                .flat_map(|&id| id.to_le_bytes())
+                .collect();
+            self.session
+                .set_input(0, &input_bytes)
+                .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to set input_ids: {}", e)))?;
+
+            // Set position IDs if the graph has a second input
+            if self.session.input_ids().len() > 1 {
+                let pos_bytes: Vec<u8> = positions
+                    .iter()
+                    .flat_map(|&p| p.to_le_bytes())
+                    .collect();
+                self.session
+                    .set_input(1, &pos_bytes)
+                    .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to set positions: {}", e)))?;
+            }
+
+            self.decode_with_kv_cache(kv_cache, request_ids, total_seq_len)?;
+
+            // Extract output logits
+            let output_size = {
+                let graph = self.session.graph();
+                let output_shape = graph
+                    .tensor_shapes
+                    .get(&self.session.output_ids()[0])
+                    .ok_or_else(|| rullur_core::RullurError::Backend("No output tensor shape".to_string()))?;
+                output_shape.size_bytes()
+            };
+            let mut output_bytes = vec![0u8; output_size];
+            self.session
+                .get_output(0, &mut output_bytes)
+                .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to get output: {}", e)))?;
+
+            let output_f32: Vec<f32> = output_bytes
+                .chunks_exact(4)
+                .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                .collect();
+
+            let vocab_size = self.vocab_size;
+            ndarray::Array2::from_shape_vec((1, vocab_size), output_f32)
+                .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to reshape output: {}", e)))
+        }
+    }
+
+    fn vocab_size(&self) -> usize {
+        self.vocab_size
+    }
+
+    fn eos_token_id(&self) -> u32 {
+        self.eos_token_id
+    }
+}
+
+/// Inference engine
+///
+/// Primary interface between HTTP API handlers and the execution backend.
+/// Uses ServingEngine for continuous batching with PagedAttention when a model
+/// is loaded. Falls back to placeholder mode when no model is available.
+pub struct InferenceEngine {
+    model_name: String,
+    tokenizer: Arc<tokenizers::Tokenizer>,
+    backend: Arc<dyn Backend>,
+    backend_type: BackendSelection,
+    stats: parking_lot::RwLock<EngineStats>,
+    vocab_size: usize,
+    eos_token_id: u32,
+
+    /// ServingEngine for continuous batching (set when model is loaded)
+    serving_engine: Option<Arc<ServingEngine<SessionBackedModel>>>,
+
+    /// Channel for submitting generation requests to the step loop
+    request_tx: Option<mpsc::UnboundedSender<GenerationRequest>>,
+
+    /// Background step loop handle
+    step_loop_handle: Option<tokio::task::JoinHandle<()>>,
+}
+
+/// Internal generation request
+struct GenerationRequest {
+    prompt_tokens: Vec<u32>,
+    max_tokens: usize,
+    temperature: f32,
+    top_p: f32,
+    result_tx: tokio::sync::oneshot::Sender<GenerationResult>,
+    /// Optional streaming channel for token-by-token delivery
+    stream_tx: Option<mpsc::Sender<ExecutorStreamEvent>>,
+}
+
+/// Internal generation result
+struct GenerationResult {
+    tokens: Vec<u32>,
+    finish_reason: String,
+}
+
+/// Tracks a pending request in the step loop
+struct PendingRequest {
+    result_tx: tokio::sync::oneshot::Sender<GenerationResult>,
+    stream_tx: Option<mpsc::Sender<ExecutorStreamEvent>>,
+    position: usize,
 }
 
 impl InferenceEngine {
-    /// Create new inference engine with specified backend
+    /// Create a new inference engine without a loaded model
     pub fn new(
         model_name: String,
         tokenizer_path: &str,
         backend_type: BackendSelection,
     ) -> ApiResult<Self> {
-        let tokenizer = Tokenizer::from_file(tokenizer_path)
+        let tokenizer_raw = Tokenizer::from_file(tokenizer_path)
             .map_err(|e| ApiError::Internal(format!("Failed to load tokenizer: {}", e)))?;
 
-        // Initialize backend
         let backend = Self::create_backend(backend_type)?;
-
-        // Get vocab size from tokenizer
-        let vocab_size = tokenizer.get_vocab_size(true);
+        let vocab_size = tokenizer_raw.get_vocab_size(true);
+        let eos_token_id = tokenizer_raw.token_to_id("</s>").unwrap_or(2);
+        let tokenizer = Arc::new(tokenizer_raw);
 
         Ok(Self {
             model_name,
-            tokenizer: Arc::new(tokenizer),
+            tokenizer,
             backend,
             backend_type,
-            text_generator: None,
-            session: None,
-            stats: Arc::new(RwLock::new(EngineStats::default())),
+            stats: parking_lot::RwLock::new(EngineStats::default()),
             vocab_size,
+            eos_token_id,
+            serving_engine: None,
+            request_tx: None,
+            step_loop_handle: None,
         })
     }
 
-    /// Create new inference engine with model graph and session
-    ///
-    /// This is the full initialization path that should be used when you have
-    /// a loaded model and compute graph.
+    /// Create engine with a pre-loaded inference session
     pub fn with_session(
         model_name: String,
         tokenizer_path: &str,
         session: Arc<InferenceSession>,
         max_seq_len: usize,
+        eos_token_id_override: Option<u32>,
     ) -> ApiResult<Self> {
-        let tokenizer = Tokenizer::from_file(tokenizer_path)
+        let tokenizer_raw = Tokenizer::from_file(tokenizer_path)
             .map_err(|e| ApiError::Internal(format!("Failed to load tokenizer: {}", e)))?;
 
-        let vocab_size = tokenizer.get_vocab_size(true);
+        let vocab_size = tokenizer_raw.get_vocab_size(true);
+        // Use eos_token_id from config if provided, otherwise fall back to tokenizer lookup
+        let eos_token_id = eos_token_id_override
+            .unwrap_or_else(|| tokenizer_raw.token_to_id("</s>").unwrap_or(0));
+        let backend = Arc::new(CpuBackend::new()) as Arc<dyn Backend>;
+        let backend_type = BackendSelection::Cpu;
 
-        // Create generation config
-        let gen_config = GenerationConfig {
-            max_new_tokens: 512,
+        // Derive model config from the compute graph
+        let num_layers = Self::infer_num_layers(&session);
+        let num_heads = Self::infer_num_heads(&session);
+        let num_kv_heads = Self::infer_num_kv_heads(&session);
+        let head_dim = Self::infer_head_dim(&session);
+
+        // Analyze graph for layer boundaries (KV cache interception points)
+        let layer_boundaries = SessionBackedModel::analyze_graph(&session);
+        let hidden_size = num_heads * head_dim;
+
+        tracing::info!(
+            "Inferred model config: {} layers, {} heads, {} kv_heads, head_dim={}, hidden={}, {} layer boundaries found",
+            num_layers, num_heads, num_kv_heads, head_dim, hidden_size, layer_boundaries.len()
+        );
+
+        let serving_config = ServingConfig {
+            max_batch_size: 32,
+            max_tokens_per_batch: 4096,
+            block_size: 16,
+            max_blocks: 1024,
+            num_layers,
+            num_heads,
+            num_kv_heads,
+            head_dim,
             max_seq_len,
-            sampling_strategy: SamplingStrategy::Greedy,
-            stop_token_ids: vec![2], // EOS token
-            use_kv_cache: true,
+            request_timeout_secs: 600,
         };
 
-        // Create text generator
-        let text_gen = TextGenerator::new(session.clone(), gen_config);
+        let model = SessionBackedModel {
+            session: session.clone(),
+            vocab_size,
+            eos_token_id,
+            layer_boundaries,
+            num_layers,
+            num_heads,
+            num_kv_heads,
+            head_dim,
+            hidden_size,
+        };
 
-        // Create CPU backend (could be extracted from session in full implementation)
-        let backend = Arc::new(CpuBackend::new()) as Arc<dyn Backend>;
+        let tokenizer = Arc::new(tokenizer_raw);
+        let serving_engine = Arc::new(
+            ServingEngine::new(model, tokenizer.clone(), serving_config)
+                .map_err(|e| ApiError::Internal(format!("Failed to create serving engine: {}", e)))?,
+        );
+
+        let (request_tx, request_rx) = mpsc::unbounded_channel::<GenerationRequest>();
+
+        // Start the background step loop
+        let engine_clone = serving_engine.clone();
+        let step_handle = tokio::spawn(async move {
+            Self::run_step_loop(engine_clone, request_rx).await;
+        });
 
         Ok(Self {
             model_name,
-            tokenizer: Arc::new(tokenizer),
+            tokenizer,
             backend,
-            backend_type: BackendSelection::Cpu,
-            text_generator: Some(Arc::new(Mutex::new(text_gen))),
-            session: Some(session),
-            stats: Arc::new(RwLock::new(EngineStats::default())),
+            backend_type,
+            stats: parking_lot::RwLock::new(EngineStats::default()),
             vocab_size,
+            eos_token_id,
+            serving_engine: Some(serving_engine),
+            request_tx: Some(request_tx),
+            step_loop_handle: Some(step_handle),
         })
     }
 
-    /// Create backend based on selection
+    /// Background step loop that drives the serving engine
+    async fn run_step_loop(
+        engine: Arc<ServingEngine<SessionBackedModel>>,
+        mut request_rx: mpsc::UnboundedReceiver<GenerationRequest>,
+    ) {
+        use rullur_executor::GenerationParams;
+
+        // Track pending requests by request_id
+        let pending: Arc<parking_lot::Mutex<std::collections::HashMap<u64, PendingRequest>>> =
+            Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new()));
+
+        loop {
+            // Drain incoming requests
+            while let Ok(mut req) = request_rx.try_recv() {
+                let params = GenerationParams {
+                    max_tokens: req.max_tokens,
+                    temperature: req.temperature,
+                    top_p: req.top_p,
+                    top_k: 0,
+                    stop_sequences: Vec::new(),
+                    stream: req.stream_tx.is_some(),
+                };
+
+                let stream_tx = req.stream_tx.take();
+                match engine.add_request_tokens(req.prompt_tokens, params) {
+                    Ok(rid) => {
+                        pending.lock().insert(
+                            rid.0,
+                            PendingRequest {
+                                result_tx: req.result_tx,
+                                stream_tx,
+                                position: 0,
+                            },
+                        );
+                    }
+                    Err(e) => {
+                        tracing::warn!("Failed to add request: {}", e);
+                        let _ = req.result_tx.send(GenerationResult {
+                            tokens: Vec::new(),
+                            finish_reason: "error".to_string(),
+                        });
+                    }
+                }
+            }
+
+            // Step the engine
+            match engine.step() {
+                Ok(tokens) => {
+                    for stream_token in tokens {
+                        let rid = stream_token.request_id.0;
+                        let mut pending_guard = pending.lock();
+                        if let Some(pending_req) = pending_guard.get_mut(&rid) {
+                            if let Some(ref stx) = pending_req.stream_tx {
+                                let _ = stx.try_send(ExecutorStreamEvent {
+                                    token_id: stream_token.token,
+                                    text: String::new(),
+                                    position: pending_req.position,
+                                    is_final: stream_token.is_final,
+                                    logprob: None,
+                                });
+                            }
+                            pending_req.position += 1;
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::error!("Step error: {}", e);
+                }
+            }
+
+            // Check for completed requests
+            for output in engine.get_completed() {
+                let rid = output.request_id.0;
+                if let Some(pending_req) = pending.lock().remove(&rid) {
+                    let finish_reason = match output.stop_reason {
+                        ServingStopReason::MaxTokens => "length".to_string(),
+                        ServingStopReason::EndOfSequence => "stop".to_string(),
+                        ServingStopReason::StopSequence => "stop".to_string(),
+                        ServingStopReason::Cancelled => "cancel".to_string(),
+                        ServingStopReason::Timeout => "timeout".to_string(),
+                    };
+
+                    // For non-streaming requests, send the full result
+                    let _ = pending_req.result_tx.send(GenerationResult {
+                        tokens: output.tokens,
+                        finish_reason,
+                    });
+                }
+            }
+
+            // Yield to other tasks
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Infer number of layers from the session graph
+    fn infer_num_layers(session: &InferenceSession) -> usize {
+        let graph = session.graph();
+        let attn_count = graph.ops.iter().filter(|op| {
+            matches!(op.op_type,
+                rullur_micro_ops::MicroOpType::FlashAttention { .. } |
+                rullur_micro_ops::MicroOpType::Attention { .. }
+            )
+        }).count();
+
+        if attn_count > 0 { attn_count } else { 32 }
+    }
+
+    /// Infer number of attention heads from the session graph
+    fn infer_num_heads(session: &InferenceSession) -> usize {
+        let graph = session.graph();
+        for op in &graph.ops {
+            if let rullur_micro_ops::MicroOpType::FlashAttention { num_heads, .. } = op.op_type {
+                return num_heads;
+            }
+        }
+        32
+    }
+
+    /// Infer number of KV heads from the session graph
+    fn infer_num_kv_heads(session: &InferenceSession) -> usize {
+        let graph = session.graph();
+        for op in &graph.ops {
+            if let rullur_micro_ops::MicroOpType::FlashAttention { num_heads, num_kv_heads, .. } = op.op_type {
+                return num_kv_heads.unwrap_or(num_heads);
+            }
+        }
+        // Fallback: try RoPE ops
+        for op in &graph.ops {
+            if let rullur_micro_ops::MicroOpType::RoPE { num_kv_heads, .. } = op.op_type {
+                return num_kv_heads;
+            }
+        }
+        32
+    }
+
+    /// Infer head dimension from the session graph
+    fn infer_head_dim(session: &InferenceSession) -> usize {
+        let graph = session.graph();
+        for op in &graph.ops {
+            if let rullur_micro_ops::MicroOpType::FlashAttention { head_dim, .. } = op.op_type {
+                return head_dim;
+            }
+        }
+        128
+    }
+
     fn create_backend(backend_type: BackendSelection) -> ApiResult<Arc<dyn Backend>> {
         match backend_type {
             BackendSelection::Cpu => {
@@ -136,26 +1065,25 @@ impl InferenceEngine {
             #[cfg(feature = "cuda")]
             BackendSelection::Cuda => {
                 use rullur_cuda::CudaBackend;
-                Ok(Arc::new(CudaBackend::new()
-                    .map_err(|e| ApiError::Internal(format!("Failed to create CUDA backend: {}", e)))?) as Arc<dyn Backend>)
+                CudaBackend::new()
+                    .map(|b| Arc::new(b) as Arc<dyn Backend>)
+                    .map_err(|e| ApiError::Internal(format!("Failed to create CUDA backend: {}", e)))
             }
             #[cfg(feature = "metal")]
             BackendSelection::Metal => {
-                // Metal backend is only available on macOS
-                // For now, fall back to CPU since MetalBackend doesn't impl Backend trait yet
                 tracing::info!("Metal backend selected, using CPU backend (Metal integration pending)");
                 Ok(Arc::new(CpuBackend::new()) as Arc<dyn Backend>)
             }
             BackendSelection::Auto => {
-                // Try CUDA first, then Metal, fall back to CPU
                 #[cfg(feature = "cuda")]
                 {
                     use rullur_cuda::CudaBackend;
                     if let Ok(cuda_backend) = CudaBackend::new() {
+                        tracing::info!("Using CUDA backend");
                         return Ok(Arc::new(cuda_backend) as Arc<dyn Backend>);
                     }
                 }
-                // Fallback to CPU
+                tracing::info!("Using CPU backend");
                 Ok(Arc::new(CpuBackend::new()) as Arc<dyn Backend>)
             }
             #[allow(unreachable_patterns)]
@@ -166,12 +1094,7 @@ impl InferenceEngine {
         }
     }
 
-    /// Get model name
-    pub fn model_name(&self) -> &str {
-        &self.model_name
-    }
-
-    /// Generate text from prompt
+    /// Generate text from a prompt (non-streaming)
     pub async fn generate(
         &self,
         prompt: String,
@@ -179,110 +1102,173 @@ impl InferenceEngine {
     ) -> ApiResult<(Vec<GenerateOutput>, usize, f64)> {
         let start = Instant::now();
 
-        // Increment running count
         {
             let mut stats = self.stats.write();
             stats.num_running += 1;
         }
 
-        // Tokenize prompt
-        let encoding = self
-            .tokenizer
+        let encoding = self.tokenizer
             .encode(prompt.clone(), false)
             .map_err(|e| ApiError::TokenizationError(e.to_string()))?;
 
-        let input_token_ids: Vec<u32> = encoding.get_ids().to_vec();
-        let prompt_tokens = input_token_ids.len();
+        let prompt_tokens: Vec<u32> = encoding.get_ids().to_vec();
+        let prompt_len = prompt_tokens.len();
 
-        // Generate based on whether we have a real generator or not
-        let (generated_text, generated_tokens, finish_reason) = if let Some(ref text_gen) = self.text_generator {
-            // Use real TextGenerator
-            let mut generator = text_gen.lock();
-
-            // Note: The current generator uses its own sampling config
-            // In a full implementation, you'd want to create a new generator
-            // with the desired sampling params or make the config mutable
-            let result_tokens = tokio::task::block_in_place(|| {
-                generator.generate(&input_token_ids)
-                    .map_err(|e| ApiError::InferenceError(e.to_string()))
-            })?;
-
-            // Decode generated tokens
-            let decoded = self.tokenizer
-                .decode(&result_tokens[prompt_tokens..], false)
+        if !self.has_model() {
+            let generated_text = format!("[Placeholder] {}", prompt);
+            let generated_encoding = self.tokenizer
+                .encode(generated_text.as_str(), false)
                 .map_err(|e| ApiError::TokenizationError(e.to_string()))?;
 
-            let finish = if result_tokens.len() >= params.max_tokens {
-                "length"
-            } else {
-                "stop"
+            let output = GenerateOutput {
+                text: generated_text,
+                tokens: generated_encoding.get_ids().to_vec(),
+                finish_reason: Some("length".to_string()),
+                logprobs: None,
             };
 
-            (decoded, result_tokens[prompt_tokens..].to_vec(), finish.to_string())
-        } else {
-            // Fallback to placeholder generation
-            // This happens when the engine is created without a session
-            let generated_text = format!("Generated response for: {} (placeholder mode - load a model to enable real inference)", prompt);
-            let generated_encoding = self
-                .tokenizer
-                .encode(generated_text.clone(), false)
-                .map_err(|e| ApiError::TokenizationError(e.to_string()))?;
+            let elapsed = start.elapsed().as_secs_f64();
 
-            (generated_text, generated_encoding.get_ids().to_vec(), "length".to_string())
+            {
+                let mut stats = self.stats.write();
+                stats.num_running = stats.num_running.saturating_sub(1);
+                stats.requests_completed += 1;
+                stats.total_generation_time += elapsed;
+            }
+
+            return Ok((vec![output], prompt_len, elapsed));
+        }
+
+        // Submit request to serving engine via channel
+        let (tx, rx) = tokio::sync::oneshot::channel();
+
+        let request = GenerationRequest {
+            prompt_tokens: prompt_tokens.clone(),
+            max_tokens: params.max_tokens,
+            temperature: params.temperature,
+            top_p: params.top_p,
+            result_tx: tx,
+            stream_tx: None,
         };
 
+        if let Some(ref request_tx) = self.request_tx {
+            request_tx.send(request).map_err(|e| {
+                ApiError::Internal(format!("Failed to submit request: {}", e))
+            })?;
+        } else {
+            return Err(ApiError::Internal("No serving engine available".to_string()));
+        }
+
+        // Wait for response
+        let response = rx.await.map_err(|_| {
+            ApiError::Internal("Request channel closed".to_string())
+        })?;
+
+        let elapsed = start.elapsed().as_secs_f64();
+
+        // Decode tokens
+        let decoded = self.tokenizer
+            .decode(&response.tokens, false)
+            .unwrap_or_default();
+
         let output = GenerateOutput {
-            text: generated_text,
-            tokens: generated_tokens.clone(),
-            finish_reason: Some(finish_reason),
+            text: decoded,
+            tokens: response.tokens,
+            finish_reason: Some(response.finish_reason),
             logprobs: None,
         };
 
-        let generation_time = start.elapsed().as_secs_f64();
-
-        // Update stats
         {
             let mut stats = self.stats.write();
-            stats.num_running -= 1;
+            stats.num_running = stats.num_running.saturating_sub(1);
             stats.requests_completed += 1;
-            stats.total_generation_time += generation_time;
-            stats.total_tokens_generated += generated_tokens.len() as u64;
+            stats.total_generation_time += elapsed;
+            stats.total_tokens_generated += output.tokens.len() as u64;
+            stats.prompt_tokens_processed += prompt_len as u64;
         }
 
-        Ok((vec![output], prompt_tokens, generation_time))
+        Ok((vec![output], prompt_len, elapsed))
     }
 
-    /// Convert API sampling params to executor SamplingStrategy
-    fn convert_sampling_params(params: &SamplingParams) -> SamplingStrategy {
-        if params.temperature <= 0.0 {
-            SamplingStrategy::Greedy
-        } else if let Some(top_k) = params.top_k {
-            SamplingStrategy::TopK {
-                k: top_k,
-                temperature: params.temperature,
-            }
-        } else {
-            // Use top_p sampling (nucleus sampling)
-            SamplingStrategy::TopP {
-                p: params.top_p,
-                temperature: params.temperature,
-            }
-        }
-    }
+    /// Generate streaming tokens via channel
+    ///
+    /// Submits the request to the serving engine and returns a channel
+    /// that receives tokens as they are generated.
+    pub async fn generate_stream(
+        &self,
+        prompt: String,
+        params: SamplingParams,
+    ) -> ApiResult<mpsc::Receiver<ExecutorStreamEvent>> {
+        let encoding = self.tokenizer
+            .encode(prompt.clone(), false)
+            .map_err(|e| ApiError::TokenizationError(e.to_string()))?;
 
-    /// Convert stop strings to stop token IDs
-    fn convert_stop_strings(&self, stop_strings: Option<Vec<String>>) -> Vec<u32> {
-        if let Some(stops) = stop_strings {
-            stops.iter()
-                .filter_map(|s| {
-                    // Try to encode each stop string and get the first token
-                    self.tokenizer.encode(s.as_str(), false).ok()
-                        .and_then(|enc| enc.get_ids().first().copied())
-                })
-                .collect()
-        } else {
-            vec![2] // Default EOS token
+        let prompt_tokens: Vec<u32> = encoding.get_ids().to_vec();
+
+        if !self.has_model() {
+            let (tx, rx) = mpsc::channel(32);
+            let placeholder_text = format!("[Placeholder streaming] {}", prompt);
+            let tokenizer = self.tokenizer.clone();
+            tokio::spawn(async move {
+                if let Ok(encoding) = tokenizer.encode(placeholder_text.as_str(), false) {
+                    let tokens = encoding.get_ids();
+                    for (i, &token_id) in tokens.iter().enumerate() {
+                        let text = tokenizer.decode(&[token_id], false).unwrap_or_default();
+                        let is_final = i == tokens.len() - 1;
+                        let event = ExecutorStreamEvent {
+                            token_id,
+                            text,
+                            position: i,
+                            is_final,
+                            logprob: None,
+                        };
+                        if tx.send(event).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            });
+            return Ok(rx);
         }
+
+        // Real streaming: create a channel and pass the sender to the step loop
+        let (stream_tx, stream_rx) = mpsc::channel(32);
+        let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+
+        let request = GenerationRequest {
+            prompt_tokens,
+            max_tokens: params.max_tokens,
+            temperature: params.temperature,
+            top_p: params.top_p,
+            result_tx,
+            stream_tx: Some(stream_tx),
+        };
+
+        if let Some(ref request_tx) = self.request_tx {
+            request_tx.send(request).map_err(|e| {
+                ApiError::Internal(format!("Failed to submit streaming request: {}", e))
+            })?;
+        } else {
+            return Err(ApiError::Internal("No serving engine available".to_string()));
+        }
+
+        // Spawn a task that waits for the final result and detokenizes stream tokens
+        let tokenizer = self.tokenizer.clone();
+        tokio::spawn(async move {
+            // Wait for the final result (needed to clean up the request)
+            if let Ok(result) = result_rx.await {
+                tracing::debug!(
+                    "Streaming request completed: {} tokens, reason: {}",
+                    result.tokens.len(),
+                    result.finish_reason
+                );
+            }
+            // The stream_rx is returned to the caller — they'll read tokens
+            // as they arrive from the step loop via stream_tx
+            let _ = tokenizer; // suppress unused warning
+        });
+
+        Ok(stream_rx)
     }
 
     /// Generate chat completion
@@ -291,18 +1277,14 @@ impl InferenceEngine {
         messages: Vec<crate::models::ChatMessage>,
         params: SamplingParams,
     ) -> ApiResult<(String, usize, usize)> {
-        // Auto-detect chat template from model name
         let template = crate::chat_template::ChatTemplate::from_model(&self.model_name)
             .unwrap_or_else(|_| {
-                // Fallback to LLaMA-2 if detection fails
                 tracing::warn!("Could not auto-detect chat template, using LLaMA-2 format as fallback");
                 crate::chat_template::ChatTemplate::llama2()
             });
 
-        // Apply template to format messages
         let prompt = template.apply(&messages)?;
 
-        // Generate
         let (outputs, prompt_tokens, _) = self.generate(prompt, params).await?;
 
         let completion_text = outputs
@@ -317,86 +1299,19 @@ impl InferenceEngine {
         Ok((completion_text, prompt_tokens, completion_tokens))
     }
 
-    /// Generate streaming tokens
-    ///
-    /// Returns a channel receiver that will yield tokens as they're generated
-    pub async fn generate_stream(
-        &self,
-        prompt: String,
-        params: SamplingParams,
-    ) -> ApiResult<mpsc::Receiver<StreamToken>> {
-        // Tokenize prompt
-        let encoding = self
-            .tokenizer
-            .encode(prompt.clone(), false)
-            .map_err(|e| ApiError::TokenizationError(e.to_string()))?;
-
-        let input_token_ids: Vec<u32> = encoding.get_ids().to_vec();
-
-        if let Some(ref session) = self.session {
-            // Convert stop strings to stop token IDs
-            let stop_token_ids = self.convert_stop_strings(params.stop.clone());
-
-            // Use real StreamingGenerator
-            let stream_config = StreamConfig {
-                max_tokens: params.max_tokens,
-                stop_tokens: stop_token_ids,
-                sampling_strategy: Self::convert_sampling_params(&params),
-                include_logprobs: false,
-                include_stats: true,
-                channel_buffer_size: 10,
-            };
-
-            let mut streaming_gen = StreamingGenerator::new(session.clone(), stream_config);
-
-            let rx = streaming_gen.generate_stream(input_token_ids).await
-                .map_err(|e| ApiError::InferenceError(e.to_string()))?;
-
-            Ok(rx)
-        } else {
-            // Fallback: Create a simple stream that sends placeholder tokens
-            let (tx, rx) = mpsc::channel(10);
-            let tokenizer = self.tokenizer.clone();
-
-            tokio::spawn(async move {
-                // Send a few placeholder tokens
-                let placeholder_text = format!("Streaming response for: {}", prompt);
-                if let Ok(encoding) = tokenizer.encode(placeholder_text, false) {
-                    let tokens = encoding.get_ids();
-                    for (i, &token_id) in tokens.iter().enumerate() {
-                        let stream_token = rullur_executor::StreamToken {
-                            token_id,
-                            text: None,
-                            position: i,
-                            logprob: None,
-                            is_final: i == tokens.len() - 1,
-                            stats: None,
-                        };
-                        if tx.send(stream_token).await.is_err() {
-                            break;
-                        }
-                        tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
-                    }
-                }
-            });
-
-            Ok(rx)
-        }
-    }
-
     /// Get current statistics
     pub fn get_stats(&self) -> EngineStats {
         self.stats.read().clone()
     }
 
-    /// Get backend type
-    pub fn backend_type(&self) -> BackendSelection {
-        self.backend_type
-    }
-
     /// Check if engine has a loaded model
     pub fn has_model(&self) -> bool {
-        self.text_generator.is_some() && self.session.is_some()
+        self.serving_engine.is_some()
+    }
+
+    /// Get model name
+    pub fn model_name(&self) -> &str {
+        &self.model_name
     }
 
     /// Get vocab size
@@ -406,12 +1321,10 @@ impl InferenceEngine {
 
     /// Tokenize text
     pub fn tokenize(&self, text: &str) -> ApiResult<Vec<u32>> {
-        let encoding = self
-            .tokenizer
+        self.tokenizer
             .encode(text, false)
-            .map_err(|e| ApiError::TokenizationError(e.to_string()))?;
-
-        Ok(encoding.get_ids().to_vec())
+            .map_err(|e| ApiError::TokenizationError(e.to_string()))
+            .map(|enc| enc.get_ids().to_vec())
     }
 
     /// Detokenize tokens
@@ -420,20 +1333,44 @@ impl InferenceEngine {
             .decode(tokens, false)
             .map_err(|e| ApiError::TokenizationError(e.to_string()))
     }
+
+    /// Check if engine is loaded (not placeholder)
+    pub fn is_loaded(&self) -> bool {
+        self.serving_engine.is_some()
+    }
+
+    pub fn tokenizer(&self) -> &tokenizers::Tokenizer {
+        &self.tokenizer
+    }
+
+    pub fn backend(&self) -> BackendSelection {
+        self.backend_type
+    }
+
+    /// Get backend type
+    pub fn backend_type(&self) -> BackendSelection {
+        self.backend_type
+    }
+
+    /// Get the serving engine stats if available
+    pub fn serving_stats(&self) -> Option<rullur_executor::EngineStats> {
+        self.serving_engine.as_ref().map(|e| e.stats())
+    }
+
+    /// Create a ServingEngine for continuous batching from the loaded session
+    ///
+    /// Returns None if no session is available.
+    pub fn create_serving_engine(&self) -> Option<Arc<ServingEngine<SessionBackedModel>>> {
+        self.serving_engine.clone()
+    }
 }
 
-// Re-export StreamToken from executor for use in handlers
-pub use rullur_executor::StreamToken;
-
-impl Clone for EngineStats {
-    fn clone(&self) -> Self {
-        Self {
-            requests_completed: self.requests_completed,
-            requests_failed: self.requests_failed,
-            total_generation_time: self.total_generation_time,
-            total_tokens_generated: self.total_tokens_generated,
-            num_running: self.num_running,
-            num_waiting: self.num_waiting,
-        }
-    }
+/// Streaming event from the engine
+#[derive(Debug, Clone)]
+pub struct ExecutorStreamEvent {
+    pub token_id: u32,
+    pub text: String,
+    pub position: usize,
+    pub is_final: bool,
+    pub logprob: Option<f32>,
 }

@@ -1,7 +1,7 @@
 //! Quantized operations for CPU backend
 
 use ndarray::{Array2, ArrayView2};
-use rullur_core::{Result, RullurError, QuantizationParams, quantize_tensor, dequantize_tensor};
+use rullur_core::{dequantize_tensor, quantize_tensor, QuantizationParams, Result, RullurError};
 
 /// INT8 Quantized Matrix Multiplication
 /// Computes C = A_int8 @ B_int8, with dequantization to FP32
@@ -27,7 +27,10 @@ pub fn gemm_int8(
     if b_int8.nrows() != k {
         return Err(RullurError::Backend(format!(
             "Matrix dimension mismatch: A is {}x{}, B is {}x{}",
-            m, k, b_int8.nrows(), n
+            m,
+            k,
+            b_int8.nrows(),
+            n
         )));
     }
 
@@ -132,7 +135,8 @@ fn unpack_int4_to_array(packed: &[u8], rows: usize, cols: usize) -> Array2<i8> {
             let value = if is_high {
                 ((packed[byte_idx] >> 4) as i8) - if packed[byte_idx] & 0x80 != 0 { 16 } else { 0 }
             } else {
-                ((packed[byte_idx] & 0x0F) as i8) - if packed[byte_idx] & 0x08 != 0 { 16 } else { 0 }
+                ((packed[byte_idx] & 0x0F) as i8)
+                    - if packed[byte_idx] & 0x08 != 0 { 16 } else { 0 }
             };
 
             output[[i, j]] = value;
@@ -157,7 +161,10 @@ pub fn gemm_mixed_fp32_int8(
     if b_int8.nrows() != k {
         return Err(RullurError::Backend(format!(
             "Matrix dimension mismatch: A is {}x{}, B is {}x{}",
-            m, k, b_int8.nrows(), n
+            m,
+            k,
+            b_int8.nrows(),
+            n
         )));
     }
 
@@ -192,9 +199,7 @@ pub fn gemm_int8_optimized(
     let n = b_int8.ncols();
 
     if b_int8.nrows() != k {
-        return Err(RullurError::Backend(format!(
-            "Matrix dimension mismatch"
-        )));
+        return Err(RullurError::Backend(format!("Matrix dimension mismatch")));
     }
 
     let mut output = Array2::<f32>::zeros((m, n));
@@ -258,7 +263,14 @@ mod tests {
         for i in 0..2 {
             for j in 0..2 {
                 let diff = (result[[i, j]] - expected[[i, j]]).abs();
-                assert!(diff < 1.0, "Result mismatch at [{}, {}]: {} vs {}", i, j, result[[i, j]], expected[[i, j]]);
+                assert!(
+                    diff < 1.0,
+                    "Result mismatch at [{}, {}]: {} vs {}",
+                    i,
+                    j,
+                    result[[i, j]],
+                    expected[[i, j]]
+                );
             }
         }
     }

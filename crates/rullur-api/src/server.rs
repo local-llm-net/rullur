@@ -233,7 +233,10 @@ impl ApiServer {
         let openai_routes = Router::new()
             .route("/v1/models", get(list_models))
             .route("/v1/completions", post(create_completion))
-            .route("/v1/chat/completions", post(create_chat_completion));
+            .route("/v1/chat/completions", post(create_chat_completion))
+            .route("/v1/embeddings", post(create_embedding))
+            .route("/v1/completions/stream", post(create_completion_stream))
+            .route("/v1/chat/completions/stream", post(create_chat_completion_stream));
 
         // vLLM-compatible routes
         let vllm_routes = Router::new()
@@ -316,8 +319,11 @@ impl ApiServer {
         info!("Endpoints:");
         info!("  OpenAI-compatible:");
         info!("    POST /v1/completions");
+        info!("    POST /v1/completions/stream (SSE)");
         info!("    POST /v1/chat/completions");
+        info!("    POST /v1/chat/completions/stream (SSE)");
         info!("    GET  /v1/models");
+        info!("    POST /v1/embeddings");
         info!("  vLLM-compatible:");
         info!("    POST /generate");
         info!("    GET  /health");

@@ -53,7 +53,6 @@ pub struct ModelMetadata {
     // ==========================================
     // DEEPSEEK-SPECIFIC FIELDS (MLA + Fine-grained MoE)
     // ==========================================
-
     /// KV LoRA rank for MLA (Multi-head Latent Attention)
     /// Used in DeepSeek-V2/V3 for KV cache compression
     #[serde(default)]
@@ -79,6 +78,14 @@ pub struct ModelMetadata {
     /// RoPE head dimension (decoupled from regular head_dim in MLA)
     #[serde(default)]
     pub rope_head_dim: Option<usize>,
+
+    /// Whether lm_head weights are tied to embedding weights
+    #[serde(default)]
+    pub tie_word_embeddings: bool,
+
+    /// End-of-sequence token ID (from config.json eos_token_id)
+    #[serde(default)]
+    pub eos_token_id: Option<u32>,
 }
 
 /// Supported model architectures
@@ -169,6 +176,28 @@ pub enum ModelArchitecture {
     GteQwen,
     /// BGE (embeddings)
     Bge,
+
+    // ==========================================
+    // MODERN ARCHITECTURES (2024-2025)
+    // ==========================================
+    /// Qwen-2.5 / Qwen-3 (GQA, SwiGLU, RoPE)
+    Qwen25,
+    /// Llama-4 (MoE, 128 experts, 16 active)
+    Llama4,
+    /// Granite (IBM, dense + code variants)
+    Granite,
+    /// Cohere Command-R08 (upgraded Command-R)
+    CommandR08,
+    /// Mistral Small/Medium v0.3
+    MistralV03,
+    /// Pixtral (Mistral multimodal)
+    Pixtral,
+    /// Phi-4 (Microsoft, dense)
+    Phi4,
+    /// Gemma-2 (sliding window + global attention, GeGLU)
+    Gemma2,
+    /// Whisper (OpenAI audio encoder-decoder)
+    Whisper,
 }
 
 impl ModelMetadata {
@@ -194,6 +223,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -219,6 +250,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -244,6 +277,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -269,6 +304,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -280,7 +317,7 @@ impl ModelMetadata {
             hidden_size: 4096,
             intermediate_size: 14336,
             num_heads: 32,
-            num_kv_heads: 8, // GQA
+            num_kv_heads: 8,   // GQA
             vocab_size: 32768, // Extended vocab
             max_seq_len: 32768,
             rope_theta: 1000000.0, // Extended RoPE theta
@@ -294,6 +331,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -324,6 +363,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -354,6 +395,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -385,6 +428,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -401,7 +446,7 @@ impl ModelMetadata {
             hidden_size: 2048,
             intermediate_size: 16384, // 8x hidden (larger FFN)
             num_heads: 8,
-            num_kv_heads: 1, // Multi-Query Attention (MQA)
+            num_kv_heads: 1,    // Multi-Query Attention (MQA)
             vocab_size: 256000, // Large vocab
             max_seq_len: 8192,
             rope_theta: 10000.0,
@@ -415,6 +460,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -446,6 +493,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -471,6 +520,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -492,7 +543,7 @@ impl ModelMetadata {
             hidden_size: 4096,
             intermediate_size: 14336,
             num_heads: 32,
-            num_kv_heads: 8, // GQA
+            num_kv_heads: 8,    // GQA
             vocab_size: 128256, // Extended vocab
             max_seq_len: 8192,
             rope_theta: 500000.0, // Extended RoPE
@@ -506,6 +557,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -531,6 +584,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -556,6 +611,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -581,6 +638,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -606,6 +665,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -640,6 +701,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -665,6 +728,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -688,7 +753,7 @@ impl ModelMetadata {
             num_kv_heads: 32, // MHA
             vocab_size: 250880,
             max_seq_len: 2048,
-            rope_theta: 0.0, // Not used (ALiBi)
+            rope_theta: 0.0,    // Not used (ALiBi)
             rms_norm_eps: 1e-5, // LayerNorm eps
             sliding_window: None,
             num_experts: None,
@@ -699,6 +764,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -715,7 +782,7 @@ impl ModelMetadata {
             num_kv_heads: 112, // MHA
             vocab_size: 250880,
             max_seq_len: 2048,
-            rope_theta: 0.0, // Not used (ALiBi)
+            rope_theta: 0.0,    // Not used (ALiBi)
             rms_norm_eps: 1e-5, // LayerNorm eps
             sliding_window: None,
             num_experts: None,
@@ -726,6 +793,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -760,6 +829,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -785,6 +856,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -819,6 +892,8 @@ impl ModelMetadata {
             first_moe_layer: Some(1),
             routed_scaling_factor: Some(1.0),
             rope_head_dim: Some(64),
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -847,6 +922,8 @@ impl ModelMetadata {
             first_moe_layer: Some(1),
             routed_scaling_factor: Some(1.0),
             rope_head_dim: Some(64),
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -880,6 +957,8 @@ impl ModelMetadata {
             first_moe_layer: Some(1),
             routed_scaling_factor: Some(2.5), // V3 uses higher scaling
             rope_head_dim: Some(64),
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -915,6 +994,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -940,6 +1021,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -961,8 +1044,8 @@ impl ModelMetadata {
             intermediate_size: 11008,
             num_heads: 32,
             num_kv_heads: 32,
-            vocab_size: 32016, // Slightly extended for code tokens
-            max_seq_len: 16384, // 16K context
+            vocab_size: 32016,     // Slightly extended for code tokens
+            max_seq_len: 16384,    // 16K context
             rope_theta: 1000000.0, // 1M for extended context
             rms_norm_eps: 1e-5,
             sliding_window: None,
@@ -974,6 +1057,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -999,6 +1084,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -1024,6 +1111,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -1058,6 +1147,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -1083,6 +1174,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -1117,6 +1210,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -1142,6 +1237,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -1167,6 +1264,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -1201,6 +1300,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -1226,6 +1327,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -1259,6 +1362,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -1290,6 +1395,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -1317,6 +1424,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -1336,7 +1445,7 @@ impl ModelMetadata {
             num_layers: 24,
             hidden_size: 768,
             intermediate_size: 1536, // d_inner = 2 * d_model
-            num_heads: 1, // Not used (no attention)
+            num_heads: 1,            // Not used (no attention)
             num_kv_heads: 1,
             vocab_size: 50280,
             max_seq_len: 2048,
@@ -1351,6 +1460,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -1376,6 +1487,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -1401,6 +1514,8 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -1431,6 +1546,547 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        }
+    }
+
+    // ==========================================
+    // MODERN MODEL METADATA (2024-2025)
+    // ==========================================
+
+    /// Create metadata for Qwen-2.5 7B
+    pub fn qwen25_7b() -> Self {
+        Self {
+            architecture: ModelArchitecture::Qwen25,
+            num_layers: 28,
+            hidden_size: 3584,
+            intermediate_size: 18944,
+            num_heads: 28,
+            num_kv_heads: 4,
+            vocab_size: 152064,
+            max_seq_len: 131072,
+            rope_theta: 1000000.0,
+            rms_norm_eps: 1e-6,
+            sliding_window: None,
+            num_experts: None,
+            num_experts_per_token: None,
+            kv_lora_rank: None,
+            q_lora_rank: None,
+            num_shared_experts: None,
+            first_moe_layer: None,
+            routed_scaling_factor: None,
+            rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        }
+    }
+
+    /// Create metadata for Qwen-2.5 72B
+    pub fn qwen25_72b() -> Self {
+        Self {
+            architecture: ModelArchitecture::Qwen25,
+            num_layers: 80,
+            hidden_size: 8192,
+            intermediate_size: 29568,
+            num_heads: 64,
+            num_kv_heads: 8,
+            vocab_size: 152064,
+            max_seq_len: 131072,
+            rope_theta: 1000000.0,
+            rms_norm_eps: 1e-6,
+            sliding_window: None,
+            num_experts: None,
+            num_experts_per_token: None,
+            kv_lora_rank: None,
+            q_lora_rank: None,
+            num_shared_experts: None,
+            first_moe_layer: None,
+            routed_scaling_factor: None,
+            rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        }
+    }
+
+    /// Create metadata for Qwen-2.5-MoE 57B (A14B)
+    ///
+    /// Qwen-2.5 MoE: 57B total, ~14B active per token
+    pub fn qwen25_moe_57b_a14b() -> Self {
+        Self {
+            architecture: ModelArchitecture::Qwen25,
+            num_layers: 28,
+            hidden_size: 3584,
+            intermediate_size: 2560,
+            num_heads: 28,
+            num_kv_heads: 4,
+            vocab_size: 151936,
+            max_seq_len: 131072,
+            rope_theta: 1000000.0,
+            rms_norm_eps: 1e-6,
+            sliding_window: None,
+            num_experts: Some(64),
+            num_experts_per_token: Some(8),
+            kv_lora_rank: None,
+            q_lora_rank: None,
+            num_shared_experts: None,
+            first_moe_layer: None,
+            routed_scaling_factor: None,
+            rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        }
+    }
+
+    /// Create metadata for Llama-4 Scout (109B total, 17B active)
+    ///
+    /// Llama-4 uses MoE with 128 experts, 16 active per token
+    pub fn llama4_scout() -> Self {
+        Self {
+            architecture: ModelArchitecture::Llama4,
+            num_layers: 48,
+            hidden_size: 5120,
+            intermediate_size: 17408,
+            num_heads: 40,
+            num_kv_heads: 8,
+            vocab_size: 202048,
+            max_seq_len: 1048576,
+            rope_theta: 500000.0,
+            rms_norm_eps: 1e-5,
+            sliding_window: None,
+            num_experts: Some(128),
+            num_experts_per_token: Some(16),
+            kv_lora_rank: None,
+            q_lora_rank: None,
+            num_shared_experts: Some(1),
+            first_moe_layer: Some(0),
+            routed_scaling_factor: Some(0.5),
+            rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        }
+    }
+
+    /// Create metadata for Granite-3.0 8B (IBM)
+    ///
+    /// Dense transformer with GQA, SwiGLU
+    pub fn granite_8b() -> Self {
+        Self {
+            architecture: ModelArchitecture::Granite,
+            num_layers: 40,
+            hidden_size: 4096,
+            intermediate_size: 14336,
+            num_heads: 32,
+            num_kv_heads: 8,
+            vocab_size: 49152,
+            max_seq_len: 8192,
+            rope_theta: 500000.0,
+            rms_norm_eps: 1e-5,
+            sliding_window: None,
+            num_experts: None,
+            num_experts_per_token: None,
+            kv_lora_rank: None,
+            q_lora_rank: None,
+            num_shared_experts: None,
+            first_moe_layer: None,
+            routed_scaling_factor: None,
+            rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        }
+    }
+
+    /// Create metadata for Gemma-2 9B
+    ///
+    /// Gemma-2 alternates sliding window and global attention per layer
+    /// Uses GeGLU and knowledge distillation
+    pub fn gemma2_9b() -> Self {
+        Self {
+            architecture: ModelArchitecture::Gemma2,
+            num_layers: 42,
+            hidden_size: 3584,
+            intermediate_size: 14336,
+            num_heads: 16,
+            num_kv_heads: 2,
+            vocab_size: 256000,
+            max_seq_len: 8192,
+            rope_theta: 10000.0,
+            rms_norm_eps: 1e-6,
+            sliding_window: Some(4096),
+            num_experts: None,
+            num_experts_per_token: None,
+            kv_lora_rank: None,
+            q_lora_rank: None,
+            num_shared_experts: None,
+            first_moe_layer: None,
+            routed_scaling_factor: None,
+            rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        }
+    }
+
+    /// Create metadata for Gemma-2 27B
+    pub fn gemma2_27b() -> Self {
+        Self {
+            architecture: ModelArchitecture::Gemma2,
+            num_layers: 46,
+            hidden_size: 4608,
+            intermediate_size: 36864,
+            num_heads: 32,
+            num_kv_heads: 4,
+            vocab_size: 256000,
+            max_seq_len: 8192,
+            rope_theta: 10000.0,
+            rms_norm_eps: 1e-6,
+            sliding_window: Some(4096),
+            num_experts: None,
+            num_experts_per_token: None,
+            kv_lora_rank: None,
+            q_lora_rank: None,
+            num_shared_experts: None,
+            first_moe_layer: None,
+            routed_scaling_factor: None,
+            rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        }
+    }
+
+    /// Create metadata for Phi-4 (14B)
+    pub fn phi4_14b() -> Self {
+        Self {
+            architecture: ModelArchitecture::Phi4,
+            num_layers: 40,
+            hidden_size: 5120,
+            intermediate_size: 17920,
+            num_heads: 40,
+            num_kv_heads: 10,
+            vocab_size: 100352,
+            max_seq_len: 16384,
+            rope_theta: 10000.0,
+            rms_norm_eps: 1e-5,
+            sliding_window: None,
+            num_experts: None,
+            num_experts_per_token: None,
+            kv_lora_rank: None,
+            q_lora_rank: None,
+            num_shared_experts: None,
+            first_moe_layer: None,
+            routed_scaling_factor: None,
+            rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        }
+    }
+
+    /// Create metadata for Whisper-base (audio)
+    pub fn whisper_base() -> Self {
+        Self {
+            architecture: ModelArchitecture::Whisper,
+            num_layers: 6,
+            hidden_size: 512,
+            intermediate_size: 2048,
+            num_heads: 8,
+            num_kv_heads: 8,
+            vocab_size: 51865,
+            max_seq_len: 1500,
+            rope_theta: 10000.0,
+            rms_norm_eps: 1e-5,
+            sliding_window: None,
+            num_experts: None,
+            num_experts_per_token: None,
+            kv_lora_rank: None,
+            q_lora_rank: None,
+            num_shared_experts: None,
+            first_moe_layer: None,
+            routed_scaling_factor: None,
+            rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        }
+    }
+
+    /// Create metadata for Mistral Small v0.3 (24B)
+    pub fn mistral_small_v03_24b() -> Self {
+        Self {
+            architecture: ModelArchitecture::MistralV03,
+            num_layers: 40,
+            hidden_size: 5120,
+            intermediate_size: 32768,
+            num_heads: 32,
+            num_kv_heads: 8,
+            vocab_size: 32768,
+            max_seq_len: 131072,
+            rope_theta: 100000000.0,
+            rms_norm_eps: 1e-5,
+            sliding_window: None,
+            num_experts: None,
+            num_experts_per_token: None,
+            kv_lora_rank: None,
+            q_lora_rank: None,
+            num_shared_experts: None,
+            first_moe_layer: None,
+            routed_scaling_factor: None,
+            rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        }
+    }
+
+    /// Create metadata for Pixtral 12B (multimodal)
+    pub fn pixtral_12b() -> Self {
+        Self {
+            architecture: ModelArchitecture::Pixtral,
+            num_layers: 40,
+            hidden_size: 5120,
+            intermediate_size: 14336,
+            num_heads: 32,
+            num_kv_heads: 8,
+            vocab_size: 32000,
+            max_seq_len: 131072,
+            rope_theta: 100000000.0,
+            rms_norm_eps: 1e-5,
+            sliding_window: None,
+            num_experts: None,
+            num_experts_per_token: None,
+            kv_lora_rank: None,
+            q_lora_rank: None,
+            num_shared_experts: None,
+            first_moe_layer: None,
+            routed_scaling_factor: None,
+            rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        }
+    }
+
+    /// Parse a HuggingFace config.json and create ModelMetadata
+    ///
+    /// Auto-detects the model architecture from the `architectures` field
+    /// and maps common HuggingFace config keys to our fields.
+    pub fn from_hf_config(value: &serde_json::Value) -> Result<Self, String> {
+        let architectures = value
+            .get("architectures")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| "Missing or invalid 'architectures' field in config.json".to_string())?;
+
+        let architecture = Self::detect_architecture(architectures)?;
+
+        let num_layers = value
+            .get("num_hidden_layers")
+            .and_then(|v| v.as_u64())
+            .ok_or_else(|| "Missing 'num_hidden_layers'".to_string())?
+            as usize;
+
+        let hidden_size = value
+            .get("hidden_size")
+            .and_then(|v| v.as_u64())
+            .ok_or_else(|| "Missing 'hidden_size'".to_string())? as usize;
+
+        let intermediate_size = value
+            .get("intermediate_size")
+            .and_then(|v| v.as_u64())
+            .ok_or_else(|| "Missing 'intermediate_size'".to_string())?
+            as usize;
+
+        let num_heads = value
+            .get("num_attention_heads")
+            .and_then(|v| v.as_u64())
+            .ok_or_else(|| "Missing 'num_attention_heads'".to_string())?
+            as usize;
+
+        let num_kv_heads = value
+            .get("num_key_value_heads")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(num_heads as u64) as usize;
+
+        let vocab_size = value
+            .get("vocab_size")
+            .and_then(|v| v.as_u64())
+            .ok_or_else(|| "Missing 'vocab_size'".to_string())? as usize;
+
+        let max_seq_len = value
+            .get("max_position_embeddings")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(2048) as usize;
+
+        let rope_theta = value
+            .get("rope_theta")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(10000.0) as f32;
+
+        let rms_norm_eps = value
+            .get("rms_norm_eps")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1e-5) as f32;
+
+        let sliding_window = value
+            .get("sliding_window")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as usize);
+
+        let num_experts = value
+            .get("num_local_experts")
+            .or_else(|| value.get("num_experts"))
+            .and_then(|v| v.as_u64())
+            .map(|v| v as usize);
+
+        let num_experts_per_token = value
+            .get("num_experts_per_tok")
+            .or_else(|| value.get("num_experts_per_token"))
+            .and_then(|v| v.as_u64())
+            .map(|v| v as usize);
+
+        let kv_lora_rank = value
+            .get("kv_lora_rank")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as usize);
+
+        let q_lora_rank = value
+            .get("q_lora_rank")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as usize);
+
+        let num_shared_experts = value
+            .get("num_shared_experts")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as usize);
+
+        let first_moe_layer = value
+            .get("first_moe_layer")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as usize);
+
+        let routed_scaling_factor = value
+            .get("routed_scaling_factor")
+            .and_then(|v| v.as_f64())
+            .map(|v| v as f32);
+
+        let rope_head_dim = value
+            .get("rope_head_dim")
+            .or_else(|| {
+                value
+                    .get("rope_scaling")
+                    .and_then(|rs| rs.get("rope_head_dim"))
+            })
+            .and_then(|v| v.as_u64())
+            .map(|v| v as usize);
+
+        let tie_word_embeddings = value
+            .get("tie_word_embeddings")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        let eos_token_id = value
+            .get("eos_token_id")
+            .and_then(|v| {
+                v.as_u64().or_else(|| {
+                    v.as_array()
+                        .and_then(|arr| arr.first())
+                        .and_then(|item| item.as_u64())
+                })
+            })
+            .map(|v| v as u32);
+
+        Ok(Self {
+            architecture,
+            num_layers,
+            hidden_size,
+            intermediate_size,
+            num_heads,
+            num_kv_heads,
+            vocab_size,
+            max_seq_len,
+            rope_theta,
+            rms_norm_eps,
+            sliding_window,
+            num_experts,
+            num_experts_per_token,
+            kv_lora_rank,
+            q_lora_rank,
+            num_shared_experts,
+            first_moe_layer,
+            routed_scaling_factor,
+            rope_head_dim,
+            tie_word_embeddings,
+            eos_token_id,
+        })
+    }
+
+    /// Detect ModelArchitecture from HuggingFace config's `architectures` array
+    fn detect_architecture(
+        architectures: &[serde_json::Value],
+    ) -> Result<ModelArchitecture, String> {
+        let arch_str = architectures
+            .first()
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "Empty architectures array in config.json".to_string())?;
+
+        match arch_str {
+            "LlamaForCausalLM"
+            | "LlamaModel"
+            | "LlamaForSequenceClassification"
+            | "SmolLM2ForCausalLM"
+            | "SmolLM2Model" => Ok(ModelArchitecture::Llama),
+            "MistralForCausalLM" | "MistralModel" => Ok(ModelArchitecture::Mistral),
+            "MixtralForCausalLM" | "MixtralModel" => Ok(ModelArchitecture::Mixtral),
+            "PhiForCausalLM" | "Phi3ForCausalLM" | "Phi3Model" => Ok(ModelArchitecture::Phi),
+            "GemmaForCausalLM" | "GemmaModel" => Ok(ModelArchitecture::Gemma),
+            "Gemma2ForCausalLM" | "Gemma2Model" => Ok(ModelArchitecture::Gemma2),
+            "Qwen2ForCausalLM" | "Qwen2MoeForCausalLM" | "Qwen2Model" => {
+                Ok(ModelArchitecture::Qwen25)
+            }
+            "FalconForCausalLM" | "FalconModel" | "RWForCausalLM" => Ok(ModelArchitecture::Falcon),
+            "BloomForCausalLM" | "BloomModel" => Ok(ModelArchitecture::Bloom),
+            "GPTNeoXForCausalLM" | "GPTNeoXModel" => Ok(ModelArchitecture::GptNeoX),
+            "GPTJForCausalLM" | "GPTJModel" => Ok(ModelArchitecture::GptJ),
+            "YiForCausalLM" | "YiModel" => Ok(ModelArchitecture::Yi),
+            "BaichuanForCausalLM" | "BaichuanModel" => Ok(ModelArchitecture::Baichuan),
+            "InternLMForCausalLM" | "InternLMModel" => Ok(ModelArchitecture::InternLM),
+            "ChatGLMModel" | "ChatGLMForConditionalGeneration" => Ok(ModelArchitecture::ChatGLM),
+            "DbrxForCausalLM" | "DbrxModel" => Ok(ModelArchitecture::Dbrx),
+            "AquilaForCausalLM" | "AquilaModel" => Ok(ModelArchitecture::Aquila),
+            "StableLmForCausalLM" | "StableLMEpochForCausalLM" | "StableLmModel" => {
+                Ok(ModelArchitecture::StableLM)
+            }
+            "CodeLlamaForCausalLM" => Ok(ModelArchitecture::CodeLlama),
+            "StarCoderForCausalLM" | "Starcoder2ForCausalLM" | "StarCoder2Model" => {
+                Ok(ModelArchitecture::StarCoder)
+            }
+            "MPTForCausalLM" | "MptModel" => Ok(ModelArchitecture::Mpt),
+            "MambaForCausalLM" | "MambaModel" => Ok(ModelArchitecture::Mamba),
+            "Mamba2ForCausalLM" | "Mamba2Model" => Ok(ModelArchitecture::Mamba2),
+            "LlavaForConditionalGeneration" => Ok(ModelArchitecture::Llava),
+            "Qwen2VLForConditionalGeneration" => Ok(ModelArchitecture::Qwen2VL),
+            "InternVLForConditionalGeneration" => Ok(ModelArchitecture::InternVL),
+            "Phi3VForCausalLM" => Ok(ModelArchitecture::Phi3Vision),
+            "CommandRForCausalLM" | "CohereForCausalLM" | "CohereModel" => {
+                Ok(ModelArchitecture::CommandR)
+            }
+            "DeepseekV2ForCausalLM" | "DeepseekV2Model" => Ok(ModelArchitecture::DeepSeekV2),
+            "DeepseekV3ForCausalLM" | "DeepseekV3Model" => Ok(ModelArchitecture::DeepSeekV3),
+            "Llama3ForCausalLM" | "Llama3Model" => Ok(ModelArchitecture::Llama3),
+            "GraniteForCausalLM" | "GraniteModel" => Ok(ModelArchitecture::Granite),
+            "Phi4ForCausalLM" | "Phi4Model" => Ok(ModelArchitecture::Phi4),
+            "PixtralForConditionalGeneration" | "PixtralForCausalLM" => {
+                Ok(ModelArchitecture::Pixtral)
+            }
+            "MistralSmallForCausalLM" | "MistralSmallModel" => Ok(ModelArchitecture::MistralV03),
+            "WhisperForConditionalGeneration" => Ok(ModelArchitecture::Whisper),
+            other => Err(format!(
+                "Unknown HuggingFace architecture: '{}'. \
+                 Supported: LlamaForCausalLM, MistralForCausalLM, MixtralForCausalLM, \
+                 PhiForCausalLM, GemmaForCausalLM, Gemma2ForCausalLM, \
+                 Qwen2ForCausalLM, FalconForCausalLM, BloomForCausalLM, \
+                 GPTNeoXForCausalLM, GPTJForCausalLM, YiForCausalLM, \
+                 BaichuanForCausalLM, InternLMForCausalLM, ChatGLMModel, \
+                 DbrxForCausalLM, AquilaForCausalLM, StableLmForCausalLM, \
+                 CodeLlamaForCausalLM, StarCoderForCausalLM, MPTForCausalLM, \
+                 CommandRForCausalLM, DeepseekV2ForCausalLM, DeepseekV3ForCausalLM, \
+                 Llama3ForCausalLM, GraniteForCausalLM, Phi4ForCausalLM, SmolLM2ForCausalLM",
+                other
+            )),
         }
     }
 

@@ -19,7 +19,7 @@ pub enum Fp8Format {
 }
 
 // E4M3 constants
-const E4M3_BIAS: i32 = 7;  // 2^(4-1) - 1
+const E4M3_BIAS: i32 = 7; // 2^(4-1) - 1
 const E4M3_MAX_EXP: i32 = 15; // All 1s in exponent is NaN for E4M3
 const E4M3_MANTISSA_BITS: u32 = 3;
 const E4M3_MAX_VALUE: f32 = 448.0; // (2 - 2^-3) * 2^8
@@ -390,7 +390,12 @@ mod tests {
         assert_eq!(large, 0x7e); // Should clamp to max
         let back = fp8_e4m3_bits_to_f32(large);
         assert!(!back.is_nan(), "Result should not be NaN, got {:?}", back);
-        assert!(back <= E4M3_MAX_VALUE + 1.0, "Expected <= {}, got {}", E4M3_MAX_VALUE + 1.0, back);
+        assert!(
+            back <= E4M3_MAX_VALUE + 1.0,
+            "Expected <= {}, got {}",
+            E4M3_MAX_VALUE + 1.0,
+            back
+        );
     }
 
     #[test]
@@ -461,10 +466,22 @@ mod tests {
         assert_eq!(recovered.len(), data.len());
 
         for (i, (orig, rec)) in data.iter().zip(recovered.iter()).enumerate() {
-            assert!(!rec.is_nan(), "Index {}: recovered value is NaN for orig={}", i, orig);
+            assert!(
+                !rec.is_nan(),
+                "Index {}: recovered value is NaN for orig={}",
+                i,
+                orig
+            );
             // FP8 E4M3 has only 3 mantissa bits, so ~25% error is expected for some values
             let error = (orig - rec).abs() / orig.abs().max(1.0);
-            assert!(error < 0.30, "Index {}: Error too large: {} vs {} ({})", i, orig, rec, error);
+            assert!(
+                error < 0.30,
+                "Index {}: Error too large: {} vs {} ({})",
+                i,
+                orig,
+                rec,
+                error
+            );
         }
     }
 
@@ -481,7 +498,13 @@ mod tests {
 
         for (orig, rec) in data.iter().zip(recovered.iter()) {
             let error = (orig - rec).abs() / orig.abs().max(1.0);
-            assert!(error < 0.3, "Error too large: {} vs {} ({})", orig, rec, error);
+            assert!(
+                error < 0.3,
+                "Error too large: {} vs {} ({})",
+                orig,
+                rec,
+                error
+            );
         }
     }
 

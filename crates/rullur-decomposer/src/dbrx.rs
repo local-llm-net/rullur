@@ -120,6 +120,10 @@ impl DbrxDecomposer {
                 theta: self.metadata.rope_theta,
                 max_seq_len: self.metadata.max_seq_len,
                 rotary_dim: head_dim,
+                num_q_heads: num_heads,
+                num_kv_heads,
+                head_dim,
+                start_pos: 0,
             },
             vec![q, k],
             vec![q_rope, k_rope],
@@ -136,6 +140,7 @@ impl DbrxDecomposer {
                 head_dim,
                 seq_len,
                 causal: true,
+                num_kv_heads: Some(num_kv_heads),
             },
             vec![q_rope, k_rope, v],
             vec![attn_out],
@@ -310,13 +315,8 @@ impl DbrxDecomposer {
         let hidden = self.metadata.hidden_size;
 
         // Pre-attention norm
-        let normed1 = self.decompose_rms_norm(
-            builder,
-            input,
-            weights.attn_norm,
-            batch_size,
-            seq_len,
-        )?;
+        let normed1 =
+            self.decompose_rms_norm(builder, input, weights.attn_norm, batch_size, seq_len)?;
 
         // Attention
         let attn_out = self.decompose_attention(
@@ -333,22 +333,15 @@ impl DbrxDecomposer {
         let res1 = builder.alloc_tensor(res1_shape);
 
         builder.add_op(
-            MicroOpType::ElementwiseBinary {
-                op: BinaryOp::Add,
-            },
+            MicroOpType::ElementwiseBinary { op: BinaryOp::Add },
             vec![input, attn_out],
             vec![res1],
             (batch_size * seq_len * hidden) as u64,
         )?;
 
         // Pre-MLP norm
-        let normed2 = self.decompose_rms_norm(
-            builder,
-            res1,
-            weights.mlp_norm,
-            batch_size,
-            seq_len,
-        )?;
+        let normed2 =
+            self.decompose_rms_norm(builder, res1, weights.mlp_norm, batch_size, seq_len)?;
 
         // MoE MLP
         let mlp_out = self.decompose_moe_mlp(
@@ -365,9 +358,7 @@ impl DbrxDecomposer {
         let output = builder.alloc_tensor(output_shape);
 
         builder.add_op(
-            MicroOpType::ElementwiseBinary {
-                op: BinaryOp::Add,
-            },
+            MicroOpType::ElementwiseBinary { op: BinaryOp::Add },
             vec![res1, mlp_out],
             vec![output],
             (batch_size * seq_len * hidden) as u64,
@@ -403,7 +394,8 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-        }
+tie_word_embeddings: false,
+eos_token_id: None,        }
     }
 
     #[test]

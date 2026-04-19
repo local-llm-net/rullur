@@ -187,6 +187,7 @@ impl Phi3VisionDecomposer {
                 head_dim,
                 seq_len,
                 causal: false,
+                num_kv_heads: None, // Standard MHA for vision
             },
             vec![qkv],
             vec![attn_out],
@@ -217,9 +218,7 @@ impl Phi3VisionDecomposer {
         let res1 = builder.alloc_tensor(res1_shape);
 
         builder.add_op(
-            MicroOpType::ElementwiseBinary {
-                op: BinaryOp::Add,
-            },
+            MicroOpType::ElementwiseBinary { op: BinaryOp::Add },
             vec![input, proj_out],
             vec![res1],
             (batch_size * seq_len * hidden) as u64,
@@ -290,9 +289,7 @@ impl Phi3VisionDecomposer {
         let output = builder.alloc_tensor(output_shape);
 
         builder.add_op(
-            MicroOpType::ElementwiseBinary {
-                op: BinaryOp::Add,
-            },
+            MicroOpType::ElementwiseBinary { op: BinaryOp::Add },
             vec![res1, fc2_out],
             vec![output],
             (batch_size * seq_len * hidden) as u64,
@@ -361,6 +358,7 @@ impl Phi3VisionDecomposer {
                 head_dim,
                 seq_len,
                 causal: true,
+                num_kv_heads: Some(num_kv_heads),
             },
             vec![qkv],
             vec![attn_out],
@@ -391,9 +389,7 @@ impl Phi3VisionDecomposer {
         let res1 = builder.alloc_tensor(res1_shape);
 
         builder.add_op(
-            MicroOpType::ElementwiseBinary {
-                op: BinaryOp::Add,
-            },
+            MicroOpType::ElementwiseBinary { op: BinaryOp::Add },
             vec![input, proj_out],
             vec![res1],
             (batch_size * seq_len * hidden) as u64,
@@ -414,7 +410,8 @@ impl Phi3VisionDecomposer {
         )?;
 
         // Gate-up projection (fused)
-        let gate_up_shape = TensorShape::new(vec![batch_size, seq_len, 2 * intermediate], DataType::F32);
+        let gate_up_shape =
+            TensorShape::new(vec![batch_size, seq_len, 2 * intermediate], DataType::F32);
         let gate_up = builder.alloc_tensor(gate_up_shape);
 
         builder.add_op(
@@ -467,9 +464,7 @@ impl Phi3VisionDecomposer {
         let output = builder.alloc_tensor(output_shape);
 
         builder.add_op(
-            MicroOpType::ElementwiseBinary {
-                op: BinaryOp::Add,
-            },
+            MicroOpType::ElementwiseBinary { op: BinaryOp::Add },
             vec![res1, down_out],
             vec![output],
             (batch_size * seq_len * hidden) as u64,
@@ -505,7 +500,8 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-        }
+tie_word_embeddings: false,
+eos_token_id: None,        }
     }
 
     #[test]
@@ -565,9 +561,14 @@ mod tests {
             input_layernorm: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
             qkv_proj: builder.alloc_tensor(TensorShape::new(vec![hidden, qkv_dim], DataType::F32)),
             o_proj: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
-            post_attention_layernorm: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-            gate_up_proj: builder.alloc_tensor(TensorShape::new(vec![hidden, 2 * intermediate], DataType::F32)),
-            down_proj: builder.alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
+            post_attention_layernorm: builder
+                .alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
+            gate_up_proj: builder.alloc_tensor(TensorShape::new(
+                vec![hidden, 2 * intermediate],
+                DataType::F32,
+            )),
+            down_proj: builder
+                .alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
         };
 
         let _output = decomposer

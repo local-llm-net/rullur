@@ -4,11 +4,9 @@
 
 use ndarray::{Array2, ArrayView2};
 use rullur_core::{
-    Result, RullurError,
-    fp8_e4m3_to_f32, fp8_e5m2_to_f32,
-    f32_to_fp8_e4m3, f32_to_fp8_e5m2,
-    quantize_block_fp8_e4m3, quantize_block_fp8_e5m2,
-    dequantize_block_fp8_e4m3, dequantize_block_fp8_e5m2,
+    dequantize_block_fp8_e4m3, dequantize_block_fp8_e5m2, f32_to_fp8_e4m3, f32_to_fp8_e5m2,
+    fp8_e4m3_to_f32, fp8_e5m2_to_f32, quantize_block_fp8_e4m3, quantize_block_fp8_e5m2, Result,
+    RullurError,
 };
 
 /// Quantize F32 tensor to FP8 with block-wise scaling
@@ -167,7 +165,8 @@ mod tests {
 
     #[test]
     fn test_quantize_dequantize_e4m3() {
-        let input = Array2::from_shape_vec((4, 4), (0..16).map(|i| i as f32 * 0.5).collect()).unwrap();
+        let input =
+            Array2::from_shape_vec((4, 4), (0..16).map(|i| i as f32 * 0.5).collect()).unwrap();
 
         let (quantized, scales) = quantize_fp8(input.view(), 8, true).unwrap();
         let recovered = dequantize_fp8(&quantized, &scales, (4, 4), 8, true).unwrap();
@@ -184,7 +183,9 @@ mod tests {
 
     #[test]
     fn test_quantize_dequantize_e5m2() {
-        let input = Array2::from_shape_vec((4, 8), (0..32).map(|i| i as f32 * 2.0 - 32.0).collect()).unwrap();
+        let input =
+            Array2::from_shape_vec((4, 8), (0..32).map(|i| i as f32 * 2.0 - 32.0).collect())
+                .unwrap();
 
         let (quantized, scales) = quantize_fp8(input.view(), 16, false).unwrap();
         let recovered = dequantize_fp8(&quantized, &scales, (4, 8), 16, false).unwrap();
@@ -208,18 +209,24 @@ mod tests {
         let (b_fp8, b_scales) = quantize_block_fp8_e4m3(&b, 4);
 
         let result = gemm_fp8(
-            &a_fp8, &a_scales,
-            &b_fp8, &b_scales,
-            2, 2, 2,
-            4, true, // is_e4m3 = true
+            &a_fp8, &a_scales, &b_fp8, &b_scales, 2, 2, 2, 4, true, // is_e4m3 = true
             false, false,
-        ).unwrap();
+        )
+        .unwrap();
 
         // Expected result of [[1,2],[3,4]] @ [[5,6],[7,8]] = [[19,22],[43,50]]
         assert_eq!(result.dim(), (2, 2));
         // FP8 has limited precision, so use reasonable tolerance
-        assert!((result[[0, 0]] - 19.0).abs() < 6.0, "Expected ~19, got {}", result[[0, 0]]);
-        assert!((result[[1, 1]] - 50.0).abs() < 15.0, "Expected ~50, got {}", result[[1, 1]]);
+        assert!(
+            (result[[0, 0]] - 19.0).abs() < 6.0,
+            "Expected ~19, got {}",
+            result[[0, 0]]
+        );
+        assert!(
+            (result[[1, 1]] - 50.0).abs() < 15.0,
+            "Expected ~50, got {}",
+            result[[1, 1]]
+        );
     }
 
     #[test]
@@ -229,13 +236,7 @@ mod tests {
 
         let (b_fp8, b_scales) = quantize_block_fp8_e4m3(&b, 6);
 
-        let result = gemm_fp32_fp8(
-            a.view(),
-            &b_fp8, &b_scales,
-            2, 3,
-            6, true,
-            false,
-        ).unwrap();
+        let result = gemm_fp32_fp8(a.view(), &b_fp8, &b_scales, 2, 3, 6, true, false).unwrap();
 
         // Expected: [[22,28],[49,64]]
         assert_eq!(result.dim(), (2, 2));

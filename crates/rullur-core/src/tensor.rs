@@ -85,6 +85,8 @@ pub enum DataType {
     F16,
     /// Brain float 16
     BF16,
+    /// 32-bit unsigned integer (for index/ID tensors like token IDs)
+    U32,
     /// 8-bit integer
     INT8,
     /// 4-bit integer (packed)
@@ -95,15 +97,21 @@ pub enum DataType {
     FP8E4M3,
     /// 8-bit float (E5M2)
     FP8E5M2,
+    /// TurboQuant 4-bit (compressed indices + per-vector norms)
+    TQ4,
+    /// TurboQuant 3-bit (compressed indices + per-vector norms)
+    TQ3,
 }
 
 impl DataType {
     /// Get size in bytes for non-packed types
     pub fn size_bytes(&self) -> usize {
         match self {
-            DataType::F32 => 4,
+            DataType::F32 | DataType::U32 => 4,
             DataType::F16 | DataType::BF16 => 2,
             DataType::INT8 | DataType::FP8E4M3 | DataType::FP8E5M2 => 1,
+            DataType::TQ4 => 1, // uint8 indices (4-bit packed into uint8 during storage)
+            DataType::TQ3 => 1, // uint8 indices (3-bit stored in uint8 with padding)
             DataType::INT4 | DataType::NF4 => {
                 panic!("Packed types, use packed_size_bytes")
             }
@@ -114,30 +122,52 @@ impl DataType {
     pub fn packed_size_bytes(&self, num_elements: usize) -> usize {
         match self {
             DataType::INT4 | DataType::NF4 => (num_elements + 1) / 2,
+            DataType::TQ4 | DataType::TQ3 => num_elements, // uint8 indices
             _ => num_elements * self.size_bytes(),
         }
     }
 
     /// Check if this is a quantized type
     pub fn is_quantized(&self) -> bool {
-        matches!(self, DataType::INT8 | DataType::INT4 | DataType::NF4)
+        matches!(
+            self,
+            DataType::INT8 | DataType::INT4 | DataType::NF4 | DataType::TQ4 | DataType::TQ3
+        )
     }
 
     /// Check if this is a floating point type
     pub fn is_float(&self) -> bool {
         matches!(
             self,
-            DataType::F32
-                | DataType::F16
-                | DataType::BF16
-                | DataType::FP8E4M3
-                | DataType::FP8E5M2
+            DataType::F32 | DataType::F16 | DataType::BF16 | DataType::FP8E4M3 | DataType::FP8E5M2
         )
+    }
+
+    /// Check if this is an integer type (not quantized/packed)
+    pub fn is_integer(&self) -> bool {
+        matches!(self, DataType::U32 | DataType::INT8)
+    }
+
+    /// Check if this is a TurboQuant compressed type
+    pub fn is_turboquant(&self) -> bool {
+        matches!(self, DataType::TQ4 | DataType::TQ3)
+    }
+
+    /// Get the bit width for TurboQuant types
+    pub fn turboquant_bits(&self) -> Option<usize> {
+        match self {
+            DataType::TQ4 => Some(4),
+            DataType::TQ3 => Some(3),
+            _ => None,
+        }
     }
 
     /// Check if this type uses packed storage
     pub fn is_packed(&self) -> bool {
-        matches!(self, DataType::INT4 | DataType::NF4)
+        matches!(
+            self,
+            DataType::INT4 | DataType::NF4 | DataType::TQ4 | DataType::TQ3
+        )
     }
 }
 

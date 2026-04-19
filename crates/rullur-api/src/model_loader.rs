@@ -215,6 +215,8 @@ impl ModelConfig {
                 first_moe_layer: None,
                 routed_scaling_factor: None,
                 rope_head_dim: None,
+                tie_word_embeddings: false,
+                eos_token_id: None,
             });
         }
 
@@ -337,6 +339,7 @@ impl ModelLoader {
             &self.config.tokenizer.path,
             session,
             self.config.runtime.max_seq_len,
+            metadata.eos_token_id,
         )?;
 
         tracing::info!("✓ Model loaded successfully!");
@@ -369,40 +372,7 @@ impl ModelLoader {
 
     /// Create backend based on configuration
     fn create_backend(&self, backend_type: BackendSelection) -> ApiResult<Arc<dyn Backend>> {
-        match backend_type {
-            BackendSelection::Cpu => {
-                Ok(Arc::new(CpuBackend::new()) as Arc<dyn Backend>)
-            }
-            #[cfg(feature = "cuda")]
-            BackendSelection::Cuda => {
-                use rullur_cuda::CudaBackend;
-                CudaBackend::new()
-                    .map(|b| Arc::new(b) as Arc<dyn Backend>)
-                    .map_err(|e| ApiError::Internal(format!("Failed to create CUDA backend: {}", e)))
-            }
-            #[cfg(feature = "metal")]
-            BackendSelection::Metal => {
-                tracing::info!("Metal backend selected, using CPU backend (Metal integration pending)");
-                Ok(Arc::new(CpuBackend::new()) as Arc<dyn Backend>)
-            }
-            BackendSelection::Auto => {
-                #[cfg(feature = "cuda")]
-                {
-                    use rullur_cuda::CudaBackend;
-                    if let Ok(cuda_backend) = CudaBackend::new() {
-                        tracing::info!("Using CUDA backend");
-                        return Ok(Arc::new(cuda_backend) as Arc<dyn Backend>);
-                    }
-                }
-                tracing::info!("Using CPU backend");
-                Ok(Arc::new(CpuBackend::new()) as Arc<dyn Backend>)
-            }
-            #[allow(unreachable_patterns)]
-            _ => Err(ApiError::Internal(format!(
-                "Backend {:?} not supported in this build",
-                backend_type
-            ))),
-        }
+        create_backend_from_type(backend_type)
     }
 
     /// Build compute graph for the model
@@ -412,7 +382,7 @@ impl ModelLoader {
             return Err(ApiError::Internal(format!(
                 "Currently only LLaMA architecture is supported, got {:?}",
                 metadata.architecture
-            )));
+            )))?;
         }
 
         let mut builder = GraphBuilder::new();
@@ -421,18 +391,19 @@ impl ModelLoader {
         // Allocate weight tensors
         let weight_ids = llama_model.allocate_weights(&mut builder);
 
-        // Create input tensor for token IDs [batch_size, seq_len]
-        // For simplicity, we'll use batch_size=1, seq_len=1 for autoregressive generation
-        let input_shape = TensorShape::new(vec![1, 1], DataType::F32);
-        let input_token = builder.alloc_tensor(input_shape);
+        // Create input tensor for token IDs [1, 1] for decode
+        // Token IDs use U32 for proper integer semantics
+        let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
+        let input_token = builder.alloc_tensor(input_shape.clone());
+        let position_ids = builder.alloc_tensor(input_shape);
 
         // Decompose the model to build the full graph
         let logits = llama_model
-            .decompose_model(&mut builder, input_token, &weight_ids, 1, 1)
+            .decompose_model(&mut builder, input_token, position_ids, &weight_ids, 1, 1)
             .map_err(|e| ApiError::Internal(format!("Failed to build graph: {}", e)))?;
 
-        // Mark input and output
-        builder.mark_inputs(vec![input_token]);
+        // Mark both token_ids and position_ids as graph inputs
+        builder.mark_inputs(vec![input_token, position_ids]);
         builder.mark_outputs(vec![logits]);
 
         // Get all weight tensor IDs in the correct order
@@ -466,7 +437,7 @@ impl ModelLoader {
         }
 
         // Create LLaMA weight names in the correct order
-        let weight_names = LlamaWeightNames::new(metadata.num_layers);
+        let weight_names = LlamaWeightNames::new(metadata.num_layers, metadata.tie_word_embeddings);
         let all_names = weight_names.all_names();
 
         // Verify we have the expected number of weights
@@ -534,6 +505,279 @@ impl ModelLoader {
 
         tracing::info!("Successfully loaded all {} weights", loaded_count);
         Ok(())
+    }
+
+    /// Load a model from a HuggingFace model directory
+    ///
+    /// The directory should contain:
+    /// - `config.json` - Model configuration
+    /// - `tokenizer.json` - Tokenizer configuration  
+    /// - `model.safetensors` (single file) or sharded safetensors
+    ///
+    /// This method auto-detects the model architecture from config.json
+    /// and builds the appropriate compute graph.
+    pub async fn from_hf_directory(
+        dir: impl AsRef<Path>,
+        backend_type: BackendSelection,
+        max_seq_len: Option<usize>,
+    ) -> ApiResult<InferenceEngine> {
+        let dir = dir.as_ref();
+
+        // Validate the directory path
+        validate_path(&dir.to_string_lossy(), None)?;
+
+        // Step 1: Read and parse config.json
+        let config_path = dir.join("config.json");
+        if !config_path.exists() {
+            return Err(ApiError::Internal(format!(
+                "config.json not found in {:?}",
+                dir
+            )));
+        }
+
+        let config_content = fs::read_to_string(&config_path)
+            .map_err(|e| ApiError::Internal(format!("Failed to read config.json: {}", e)))?;
+
+        let config_value: serde_json::Value = serde_json::from_str(&config_content)
+            .map_err(|e| ApiError::Internal(format!("Failed to parse config.json: {}", e)))?;
+
+        let metadata = ModelMetadata::from_hf_config(&config_value)
+            .map_err(|e| ApiError::Internal(format!("Failed to parse model config: {}", e)))?;
+
+        tracing::info!(
+            "Detected model: {:?} architecture, {} layers, {} hidden size, {} heads",
+            metadata.architecture, metadata.num_layers, metadata.hidden_size, metadata.num_heads
+        );
+
+        let effective_max_seq_len = max_seq_len.unwrap_or(metadata.max_seq_len);
+
+        // Step 2: Verify tokenizer.json exists
+        let tokenizer_path = dir.join("tokenizer.json");
+        if !tokenizer_path.exists() {
+            return Err(ApiError::Internal(format!(
+                "tokenizer.json not found in {:?}",
+                dir
+            )));
+        }
+
+        // Step 3: Load weights from safetensors
+        let weights = ModelWeights::from_safetensors_dir(dir, metadata.clone())
+            .map_err(|e| ApiError::Internal(format!("Failed to load model weights: {}", e)))?;
+
+        tracing::info!("Loaded {} weight tensors", weights.len());
+
+        // Step 4: Create backend
+        let backend = create_backend_from_type(backend_type)?;
+        tracing::info!("Initialized backend: {:?}", backend_type);
+
+        // Step 5: Build compute graph
+        tracing::info!("Building compute graph for {:?}...", metadata.architecture);
+        let (graph, weight_tensor_ids) = Self::build_graph_for_metadata(&metadata)?;
+        tracing::info!(
+            "Built graph with {} ops, {} tensors",
+            graph.ops.len(),
+            graph.tensor_shapes.len()
+        );
+
+        // Step 6: Create inference session
+        tracing::info!("Creating inference session...");
+        let session = Arc::new(
+            InferenceSession::new(backend, graph)
+                .map_err(|e| ApiError::Internal(format!("Failed to create session: {}", e)))?
+        );
+
+        // Step 7: Load weights into session
+        tracing::info!("Loading weights into session...");
+        Self::load_weights_for_metadata(&session, &weights, &weight_tensor_ids, &metadata)?;
+
+        // Step 8: Create inference engine
+        tracing::info!("Creating inference engine...");
+        let model_name = config_value.get("model_type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown")
+            .to_string();
+
+        let engine = InferenceEngine::with_session(
+            model_name,
+            tokenizer_path.to_str().ok_or_else(|| {
+                ApiError::Internal("Invalid tokenizer path".to_string())
+            })?,
+            session,
+            effective_max_seq_len,
+            metadata.eos_token_id,
+        )?;
+
+        tracing::info!("Model loaded successfully from HuggingFace directory!");
+        Ok(engine)
+    }
+
+    /// Build compute graph for a given ModelMetadata
+    fn build_graph_for_metadata(
+        metadata: &ModelMetadata,
+    ) -> ApiResult<(ComputeGraph, Vec<TensorId>)> {
+        match metadata.architecture {
+            ModelArchitecture::Llama
+            | ModelArchitecture::Llama3
+            | ModelArchitecture::CodeLlama
+            | ModelArchitecture::Yi => {
+                let mut builder = GraphBuilder::new();
+                let llama_model = LlamaModel::new(metadata.clone());
+                let weight_ids = llama_model.allocate_weights(&mut builder);
+
+                // Create input tensors: token_ids and position_ids [1, 1] for decode
+                let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
+                let input_token = builder.alloc_tensor(input_shape.clone());
+                let position_ids = builder.alloc_tensor(input_shape);
+
+                // Decompose model with both inputs
+                let logits = llama_model
+                    .decompose_model(&mut builder, input_token, position_ids, &weight_ids, 1, 1)
+                    .map_err(|e| ApiError::Internal(format!("Failed to build graph: {}", e)))?;
+
+                // Mark both token_ids and position_ids as graph inputs
+                builder.mark_inputs(vec![input_token, position_ids]);
+                builder.mark_outputs(vec![logits]);
+
+                let weight_tensor_ids = llama_model.get_weight_tensor_ids(&weight_ids);
+                let graph = builder
+                    .build()
+                    .map_err(|e| ApiError::Internal(format!("Failed to finalize graph: {}", e)))?;
+
+                Ok((graph, weight_tensor_ids))
+            }
+            other => Err(ApiError::Internal(format!(
+                "Graph building not yet implemented for architecture {:?}. \
+                 Currently supported: Llama, Llama3, CodeLlama, Yi",
+                other
+            ))),
+        }
+    }
+
+    /// Load weights into session based on model architecture
+    fn load_weights_for_metadata(
+        session: &InferenceSession,
+        model_weights: &ModelWeights,
+        weight_tensor_ids: &[TensorId],
+        metadata: &ModelMetadata,
+    ) -> ApiResult<()> {
+        use rullur_model_loader::LlamaWeightNames;
+
+        let all_names: Vec<String> = match metadata.architecture {
+            ModelArchitecture::Llama
+            | ModelArchitecture::Llama3
+            | ModelArchitecture::CodeLlama
+            | ModelArchitecture::Yi => {
+                let weight_names = LlamaWeightNames::new(metadata.num_layers, metadata.tie_word_embeddings);
+                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+            }
+            other => {
+                return Err(ApiError::Internal(format!(
+                    "Weight name mapping not yet implemented for architecture {:?}",
+                    other
+                )));
+            }
+        };
+
+        if weight_tensor_ids.len() != all_names.len() {
+            return Err(ApiError::Internal(format!(
+                "Weight tensor count mismatch: graph has {} tensor IDs, expected {} weights",
+                weight_tensor_ids.len(),
+                all_names.len()
+            )));
+        }
+
+        tracing::info!("Loading {} weights into session...", all_names.len());
+
+        let graph = session.graph();
+        let mut loaded_count = 0;
+        let mut missing_weights = Vec::new();
+
+        for (tensor_id, weight_name) in weight_tensor_ids.iter().zip(all_names.iter()) {
+            if let Some(weight_data) = model_weights.get(weight_name) {
+                if let Some(expected_shape) = graph.tensor_shapes.get(tensor_id) {
+                    let expected_bytes = expected_shape.size_bytes();
+                    let actual_bytes = weight_data.len();
+
+                    if actual_bytes != expected_bytes {
+                        return Err(ApiError::Internal(format!(
+                            "Shape mismatch for '{}': expected {} bytes ({:?}), got {} bytes",
+                            weight_name, expected_bytes, expected_shape, actual_bytes
+                        )));
+                    }
+                }
+
+                session
+                    .set_tensor_data(*tensor_id, weight_data)
+                    .map_err(|e| {
+                        ApiError::Internal(format!(
+                            "Failed to load weight '{}': {}",
+                            weight_name, e
+                        ))
+                    })?;
+                loaded_count += 1;
+
+                if loaded_count % 50 == 0 {
+                    tracing::debug!("Loaded {}/{} weights", loaded_count, all_names.len());
+                }
+            } else {
+                missing_weights.push(weight_name.clone());
+            }
+        }
+
+        if !missing_weights.is_empty() {
+            tracing::warn!(
+                "Missing {} weights: {:?}",
+                missing_weights.len(),
+                &missing_weights[..missing_weights.len().min(5)]
+            );
+            return Err(ApiError::Internal(format!(
+                "Missing {} required weights from model file",
+                missing_weights.len()
+            )));
+        }
+
+         tracing::info!("Successfully loaded all {} weights", loaded_count);
+        Ok(())
+    }
+}
+
+/// Create a backend based on the selected backend type
+///
+/// This is a standalone function that can be used without a ModelLoader instance.
+pub fn create_backend_from_type(backend_type: BackendSelection) -> ApiResult<Arc<dyn Backend>> {
+    match backend_type {
+        BackendSelection::Cpu => {
+            Ok(Arc::new(CpuBackend::new()) as Arc<dyn Backend>)
+        }
+        #[cfg(feature = "cuda")]
+        BackendSelection::Cuda => {
+            use rullur_cuda::CudaBackend;
+            CudaBackend::new()
+                .map(|b| Arc::new(b) as Arc<dyn Backend>)
+                .map_err(|e| ApiError::Internal(format!("Failed to create CUDA backend: {}", e)))
+        }
+        #[cfg(feature = "metal")]
+        BackendSelection::Metal => {
+            tracing::info!("Metal backend selected, using CPU backend (Metal integration pending)");
+            Ok(Arc::new(CpuBackend::new()) as Arc<dyn Backend>)
+        }
+        BackendSelection::Auto => {
+            #[cfg(feature = "cuda")]
+            {
+                use rullur_cuda::CudaBackend;
+                if let Ok(cuda_backend) = CudaBackend::new() {
+                    tracing::info!("Using CUDA backend");
+                    return Ok(Arc::new(cuda_backend) as Arc<dyn Backend>);
+                }
+            }
+            tracing::info!("Using CPU backend");
+            Ok(Arc::new(CpuBackend::new()) as Arc<dyn Backend>)
+        }
+        #[allow(unreachable_patterns)]
+        _ => Err(ApiError::Internal(format!(
+            "Backend {:?} not supported in this build",
+            backend_type
+        ))),
     }
 }
 

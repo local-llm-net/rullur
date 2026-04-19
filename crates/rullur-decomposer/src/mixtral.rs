@@ -111,6 +111,10 @@ impl MixtralDecomposer {
                 theta: self.metadata.rope_theta,
                 max_seq_len: self.metadata.max_seq_len,
                 rotary_dim: head_dim,
+                num_q_heads: num_heads,
+                num_kv_heads,
+                head_dim,
+                start_pos: 0,
             },
             vec![q_proj, k_proj],
             vec![q_rope, k_rope],
@@ -120,8 +124,7 @@ impl MixtralDecomposer {
         // Sliding Window Attention
         let window_size = self.metadata.get_attention_window();
 
-        let attn_output_shape =
-            TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
+        let attn_output_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
         let attn_output = builder.alloc_tensor(attn_output_shape);
 
         builder.add_op(
@@ -131,6 +134,7 @@ impl MixtralDecomposer {
                 seq_len,
                 window_size,
                 causal: true,
+                num_kv_heads: Some(num_kv_heads),
             },
             vec![q_rope, k_rope, v_proj],
             vec![attn_output],

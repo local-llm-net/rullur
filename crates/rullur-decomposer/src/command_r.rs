@@ -128,6 +128,10 @@ impl CommandRDecomposer {
                 theta: self.metadata.rope_theta,
                 max_seq_len: self.metadata.max_seq_len,
                 rotary_dim: head_dim,
+                num_q_heads: num_heads,
+                num_kv_heads,
+                head_dim,
+                start_pos: 0,
             },
             vec![q_proj, k_proj],
             vec![q_rope, k_rope],
@@ -146,6 +150,7 @@ impl CommandRDecomposer {
                     head_dim,
                     seq_len,
                     causal: true,
+                    num_kv_heads: Some(num_kv_heads),
                 },
                 vec![q_rope, k_rope, v_proj],
                 vec![attn_output],
@@ -162,6 +167,7 @@ impl CommandRDecomposer {
                     seq_len,
                     window_size,
                     causal: true,
+                    num_kv_heads: Some(num_kv_heads),
                 },
                 vec![q_rope, k_rope, v_proj],
                 vec![attn_output],
@@ -313,13 +319,8 @@ impl CommandRDecomposer {
         let hidden = self.metadata.hidden_size;
 
         // 1. Attention block with pre-normalization
-        let attn_norm_output = self.decompose_rms_norm(
-            builder,
-            input,
-            layer_weights.attn_norm,
-            batch_size,
-            seq_len,
-        )?;
+        let attn_norm_output =
+            self.decompose_rms_norm(builder, input, layer_weights.attn_norm, batch_size, seq_len)?;
 
         let attn_output = self.decompose_attention(
             builder,
@@ -417,7 +418,10 @@ mod tests {
         let metadata = rullur_model_loader::ModelMetadata::command_r();
         let decomposer = CommandRDecomposer::with_defaults(metadata.clone());
 
-        assert_eq!(decomposer.metadata.architecture, ModelArchitecture::CommandR);
+        assert_eq!(
+            decomposer.metadata.architecture,
+            ModelArchitecture::CommandR
+        );
         assert_eq!(decomposer.metadata.num_layers, 40);
         assert_eq!(decomposer.global_attention_interval(), 4);
     }
@@ -431,8 +435,8 @@ mod tests {
         assert!(!decomposer.is_global_attention(0));
         assert!(!decomposer.is_global_attention(1));
         assert!(!decomposer.is_global_attention(2));
-        assert!(decomposer.is_global_attention(3));  // 4th layer
-        assert!(decomposer.is_global_attention(7));  // 8th layer
+        assert!(decomposer.is_global_attention(3)); // 4th layer
+        assert!(decomposer.is_global_attention(7)); // 8th layer
         assert!(decomposer.is_global_attention(11)); // 12th layer
     }
 

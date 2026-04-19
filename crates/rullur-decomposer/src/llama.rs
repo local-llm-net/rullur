@@ -34,14 +34,15 @@ impl LlamaDecomposer {
         let num_kv_heads = self.metadata.num_kv_heads;
         let head_dim = hidden / num_heads;
 
-        // Q projection: [batch, seq, hidden] @ [hidden, hidden] = [batch, seq, hidden]
+        // Q projection: [batch*seq, hidden] @ [hidden, hidden]^T = [batch*seq, hidden]
+        // Weight is in [hidden, hidden] (out, in) convention from safetensors
         let q_proj_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
         let q_proj = builder.alloc_tensor(q_proj_shape.clone());
 
         builder.add_op(
             MicroOpType::Gemm {
                 trans_a: false,
-                trans_b: false,
+                trans_b: true,
                 m: batch_size * seq_len,
                 n: hidden,
                 k: hidden,
@@ -53,7 +54,8 @@ impl LlamaDecomposer {
             (2 * batch_size * seq_len * hidden * hidden) as u64,
         )?;
 
-        // K projection: [batch, seq, hidden] @ [hidden, kv_hidden] = [batch, seq, kv_hidden]
+        // K projection: [batch*seq, hidden] @ [kv_hidden, hidden]^T = [batch*seq, kv_hidden]
+        // Weight is in [kv_hidden, hidden] (out, in) convention from safetensors
         let kv_hidden = num_kv_heads * head_dim;
         let k_proj_shape = TensorShape::new(vec![batch_size, seq_len, kv_hidden], DataType::F32);
         let k_proj = builder.alloc_tensor(k_proj_shape.clone());
@@ -61,7 +63,7 @@ impl LlamaDecomposer {
         builder.add_op(
             MicroOpType::Gemm {
                 trans_a: false,
-                trans_b: false,
+                trans_b: true,
                 m: batch_size * seq_len,
                 n: kv_hidden,
                 k: hidden,
@@ -73,13 +75,14 @@ impl LlamaDecomposer {
             (2 * (batch_size * seq_len * hidden * kv_hidden)) as u64,
         )?;
 
-        // V projection: [batch, seq, hidden] @ [hidden, kv_hidden] = [batch, seq, kv_hidden]
+        // V projection: [batch*seq, hidden] @ [kv_hidden, hidden]^T = [batch*seq, kv_hidden]
+        // Weight is in [kv_hidden, hidden] (out, in) convention from safetensors
         let v_proj = builder.alloc_tensor(k_proj_shape.clone());
 
         builder.add_op(
             MicroOpType::Gemm {
                 trans_a: false,
-                trans_b: false,
+                trans_b: true,
                 m: batch_size * seq_len,
                 n: kv_hidden,
                 k: hidden,
@@ -100,15 +103,19 @@ impl LlamaDecomposer {
                 theta: self.metadata.rope_theta,
                 max_seq_len: self.metadata.max_seq_len,
                 rotary_dim: head_dim,
+                num_q_heads: num_heads,
+                num_kv_heads,
+                head_dim,
+                start_pos: 0,
             },
             vec![q_proj, k_proj],
             vec![q_rope, k_rope],
-            (batch_size * seq_len * hidden) as u64, // Approximate FLOPs
+            (batch_size * seq_len * hidden) as u64,
         )?;
 
-        // Attention: [batch, heads, seq, head_dim] with [batch, heads, seq, head_dim]
-        let attn_output_shape =
-            TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
+        // Attention with GQA support
+        // Q: [batch*seq, num_heads * head_dim], K/V: [batch*seq, num_kv_heads * head_dim]
+        let attn_output_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
         let attn_output = builder.alloc_tensor(attn_output_shape);
 
         builder.add_op(
@@ -117,20 +124,23 @@ impl LlamaDecomposer {
                 head_dim,
                 seq_len,
                 causal: true,
+                num_kv_heads: Some(num_kv_heads),
             },
             vec![q_rope, k_rope, v_proj],
             vec![attn_output],
             (4 * batch_size * num_heads * seq_len * seq_len * head_dim) as u64,
         )?;
 
-        // Output projection: [batch, seq, hidden] @ [hidden, hidden] = [batch, seq, hidden]
+        // Output projection: [batch*seq, hidden] @ [hidden, hidden]^T = [batch*seq, hidden]
+        // Weight is in [hidden, hidden] (out, in) convention from safetensors
+        // o_proj: [hidden, num_heads * head_dim] where input is num_heads * head_dim = hidden
         let output_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
         let output = builder.alloc_tensor(output_shape);
 
         builder.add_op(
             MicroOpType::Gemm {
                 trans_a: false,
-                trans_b: false,
+                trans_b: true,
                 m: batch_size * seq_len,
                 n: hidden,
                 k: hidden,
@@ -159,15 +169,15 @@ impl LlamaDecomposer {
         let hidden = self.metadata.hidden_size;
         let intermediate = self.metadata.intermediate_size;
 
-        // Gate projection: [batch, seq, hidden] @ [hidden, intermediate]
-        let gate_shape =
-            TensorShape::new(vec![batch_size, seq_len, intermediate], DataType::F32);
+        // Gate projection: [batch*seq, hidden] @ [intermediate, hidden]^T = [batch*seq, intermediate]
+        // Weight is in [intermediate_size, hidden_size] (out, in) convention from safetensors
+        let gate_shape = TensorShape::new(vec![batch_size, seq_len, intermediate], DataType::F32);
         let gate = builder.alloc_tensor(gate_shape.clone());
 
         builder.add_op(
             MicroOpType::Gemm {
                 trans_a: false,
-                trans_b: false,
+                trans_b: true,
                 m: batch_size * seq_len,
                 n: intermediate,
                 k: hidden,
@@ -179,13 +189,14 @@ impl LlamaDecomposer {
             (2 * (batch_size * seq_len * hidden * intermediate)) as u64,
         )?;
 
-        // Up projection: [batch, seq, hidden] @ [hidden, intermediate]
+        // Up projection: [batch*seq, hidden] @ [intermediate, hidden]^T = [batch*seq, intermediate]
+        // Weight is in [intermediate_size, hidden_size] (out, in) convention from safetensors
         let up = builder.alloc_tensor(gate_shape.clone());
 
         builder.add_op(
             MicroOpType::Gemm {
                 trans_a: false,
-                trans_b: false,
+                trans_b: true,
                 m: batch_size * seq_len,
                 n: intermediate,
                 k: hidden,
@@ -207,14 +218,15 @@ impl LlamaDecomposer {
             (batch_size * seq_len * intermediate * 10) as u64, // Approximate FLOPs for swish
         )?;
 
-        // Down projection: [batch, seq, intermediate] @ [intermediate, hidden]
+        // Down projection: [batch*seq, intermediate] @ [hidden, intermediate]^T = [batch*seq, hidden]
+        // Weight is in [hidden_size, intermediate_size] (out, in) convention from safetensors
         let output_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
         let output = builder.alloc_tensor(output_shape);
 
         builder.add_op(
             MicroOpType::Gemm {
                 trans_a: false,
-                trans_b: false,
+                trans_b: true,
                 m: batch_size * seq_len,
                 n: hidden,
                 k: intermediate,
@@ -241,8 +253,7 @@ impl LlamaDecomposer {
         let hidden = self.metadata.hidden_size;
 
         // RMSNorm
-        let norm_output_shape =
-            TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
+        let norm_output_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
         let norm_output = builder.alloc_tensor(norm_output_shape.clone());
 
         builder.add_op(
@@ -301,7 +312,10 @@ impl LlamaDecomposer {
         )?;
 
         // Residual connection 1
-        let input_shape = TensorShape::new(vec![batch_size, seq_len, self.metadata.hidden_size], DataType::F32);
+        let input_shape = TensorShape::new(
+            vec![batch_size, seq_len, self.metadata.hidden_size],
+            DataType::F32,
+        );
         let residual1 = builder.alloc_tensor(input_shape.clone());
 
         builder.add_op(
@@ -381,6 +395,7 @@ mod tests {
         let hidden = metadata.hidden_size;
 
         let input_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
+        // Weight shapes in [out, in] convention (matches safetensors layout)
         let weight_shape = TensorShape::new(vec![hidden, hidden], DataType::F32);
 
         let input = builder.alloc_tensor(input_shape);
@@ -419,8 +434,9 @@ mod tests {
         let intermediate = metadata.intermediate_size;
 
         let input_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
-        let gate_weight_shape = TensorShape::new(vec![hidden, intermediate], DataType::F32);
-        let down_weight_shape = TensorShape::new(vec![intermediate, hidden], DataType::F32);
+        // Weight shapes in [out, in] convention (matches safetensors layout)
+        let gate_weight_shape = TensorShape::new(vec![intermediate, hidden], DataType::F32);
+        let down_weight_shape = TensorShape::new(vec![hidden, intermediate], DataType::F32);
 
         let input = builder.alloc_tensor(input_shape);
         let gate_weight = builder.alloc_tensor(gate_weight_shape.clone());

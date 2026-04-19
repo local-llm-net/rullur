@@ -112,6 +112,10 @@ impl MistralDecomposer {
                 theta: self.metadata.rope_theta,
                 max_seq_len: self.metadata.max_seq_len,
                 rotary_dim: head_dim,
+                num_q_heads: num_heads,
+                num_kv_heads,
+                head_dim,
+                start_pos: 0,
             },
             vec![q_proj, k_proj],
             vec![q_rope, k_rope],
@@ -122,8 +126,7 @@ impl MistralDecomposer {
         // Use FlashAttention with sliding window size
         let window_size = self.metadata.get_attention_window();
 
-        let attn_output_shape =
-            TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
+        let attn_output_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
         let attn_output = builder.alloc_tensor(attn_output_shape);
 
         // For sliding window attention, we use flash attention with window masking
@@ -133,8 +136,9 @@ impl MistralDecomposer {
                 num_heads,
                 head_dim,
                 seq_len,
-                window_size, // Mistral-specific sliding window
+                window_size,
                 causal: true,
+                num_kv_heads: Some(num_kv_heads),
             },
             vec![q_rope, k_rope, v_proj],
             vec![attn_output],
@@ -179,8 +183,7 @@ impl MistralDecomposer {
         let intermediate = self.metadata.intermediate_size;
 
         // Gate projection: [batch*seq, hidden] @ [hidden, intermediate] = [batch*seq, intermediate]
-        let gate_shape =
-            TensorShape::new(vec![batch_size, seq_len, intermediate], DataType::F32);
+        let gate_shape = TensorShape::new(vec![batch_size, seq_len, intermediate], DataType::F32);
         let gate_proj = builder.alloc_tensor(gate_shape.clone());
 
         builder.add_op(

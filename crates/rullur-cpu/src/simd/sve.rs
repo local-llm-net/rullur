@@ -65,12 +65,12 @@ pub fn get_vector_length_f32() -> usize {
         if let Ok(cpuinfo) = std::fs::read_to_string("/proc/cpuinfo") {
             // AWS Graviton 3: 256-bit SVE
             if cpuinfo.contains("Neoverse-V1") {
-                return 8;  // 256 bits / 32 bits per f32
+                return 8; // 256 bits / 32 bits per f32
             }
 
             // AWS Graviton 4: 512-bit SVE (estimated)
             if cpuinfo.contains("Neoverse-V2") {
-                return 16;  // 512 bits / 32 bits per f32
+                return 16; // 512 bits / 32 bits per f32
             }
 
             // Fujitsu A64FX: 512-bit SVE
@@ -85,7 +85,7 @@ pub fn get_vector_length_f32() -> usize {
 
     #[cfg(not(target_arch = "aarch64"))]
     {
-        4  // Fallback
+        4 // Fallback
     }
 }
 
@@ -93,14 +93,7 @@ pub fn get_vector_length_f32() -> usize {
 ///
 /// Uses predicated vector operations for loop peeling.
 #[cfg(target_arch = "aarch64")]
-pub unsafe fn gemm_f32_sve(
-    a: &[f32],
-    b: &[f32],
-    c: &mut [f32],
-    m: usize,
-    n: usize,
-    k: usize,
-) {
+pub unsafe fn gemm_f32_sve(a: &[f32], b: &[f32], c: &mut [f32], m: usize, n: usize, k: usize) {
     #[cfg(all(feature = "sve", target_feature = "sve"))]
     {
         gemm_f32_sve_impl(a, b, c, m, n, k);
@@ -115,14 +108,7 @@ pub unsafe fn gemm_f32_sve(
 
 /// SVE GEMM implementation using intrinsics (requires nightly + sve feature)
 #[cfg(all(target_arch = "aarch64", feature = "sve", target_feature = "sve"))]
-unsafe fn gemm_f32_sve_impl(
-    a: &[f32],
-    b: &[f32],
-    c: &mut [f32],
-    m: usize,
-    n: usize,
-    k: usize,
-) {
+unsafe fn gemm_f32_sve_impl(a: &[f32], b: &[f32], c: &mut [f32], m: usize, n: usize, k: usize) {
     // Get vector length at runtime
     let vl = svcntw();
 
@@ -493,7 +479,10 @@ mod tests {
         if sve_available {
             let vl = get_vector_length_f32();
             println!("SVE vector length: {}x f32 ({} bits)", vl, vl * 32);
-            println!("Expected speedup vs NEON: {:.1}x", expected_speedup_vs_neon());
+            println!(
+                "Expected speedup vs NEON: {:.1}x",
+                expected_speedup_vs_neon()
+            );
         }
     }
 

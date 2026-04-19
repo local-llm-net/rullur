@@ -52,13 +52,30 @@ impl Executor {
 
     /// Get buffer ID for a tensor
     pub fn get_buffer(&self, tensor_id: TensorId) -> Result<BufferId> {
-        self.buffers
-            .read()
-            .get(&tensor_id)
-            .copied()
-            .ok_or_else(|| {
-                RullurError::Backend(format!("No buffer allocated for tensor {:?}", tensor_id))
-            })
+        self.buffers.read().get(&tensor_id).copied().ok_or_else(|| {
+            RullurError::Backend(format!("No buffer allocated for tensor {:?}", tensor_id))
+        })
+    }
+
+    /// Resize a buffer to accommodate a new shape
+    ///
+    /// Allocates a new buffer with the required size and replaces the existing one.
+    /// This is used for KV caching where decode steps need to inject larger
+    /// K/V tensors into the attention computation.
+    pub fn resize_buffer(
+        &self,
+        tensor_id: TensorId,
+        new_shape: &rullur_core::TensorShape,
+    ) -> Result<()> {
+        let new_buffer_id = self.backend.allocate_buffer(new_shape)?;
+
+        let mut buffers = self.buffers.write();
+        if let Some(old_buffer_id) = buffers.insert(tensor_id, new_buffer_id) {
+            // Free the old buffer
+            self.backend.free_buffer(old_buffer_id)?;
+        }
+
+        Ok(())
     }
 
     /// Copy data from host to device
@@ -75,6 +92,23 @@ impl Executor {
 
     /// Execute a compute graph
     pub fn execute(&self, graph: &ComputeGraph) -> Result<()> {
+        self.execute_range(graph, 0, graph.ops.len())
+    }
+
+    /// Execute a range of ops in the compute graph
+    ///
+    /// Executes ops from `start` to `end` (exclusive).
+    /// Used for layer-by-layer execution with KV cache.
+    pub fn execute_range(&self, graph: &ComputeGraph, start: usize, end: usize) -> Result<()> {
+        if start > end || end > graph.ops.len() {
+            return Err(RullurError::Backend(format!(
+                "Invalid op range: {}..{} (total ops: {})",
+                start,
+                end,
+                graph.ops.len()
+            )));
+        }
+
         // Ensure buffers are allocated
         self.allocate_buffers(graph)?;
 
@@ -86,9 +120,8 @@ impl Executor {
             buffer_map.insert(*tensor_id, *buffer_id);
         }
 
-        // Execute each micro-op in order
-        for micro_op in &graph.ops {
-            // Cast MicroOp to trait object
+        // Execute only the specified range of micro-ops
+        for micro_op in &graph.ops[start..end] {
             let op_trait: &dyn MicroOpTrait = micro_op;
             self.backend.execute_micro_op(op_trait, &buffer_map)?;
         }
@@ -128,11 +161,7 @@ mod tests {
     }
 
     impl Backend for MockBackend {
-        fn execute_micro_op(
-            &self,
-            _op: &dyn MicroOpTrait,
-            _buffers: &BufferMap,
-        ) -> Result<()> {
+        fn execute_micro_op(&self, _op: &dyn MicroOpTrait, _buffers: &BufferMap) -> Result<()> {
             Ok(())
         }
 
@@ -181,7 +210,9 @@ mod tests {
                 .ok_or_else(|| RullurError::Backend("Buffer not found".to_string()))?;
 
             if src.len() > buffer.len() {
-                return Err(RullurError::Backend("Data too large for buffer".to_string()));
+                return Err(RullurError::Backend(
+                    "Data too large for buffer".to_string(),
+                ));
             }
 
             buffer[..src.len()].copy_from_slice(src);

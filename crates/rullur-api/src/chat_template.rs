@@ -51,6 +51,8 @@ impl ChatTemplateType {
             Some(Self::Phi)
         } else if name_lower.contains("gemma") {
             Some(Self::Gemma)
+        } else if name_lower.contains("smollm") || name_lower.contains("huggingfacetb") {
+            Some(Self::ChatML)
         } else {
             None
         }
@@ -147,7 +149,9 @@ impl ChatTemplate {
     /// Apply template to messages
     pub fn apply(&self, messages: &[ChatMessage]) -> ApiResult<String> {
         if messages.is_empty() {
-            return Err(ApiError::InvalidRequest("Messages cannot be empty".to_string()));
+            return Err(ApiError::InvalidRequest(
+                "Messages cannot be empty".to_string(),
+            ));
         }
 
         match self.template_type {
@@ -212,7 +216,8 @@ impl ChatTemplate {
                 if chat_messages[i + 1].role != "assistant" {
                     return Err(ApiError::InvalidRequest(format!(
                         "Expected 'assistant' role at index {}, got '{}'",
-                        i + 1, chat_messages[i + 1].role
+                        i + 1,
+                        chat_messages[i + 1].role
                     )));
                 }
 
@@ -259,7 +264,8 @@ impl ChatTemplate {
                 if chat_messages[i + 1].role != "assistant" {
                     return Err(ApiError::InvalidRequest(format!(
                         "Expected 'assistant' role at index {}, got '{}'",
-                        i + 1, chat_messages[i + 1].role
+                        i + 1,
+                        chat_messages[i + 1].role
                     )));
                 }
 
@@ -357,7 +363,8 @@ impl ChatTemplate {
                 if chat_messages[i + 1].role != "assistant" {
                     return Err(ApiError::InvalidRequest(format!(
                         "Expected 'assistant' role at index {}, got '{}'",
-                        i + 1, chat_messages[i + 1].role
+                        i + 1,
+                        chat_messages[i + 1].role
                     )));
                 }
 
@@ -404,7 +411,12 @@ impl ChatTemplate {
                 "user" => prompt.push_str("<start_of_turn>user\n"),
                 "assistant" => prompt.push_str("<start_of_turn>model\n"),
                 "system" => prompt.push_str("<start_of_turn>system\n"),
-                _ => return Err(ApiError::InvalidRequest(format!("Invalid role: {}", msg.role))),
+                _ => {
+                    return Err(ApiError::InvalidRequest(format!(
+                        "Invalid role: {}",
+                        msg.role
+                    )))
+                }
             }
             prompt.push_str(&msg.content);
             prompt.push_str("<end_of_turn>\n");
@@ -427,14 +439,12 @@ mod tests {
     #[test]
     fn test_llama2_simple() {
         let template = ChatTemplate::llama2();
-        let messages = vec![
-            ChatMessage {
-                role: "user".to_string(),
-                content: "Hello!".to_string(),
-                name: None,
-                function_call: None,
-            },
-        ];
+        let messages = vec![ChatMessage {
+            role: "user".to_string(),
+            content: "Hello!".to_string(),
+            name: None,
+            function_call: None,
+        }];
 
         let result = template.apply(&messages).unwrap();
         assert_eq!(result, "<s>[INST] Hello! [/INST]");
@@ -490,14 +500,12 @@ mod tests {
     #[test]
     fn test_mistral_simple() {
         let template = ChatTemplate::mistral();
-        let messages = vec![
-            ChatMessage {
-                role: "user".to_string(),
-                content: "What is AI?".to_string(),
-                name: None,
-                function_call: None,
-            },
-        ];
+        let messages = vec![ChatMessage {
+            role: "user".to_string(),
+            content: "What is AI?".to_string(),
+            name: None,
+            function_call: None,
+        }];
 
         let result = template.apply(&messages).unwrap();
         assert_eq!(result, "<s>[INST] What is AI? [/INST]");
@@ -506,14 +514,12 @@ mod tests {
     #[test]
     fn test_vicuna_simple() {
         let template = ChatTemplate::vicuna();
-        let messages = vec![
-            ChatMessage {
-                role: "user".to_string(),
-                content: "Hello!".to_string(),
-                name: None,
-                function_call: None,
-            },
-        ];
+        let messages = vec![ChatMessage {
+            role: "user".to_string(),
+            content: "Hello!".to_string(),
+            name: None,
+            function_call: None,
+        }];
 
         let result = template.apply(&messages).unwrap();
         assert_eq!(result, "USER: Hello!\nASSISTANT:");
@@ -522,17 +528,18 @@ mod tests {
     #[test]
     fn test_chatml_simple() {
         let template = ChatTemplate::chatml();
-        let messages = vec![
-            ChatMessage {
-                role: "user".to_string(),
-                content: "Hello!".to_string(),
-                name: None,
-                function_call: None,
-            },
-        ];
+        let messages = vec![ChatMessage {
+            role: "user".to_string(),
+            content: "Hello!".to_string(),
+            name: None,
+            function_call: None,
+        }];
 
         let result = template.apply(&messages).unwrap();
-        assert_eq!(result, "<|im_start|>user\nHello!<|im_end|>\n<|im_start|>assistant\n");
+        assert_eq!(
+            result,
+            "<|im_start|>user\nHello!<|im_end|>\n<|im_start|>assistant\n"
+        );
     }
 
     #[test]

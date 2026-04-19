@@ -110,7 +110,7 @@ pub fn awq_gemm(
     group_size: usize,
 ) -> Result<()> {
     let (m, k) = input.dim();
-    let n = output.ncols();  // n is output columns, not rows
+    let n = output.ncols(); // n is output columns, not rows
 
     let num_groups = (k + group_size - 1) / group_size;
 
@@ -181,10 +181,10 @@ mod tests {
             &qweight,
             scales.view(),
             Some(zeros.view()),
-            2,  // out_features
-            8,  // in_features
-            4,  // bits
-            8,  // group_size
+            2, // out_features
+            8, // in_features
+            4, // bits
+            8, // group_size
         )
         .unwrap();
 
@@ -247,6 +247,10 @@ mod tests {
         .unwrap();
 
         // Expected: 1*4 + 2*3 = 10 (with INT4 packing: low nibble first)
-        assert!((output[[0, 0]] - 10.0).abs() < 1e-5, "Got {}", output[[0, 0]]);
+        assert!(
+            (output[[0, 0]] - 10.0).abs() < 1e-5,
+            "Got {}",
+            output[[0, 0]]
+        );
     }
 }

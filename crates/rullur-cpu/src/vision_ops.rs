@@ -1,6 +1,6 @@
 //! Vision Encoder Operations (CPU implementation)
 
-use ndarray::{Array2, Array3, Array4, ArrayView3, ArrayView4, s};
+use ndarray::{s, Array2, Array3, Array4, ArrayView3, ArrayView4};
 use rullur_core::{Result, RullurError};
 
 /// Patch Embedding: Convert image patches to embeddings
@@ -133,12 +133,8 @@ pub fn conv2d(
 
     // Pad input if needed
     let padded_input = if padding > 0 {
-        let mut padded = Array4::zeros((
-            batch,
-            in_channels,
-            h_in + 2 * padding,
-            w_in + 2 * padding,
-        ));
+        let mut padded =
+            Array4::zeros((batch, in_channels, h_in + 2 * padding, w_in + 2 * padding));
 
         for b in 0..batch {
             for c in 0..in_channels {
@@ -167,8 +163,8 @@ pub fn conv2d(
                             for kw in 0..kernel_w {
                                 let h_idx = oh * stride + kh;
                                 let w_idx = ow * stride + kw;
-                                sum += padded_input[[b, ic, h_idx, w_idx]]
-                                    * weight[[oc, ic, kh, kw]];
+                                sum +=
+                                    padded_input[[b, ic, h_idx, w_idx]] * weight[[oc, ic, kh, kw]];
                             }
                         }
                     }

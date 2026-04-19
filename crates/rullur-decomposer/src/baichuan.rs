@@ -52,7 +52,10 @@ impl BaichuanDecomposer {
     ///
     /// `use_alibi`: Set to true for Baichuan-2 (ALiBi), false for Baichuan-1 (RoPE)
     pub fn new(metadata: ModelMetadata, use_alibi: bool) -> Self {
-        Self { metadata, use_alibi }
+        Self {
+            metadata,
+            use_alibi,
+        }
     }
 
     /// Create a Baichuan-1 decomposer (RoPE)
@@ -154,7 +157,8 @@ impl BaichuanDecomposer {
         } else {
             // Baichuan-1: RoPE
             let q_rope_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
-            let k_rope_shape = TensorShape::new(vec![batch_size, seq_len, kv_hidden], DataType::F32);
+            let k_rope_shape =
+                TensorShape::new(vec![batch_size, seq_len, kv_hidden], DataType::F32);
             let q_rope = builder.alloc_tensor(q_rope_shape);
             let k_rope = builder.alloc_tensor(k_rope_shape);
 
@@ -163,6 +167,10 @@ impl BaichuanDecomposer {
                     theta: self.metadata.rope_theta,
                     max_seq_len: self.metadata.max_seq_len,
                     rotary_dim: head_dim,
+                    num_q_heads: num_heads,
+                    num_kv_heads,
+                    head_dim,
+                    start_pos: 0,
                 },
                 vec![q, k],
                 vec![q_rope, k_rope],
@@ -179,8 +187,8 @@ impl BaichuanDecomposer {
         builder.add_op(
             MicroOpType::FusedQKVAttention {
                 num_heads,
-                num_kv_heads,
-                head_dim,
+                num_kv_heads: Some(num_kv_heads),
+                head_dim: Some(head_dim),
                 seq_len,
                 use_alibi: self.use_alibi,
             },
@@ -368,13 +376,8 @@ impl BaichuanDecomposer {
         )?;
 
         // Pre-MLP norm
-        let mlp_normed = self.decompose_rms_norm(
-            builder,
-            res1,
-            weights.mlp_norm_weight,
-            batch_size,
-            seq_len,
-        )?;
+        let mlp_normed =
+            self.decompose_rms_norm(builder, res1, weights.mlp_norm_weight, batch_size, seq_len)?;
 
         // MLP
         let mlp_out = self.decompose_mlp(
@@ -429,7 +432,8 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-        }
+tie_word_embeddings: false,
+eos_token_id: None,        }
     }
 
     #[test]
@@ -457,8 +461,13 @@ mod tests {
         let _output = decomposer
             .decompose_attention(
                 &mut builder,
-                input, q_weight, k_weight, v_weight, o_weight,
-                batch_size, seq_len,
+                input,
+                q_weight,
+                k_weight,
+                v_weight,
+                o_weight,
+                batch_size,
+                seq_len,
             )
             .unwrap();
 
@@ -491,8 +500,13 @@ mod tests {
         let _output = decomposer
             .decompose_attention(
                 &mut builder,
-                input, q_weight, k_weight, v_weight, o_weight,
-                batch_size, seq_len,
+                input,
+                q_weight,
+                k_weight,
+                v_weight,
+                o_weight,
+                batch_size,
+                seq_len,
             )
             .unwrap();
 
@@ -525,8 +539,12 @@ mod tests {
         let _output = decomposer
             .decompose_mlp(
                 &mut builder,
-                input, gate_weight, up_weight, down_weight,
-                batch_size, seq_len,
+                input,
+                gate_weight,
+                up_weight,
+                down_weight,
+                batch_size,
+                seq_len,
             )
             .unwrap();
 

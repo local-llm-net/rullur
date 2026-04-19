@@ -16,34 +16,55 @@ pub struct LlamaModelWeights {
     /// Final RMS norm weight [hidden_size]
     pub final_norm: TensorId,
 
-    /// LM head weights [hidden_size, vocab_size]
-    pub lm_head: TensorId,
+    /// LM head weights [vocab_size, hidden_size]
+    /// If None, uses tied weights (same as token_embeddings)
+    pub lm_head: Option<TensorId>,
+
+    /// Whether lm_head is tied to token_embeddings
+    pub tied_weights: bool,
 }
 
 /// Full Llama model decomposer
 pub struct LlamaModel {
     metadata: ModelMetadata,
     decomposer: LlamaDecomposer,
+    tied_weights: bool,
 }
 
 impl LlamaModel {
     /// Create a new Llama model decomposer
     pub fn new(metadata: ModelMetadata) -> Self {
+        let tied_weights = metadata.tie_word_embeddings;
         let decomposer = LlamaDecomposer::new(metadata.clone());
         Self {
             metadata,
             decomposer,
+            tied_weights,
+        }
+    }
+
+    /// Create with explicit tie_word_embeddings override
+    pub fn with_tied_weights(metadata: ModelMetadata, tied_weights: bool) -> Self {
+        let decomposer = LlamaDecomposer::new(metadata.clone());
+        Self {
+            metadata,
+            decomposer,
+            tied_weights,
         }
     }
 
     /// Decompose the full Llama model
     ///
-    /// Input: token_ids [batch_size, seq_len] (f32, will be treated as indices)
+    /// Inputs:
+    /// - token_ids: [batch_size, seq_len] (f32, treated as indices for EmbeddingLookup)
+    /// - position_ids: [batch_size, seq_len] (f32, position indices for RoPE)
+    ///
     /// Output: logits [batch_size, seq_len, vocab_size] as f32
     pub fn decompose_model(
         &self,
         builder: &mut GraphBuilder,
         token_ids: TensorId,
+        position_ids: TensorId,
         weights: &LlamaModelWeights,
         batch_size: usize,
         seq_len: usize,
@@ -62,7 +83,7 @@ impl LlamaModel {
             },
             vec![token_ids, weights.token_embeddings],
             vec![embeddings],
-            (batch_size * seq_len * self.metadata.hidden_size) as u64, // Memory ops, not FLOPs
+            (batch_size * seq_len * self.metadata.hidden_size) as u64,
         )?;
 
         // 2. Pass through all transformer layers
@@ -78,12 +99,19 @@ impl LlamaModel {
         }
 
         // 3. Final RMS normalization
-        x = self
-            .decomposer
-            .decompose_rms_norm(builder, x, weights.final_norm, batch_size, seq_len)?;
+        x = self.decomposer.decompose_rms_norm(
+            builder,
+            x,
+            weights.final_norm,
+            batch_size,
+            seq_len,
+        )?;
 
         // 4. LM head projection
-        // GEMM: [batch*seq, hidden] @ [hidden, vocab] = [batch*seq, vocab]
+        // Weight is [vocab_size, hidden_size] from safetensors (out, in) convention.
+        // We always use trans_b: true since all weights are in [out, in] format.
+        let lm_weight = weights.lm_head.unwrap_or(weights.token_embeddings);
+
         let lm_head_output_shape = TensorShape::new(
             vec![batch_size, seq_len, self.metadata.vocab_size],
             DataType::F32,
@@ -93,14 +121,14 @@ impl LlamaModel {
         builder.add_op(
             rullur_micro_ops::MicroOpType::Gemm {
                 trans_a: false,
-                trans_b: false,
+                trans_b: true, // Always true: weights are [out, in] from safetensors
                 m: batch_size * seq_len,
                 n: self.metadata.vocab_size,
                 k: self.metadata.hidden_size,
                 alpha: 1.0,
                 beta: 0.0,
             },
-            vec![x, weights.lm_head],
+            vec![x, lm_weight],
             vec![logits],
             (2 * batch_size * seq_len * self.metadata.hidden_size * self.metadata.vocab_size)
                 as u64,
@@ -109,9 +137,36 @@ impl LlamaModel {
         Ok(logits)
     }
 
+    /// Decompose the full Llama model (legacy API without position_ids)
+    ///
+    /// Input: token_ids [batch_size, seq_len] (f32, will be treated as indices)
+    /// Output: logits [batch_size, seq_len, vocab_size] as f32
+    ///
+    /// Creates position_ids internally as a graph input.
+    pub fn decompose_model_legacy(
+        &self,
+        builder: &mut GraphBuilder,
+        token_ids: TensorId,
+        weights: &LlamaModelWeights,
+        batch_size: usize,
+        seq_len: usize,
+    ) -> Result<TensorId> {
+        let pos_shape = TensorShape::new(vec![batch_size, seq_len], DataType::F32);
+        let position_ids = builder.alloc_tensor(pos_shape);
+
+        self.decompose_model(
+            builder,
+            token_ids,
+            position_ids,
+            weights,
+            batch_size,
+            seq_len,
+        )
+    }
+
     /// Allocate weights for the full model
     pub fn allocate_weights(&self, builder: &mut GraphBuilder) -> LlamaModelWeights {
-        // Token embeddings
+        // Token embeddings [vocab_size, hidden_size]
         let token_embeddings_shape = TensorShape::new(
             vec![self.metadata.vocab_size, self.metadata.hidden_size],
             DataType::F32,
@@ -128,24 +183,32 @@ impl LlamaModel {
         let final_norm_shape = TensorShape::new(vec![self.metadata.hidden_size], DataType::F32);
         let final_norm = builder.alloc_tensor(final_norm_shape);
 
-        // LM head
-        let lm_head_shape = TensorShape::new(
-            vec![self.metadata.hidden_size, self.metadata.vocab_size],
-            DataType::F32,
-        );
-        let lm_head = builder.alloc_tensor(lm_head_shape);
+        // LM head: only allocate if NOT tied
+        // When tied, lm_head shares the embedding tensor [vocab_size, hidden_size]
+        // When not tied, allocate separately [vocab_size, hidden_size]
+        let lm_head = if self.tied_weights {
+            None
+        } else {
+            let lm_head_shape = TensorShape::new(
+                vec![self.metadata.vocab_size, self.metadata.hidden_size],
+                DataType::F32,
+            );
+            Some(builder.alloc_tensor(lm_head_shape))
+        };
 
         LlamaModelWeights {
             token_embeddings,
             layers,
             final_norm,
             lm_head,
+            tied_weights: self.tied_weights,
         }
     }
 
     /// Allocate weights for a single transformer layer
     fn allocate_layer_weights(&self, builder: &mut GraphBuilder) -> TransformerLayerWeights {
         let attn_norm_shape = TensorShape::new(vec![self.metadata.hidden_size], DataType::F32);
+        // Projection weights in [out_features, in_features] convention (matches safetensors)
         let q_weight_shape = TensorShape::new(
             vec![self.metadata.hidden_size, self.metadata.hidden_size],
             DataType::F32,
@@ -153,17 +216,20 @@ impl LlamaModel {
         let kv_hidden =
             self.metadata.num_kv_heads * (self.metadata.hidden_size / self.metadata.num_heads);
         let k_weight_shape =
-            TensorShape::new(vec![self.metadata.hidden_size, kv_hidden], DataType::F32);
+            TensorShape::new(vec![kv_hidden, self.metadata.hidden_size], DataType::F32);
         let v_weight_shape = k_weight_shape.clone();
-        let o_weight_shape = q_weight_shape.clone();
+        let o_weight_shape = TensorShape::new(
+            vec![self.metadata.hidden_size, self.metadata.hidden_size],
+            DataType::F32,
+        );
         let mlp_norm_shape = attn_norm_shape.clone();
         let gate_weight_shape = TensorShape::new(
-            vec![self.metadata.hidden_size, self.metadata.intermediate_size],
+            vec![self.metadata.intermediate_size, self.metadata.hidden_size],
             DataType::F32,
         );
         let up_weight_shape = gate_weight_shape.clone();
         let down_weight_shape = TensorShape::new(
-            vec![self.metadata.intermediate_size, self.metadata.hidden_size],
+            vec![self.metadata.hidden_size, self.metadata.intermediate_size],
             DataType::F32,
         );
 
@@ -203,8 +269,10 @@ impl LlamaModel {
         // Final norm
         ids.push(weights.final_norm);
 
-        // LM head
-        ids.push(weights.lm_head);
+        // LM head (if not tied)
+        if let Some(lm_head) = weights.lm_head {
+            ids.push(lm_head);
+        }
 
         ids
     }
@@ -237,6 +305,8 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         };
 
         let model = LlamaModel::new(metadata.clone());
@@ -251,5 +321,44 @@ mod tests {
         let weight_ids = model.get_weight_tensor_ids(&weights);
         // token_emb + (9 per layer * 2 layers) + final_norm + lm_head = 1 + 18 + 1 + 1 = 21
         assert_eq!(weight_ids.len(), 21);
+    }
+
+    #[test]
+    fn test_allocate_weights_tied() {
+        let metadata = ModelMetadata {
+            architecture: ModelArchitecture::Llama,
+            hidden_size: 64,
+            num_layers: 2,
+            num_heads: 4,
+            num_kv_heads: 4,
+            intermediate_size: 128,
+            vocab_size: 100,
+            max_seq_len: 128,
+            rope_theta: 10000.0,
+            rms_norm_eps: 1e-5,
+            sliding_window: None,
+            num_experts: None,
+            num_experts_per_token: None,
+            kv_lora_rank: None,
+            q_lora_rank: None,
+            num_shared_experts: None,
+            first_moe_layer: None,
+            routed_scaling_factor: None,
+            rope_head_dim: None,
+            tie_word_embeddings: true,
+            eos_token_id: None,
+        };
+
+        let model = LlamaModel::new(metadata.clone());
+        let mut builder = GraphBuilder::new();
+
+        let weights = model.allocate_weights(&mut builder);
+
+        // When tied, lm_head should be None
+        assert!(weights.lm_head.is_none());
+
+        // token_emb + (9 per layer * 2 layers) + final_norm = 1 + 18 + 1 = 20
+        let weight_ids = model.get_weight_tensor_ids(&weights);
+        assert_eq!(weight_ids.len(), 20);
     }
 }

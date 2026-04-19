@@ -66,6 +66,8 @@ fn main() {
                 first_moe_layer: None,
                 routed_scaling_factor: None,
                 rope_head_dim: None,
+                tie_word_embeddings: false,
+                eos_token_id: None,
             },
             false,
         )
@@ -80,7 +82,11 @@ fn main() {
 
         match ModelWeights::from_safetensors(path, metadata.clone()) {
             Ok(w) => {
-                println!("   ✓ Loaded {} tensors in {:.2?}\n", w.len(), start.elapsed());
+                println!(
+                    "   ✓ Loaded {} tensors in {:.2?}\n",
+                    w.len(),
+                    start.elapsed()
+                );
                 Some(w)
             }
             Err(e) => {
@@ -104,7 +110,10 @@ fn main() {
     println!("   ✓ Graph built in {:.2?}", build_time);
     println!("   Operations:    {}", session.graph().num_ops());
     println!("   Weight slots:  {}", weight_count);
-    println!("   FLOPs/token:   {:.2} M\n", session.graph().total_flops() as f64 / 1e6);
+    println!(
+        "   FLOPs/token:   {:.2} M\n",
+        session.graph().total_flops() as f64 / 1e6
+    );
 
     // Load weights into session
     println!("⚙️  Loading weights into session...");
@@ -268,13 +277,16 @@ fn build_model(metadata: &ModelMetadata) -> (Arc<InferenceSession>, usize) {
 
     // Create token ID input
     let token_id_shape = TensorShape::new(vec![batch_size, seq_len], DataType::F32);
-    let token_id_input = builder.alloc_tensor(token_id_shape);
+    let token_id_input = builder.alloc_tensor(token_id_shape.clone());
+
+    let position_ids = builder.alloc_tensor(token_id_shape);
 
     // Decompose model
     let logits = model
         .decompose_model(
             &mut builder,
             token_id_input,
+            position_ids,
             &model_weights,
             batch_size,
             seq_len,
@@ -282,7 +294,7 @@ fn build_model(metadata: &ModelMetadata) -> (Arc<InferenceSession>, usize) {
         .expect("Failed to decompose model");
 
     // Mark inputs/outputs
-    let mut input_ids = vec![token_id_input];
+    let mut input_ids = vec![token_id_input, position_ids];
     input_ids.extend(model.get_weight_tensor_ids(&model_weights));
     builder.mark_inputs(input_ids);
     builder.mark_outputs(vec![logits]);

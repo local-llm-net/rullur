@@ -157,25 +157,25 @@ impl TextGenerator {
     ///
     /// This adds the LoRA delta: output += scaling * (input @ A @ B)
     fn forward_step(&mut self, token_id: u32) -> Result<Vec<f32>> {
-        // Convert token ID to bytes for session input
-        let token_f32 = token_id as f32;
-        let token_bytes = token_f32.to_le_bytes().to_vec();
+        let token_bytes = token_id.to_le_bytes().to_vec();
 
-        // Set token as input (input index 0)
         self.session.set_input(0, &token_bytes)?;
 
-        // Run inference
-        // Note: LoRA adapters would be applied here inside the executor
-        // when processing each GEMM operation in the compute graph
         self.session.run()?;
 
-        // Get output logits
-        // Assuming vocab_size logits per position
-        let vocab_size = 32000; // Llama-2 default, should be configurable
-        let mut output_bytes = vec![0u8; vocab_size * 4]; // f32 = 4 bytes
+        let output_id = self.session.output_ids()[0];
+        let output_size = {
+            let graph = self.session.graph();
+            let output_shape = graph
+                .tensor_shapes
+                .get(&output_id)
+                .ok_or_else(|| RullurError::Backend("No output tensor shape found".to_string()))?;
+            output_shape.size_bytes()
+        };
+
+        let mut output_bytes = vec![0u8; output_size];
         self.session.get_output(0, &mut output_bytes)?;
 
-        // Convert bytes to f32 logits
         let logits: Vec<f32> = output_bytes
             .chunks_exact(4)
             .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))

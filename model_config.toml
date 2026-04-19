@@ -42,9 +42,17 @@ format = "safetensors"
 # Optional: Quantization configuration
 # [weights.quantization]
 # enabled = false
-# method = "gptq"  # Options: "gptq", "awq"
-# bits = 4         # Options: 4, 8
+# method = "gptq"  # Options: "gptq", "awq", "tq4", "tq3"
+# bits = 4         # Options: 4, 8 (for GPTQ/AWQ)
 # group_size = 128
+# 
+# TurboQuant KV cache compression (method = "tq4" or "tq3"):
+# - tq4: 4-bit, near quality-neutral, ~4x memory savings
+# - tq3: 3-bit, minor quality impact on large models, ~5.3x memory savings
+# Optional: TurboQuant-specific settings
+# [weights.turboquant]
+# dim = 128            # Vector dimension (head_dim of the model)
+# residual_window = 128 # Number of recent tokens kept in FP16
 
 [tokenizer]
 # Path to tokenizer file (HuggingFace tokenizers format)

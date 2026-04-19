@@ -10,7 +10,7 @@
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
 
-use ndarray::{Array2, Array3, ArrayView2, ArrayView3, ArrayViewMut2, ArrayViewMut3, s};
+use ndarray::{s, Array2, Array3, ArrayView2, ArrayView3, ArrayViewMut2, ArrayViewMut3};
 
 /// Block table entry: physical block index
 pub type BlockId = usize;
@@ -235,7 +235,9 @@ unsafe fn paged_attention_avx2(
                 while d + 8 <= head_dim {
                     let q_vec = _mm256_loadu_ps(&query[[req_idx, head, d]] as *const f32);
                     let k_idx = kv_head * head_dim + d;
-                    let k_vec = _mm256_loadu_ps(&key_cache[[physical_block, block_offset, k_idx]] as *const f32);
+                    let k_vec = _mm256_loadu_ps(
+                        &key_cache[[physical_block, block_offset, k_idx]] as *const f32,
+                    );
                     score_vec = _mm256_fmadd_ps(q_vec, k_vec, score_vec);
                     d += 8;
                 }
@@ -267,7 +269,9 @@ unsafe fn paged_attention_avx2(
                 while d + 8 <= head_dim {
                     let acc_vec = _mm256_loadu_ps(acc.as_ptr().add(d));
                     let v_idx = kv_head * head_dim + d;
-                    let v_vec = _mm256_loadu_ps(&value_cache[[physical_block, block_offset, v_idx]] as *const f32);
+                    let v_vec = _mm256_loadu_ps(
+                        &value_cache[[physical_block, block_offset, v_idx]] as *const f32,
+                    );
 
                     // acc = acc * exp_old + v * exp_new
                     let scaled_acc = _mm256_mul_ps(acc_vec, exp_old_vec);
@@ -280,7 +284,9 @@ unsafe fn paged_attention_avx2(
 
                 // Handle remaining
                 while d < head_dim {
-                    acc[d] = acc[d] * exp_old + value_cache[[physical_block, block_offset, kv_head * head_dim + d]] * exp_new;
+                    acc[d] = acc[d] * exp_old
+                        + value_cache[[physical_block, block_offset, kv_head * head_dim + d]]
+                            * exp_new;
                     d += 1;
                 }
 
@@ -343,7 +349,14 @@ pub fn batched_paged_attention(
     seq_lens: &[usize],
     config: &PagedAttentionConfig,
 ) -> Array3<f32> {
-    paged_attention_forward(queries, key_cache, value_cache, block_tables, seq_lens, config)
+    paged_attention_forward(
+        queries,
+        key_cache,
+        value_cache,
+        block_tables,
+        seq_lens,
+        config,
+    )
 }
 
 /// Append new KV pairs to the paged cache
@@ -387,7 +400,8 @@ pub fn append_kv_to_paged_cache(
             for d in 0..head_dim {
                 let cache_idx = kv_head * head_dim + d;
                 key_cache[[physical_block, block_offset, cache_idx]] = key[[token_idx, kv_head, d]];
-                value_cache[[physical_block, block_offset, cache_idx]] = value[[token_idx, kv_head, d]];
+                value_cache[[physical_block, block_offset, cache_idx]] =
+                    value[[token_idx, kv_head, d]];
             }
         }
     }
@@ -418,10 +432,10 @@ mod tests {
 
     fn create_test_config() -> PagedAttentionConfig {
         PagedAttentionConfig::new(
-            8,   // num_heads
-            8,   // num_kv_heads (MHA)
-            64,  // head_dim
-            16,  // block_size
+            8,  // num_heads
+            8,  // num_kv_heads (MHA)
+            64, // head_dim
+            16, // block_size
         )
     }
 
@@ -450,7 +464,8 @@ mod tests {
                         for d in 0..head_dim {
                             let idx = kv_head * head_dim + d;
                             key_cache[[block, offset, idx]] = ((token_idx + d) % 10) as f32 / 10.0;
-                            value_cache[[block, offset, idx]] = ((token_idx + d + 5) % 10) as f32 / 10.0;
+                            value_cache[[block, offset, idx]] =
+                                ((token_idx + d + 5) % 10) as f32 / 10.0;
                         }
                     }
                 }
@@ -458,9 +473,8 @@ mod tests {
         }
 
         // Query for single position
-        let query = Array3::from_shape_fn((1, num_heads, head_dim), |(_, _, d)| {
-            (d % 10) as f32 / 10.0
-        });
+        let query =
+            Array3::from_shape_fn((1, num_heads, head_dim), |(_, _, d)| (d % 10) as f32 / 10.0);
 
         let block_tables = vec![vec![0, 1]];
         let seq_lens = vec![seq_len];
@@ -506,7 +520,8 @@ mod tests {
                         for d in 0..head_dim {
                             let idx = kv_head * head_dim + d;
                             key_cache[[base_block + block, offset, idx]] = (req as f32 + 1.0) * 0.1;
-                            value_cache[[base_block + block, offset, idx]] = (req as f32 + 1.0) * 0.2;
+                            value_cache[[base_block + block, offset, idx]] =
+                                (req as f32 + 1.0) * 0.2;
                         }
                     }
                 }
@@ -520,9 +535,9 @@ mod tests {
 
         // Block tables: each request gets its own blocks
         let block_tables = vec![
-            vec![0, 1],      // Request 0: blocks 0-1
-            vec![3, 4],      // Request 1: blocks 3-4
-            vec![6, 7],      // Request 2: blocks 6-7
+            vec![0, 1], // Request 0: blocks 0-1
+            vec![3, 4], // Request 1: blocks 3-4
+            vec![6, 7], // Request 2: blocks 6-7
         ];
 
         let output = paged_attention_forward(
@@ -608,10 +623,10 @@ mod tests {
     fn test_gqa_paged_attention() {
         // Test with GQA (num_heads > num_kv_heads)
         let config = PagedAttentionConfig::new(
-            8,   // num_heads
-            2,   // num_kv_heads (GQA: 4 heads per KV head)
-            64,  // head_dim
-            16,  // block_size
+            8,  // num_heads
+            2,  // num_kv_heads (GQA: 4 heads per KV head)
+            64, // head_dim
+            16, // block_size
         );
 
         let head_dim = config.head_dim;
@@ -677,7 +692,8 @@ mod tests {
             for offset in 0..block_size {
                 for idx in 0..(num_kv_heads * head_dim) {
                     key_cache[[block, offset, idx]] = (block * 1000 + offset * 10 + idx) as f32;
-                    value_cache[[block, offset, idx]] = (block * 1000 + offset * 10 + idx) as f32 + 0.5;
+                    value_cache[[block, offset, idx]] =
+                        (block * 1000 + offset * 10 + idx) as f32 + 0.5;
                 }
             }
         }

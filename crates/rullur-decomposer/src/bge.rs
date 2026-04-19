@@ -161,7 +161,8 @@ impl BgeDecomposer {
                 num_heads,
                 head_dim,
                 seq_len,
-                causal: false, // Bidirectional!
+                causal: false,      // Bidirectional!
+                num_kv_heads: None, // Standard MHA
             },
             vec![q_biased, k_biased, v_biased],
             vec![attn_out],
@@ -196,9 +197,7 @@ impl BgeDecomposer {
         // Residual + LayerNorm
         let res1 = builder.alloc_tensor(q_shape.clone());
         builder.add_op(
-            MicroOpType::ElementwiseBinary {
-                op: BinaryOp::Add,
-            },
+            MicroOpType::ElementwiseBinary { op: BinaryOp::Add },
             vec![input, attn_proj_biased],
             vec![res1],
             (batch_size * seq_len * hidden) as u64,
@@ -278,9 +277,7 @@ impl BgeDecomposer {
         // Residual + LayerNorm
         let res2 = builder.alloc_tensor(q_shape.clone());
         builder.add_op(
-            MicroOpType::ElementwiseBinary {
-                op: BinaryOp::Add,
-            },
+            MicroOpType::ElementwiseBinary { op: BinaryOp::Add },
             vec![normed1, output_proj_biased],
             vec![res2],
             (batch_size * seq_len * hidden) as u64,
@@ -374,7 +371,8 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-        }
+tie_word_embeddings: false,
+eos_token_id: None,        }
     }
 
     #[test]
@@ -393,19 +391,25 @@ mod tests {
         let input = builder.alloc_tensor(input_shape);
 
         let weights = BgeLayerWeights {
-            query_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
+            query_weight: builder
+                .alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
             query_bias: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
             key_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
             key_bias: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-            value_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
+            value_weight: builder
+                .alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
             value_bias: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-            attn_output_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
+            attn_output_weight: builder
+                .alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
             attn_output_bias: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
             attn_norm_weight: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
             attn_norm_bias: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-            intermediate_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
-            intermediate_bias: builder.alloc_tensor(TensorShape::new(vec![intermediate], DataType::F32)),
-            output_weight: builder.alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
+            intermediate_weight: builder
+                .alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
+            intermediate_bias: builder
+                .alloc_tensor(TensorShape::new(vec![intermediate], DataType::F32)),
+            output_weight: builder
+                .alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
             output_bias: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
             output_norm_weight: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
             output_norm_bias: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),

@@ -29,7 +29,10 @@ fn main() {
     if args.len() < 2 {
         eprintln!("Usage: {} <model.safetensors> [prompt]", args[0]);
         eprintln!("\nExample:");
-        eprintln!("  {} ./llama-2-7b/model.safetensors \"Once upon a time\"", args[0]);
+        eprintln!(
+            "  {} ./llama-2-7b/model.safetensors \"Once upon a time\"",
+            args[0]
+        );
         std::process::exit(1);
     }
 
@@ -62,7 +65,11 @@ fn main() {
             std::process::exit(1);
         }
     };
-    println!("Loaded {} tensors in {:.2?}\n", weights.len(), start.elapsed());
+    println!(
+        "Loaded {} tensors in {:.2?}\n",
+        weights.len(),
+        start.elapsed()
+    );
 
     // Build full model graph
     println!("Building full model compute graph...");
@@ -79,15 +86,24 @@ fn main() {
 
     // Dummy token_ids input (not actually used since we provide embeddings directly)
     let token_ids_shape = TensorShape::new(vec![batch_size, seq_len], DataType::F32);
-    let token_ids = builder.alloc_tensor(token_ids_shape);
+    let token_ids = builder.alloc_tensor(token_ids_shape.clone());
+
+    let position_ids = builder.alloc_tensor(token_ids_shape);
 
     // Decompose the full model
     let logits = model
-        .decompose_model(&mut builder, token_ids, &model_weights, batch_size, seq_len)
+        .decompose_model(
+            &mut builder,
+            token_ids,
+            position_ids,
+            &model_weights,
+            batch_size,
+            seq_len,
+        )
         .expect("Failed to decompose model");
 
     // Mark inputs and outputs
-    let mut input_ids = vec![token_ids];
+    let mut input_ids = vec![token_ids, position_ids];
     input_ids.extend(model.get_weight_tensor_ids(&model_weights));
     builder.mark_inputs(input_ids);
     builder.mark_outputs(vec![logits]);
@@ -96,7 +112,10 @@ fn main() {
 
     println!("Graph built in {:.2?}", start.elapsed());
     println!("  Operations: {}", graph.num_ops());
-    println!("  Total FLOPs: {:.2} billion\n", graph.total_flops() as f64 / 1e9);
+    println!(
+        "  Total FLOPs: {:.2} billion\n",
+        graph.total_flops() as f64 / 1e9
+    );
 
     // Create inference session
     println!("Creating inference session...");
@@ -116,7 +135,10 @@ fn main() {
     println!("  - Loaded {} weight tensors", weights.len());
     println!("  - Built full {}-layer model", metadata.num_layers);
     println!("  - Created inference session");
-    println!("  - {} total operations in graph", session.graph().num_ops());
+    println!(
+        "  - {} total operations in graph",
+        session.graph().num_ops()
+    );
     println!();
 
     println!("Infrastructure ready for text generation!");
@@ -127,7 +149,9 @@ fn main() {
     println!("  3. KV cache for efficient autoregressive generation");
     println!("  4. Autoregressive generation loop");
     println!();
-    println!("Current status: All core components (decomposer, executor, weight loading) are working!");
+    println!(
+        "Current status: All core components (decomposer, executor, weight loading) are working!"
+    );
 
     // Demo: show we can run a forward pass (with dummy input)
     println!("\nDemo: Running a single forward pass with dummy input...");

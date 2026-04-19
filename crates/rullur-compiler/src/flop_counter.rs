@@ -131,7 +131,12 @@ impl FlopCounter {
             }
 
             // Standard attention: Q*K^T (b*h*s*s*d) + softmax (b*h*s*s) + score*V (b*h*s*s*d)
-            MicroOpType::Attention { num_heads, head_dim, seq_len } => {
+            MicroOpType::Attention {
+                num_heads,
+                head_dim,
+                seq_len,
+                ..
+            } => {
                 let b = 1u64; // Assume batch=1 for per-op counting
                 let h = *num_heads as u64;
                 let s = *seq_len as u64;
@@ -143,31 +148,52 @@ impl FlopCounter {
             }
 
             // FlashAttention (same FLOPs, better memory efficiency)
-            MicroOpType::FlashAttention { num_heads, head_dim, seq_len, .. } => {
+            MicroOpType::FlashAttention {
+                num_heads,
+                head_dim,
+                seq_len,
+                num_kv_heads,
+                ..
+            } => {
                 let b = 1u64;
                 let h = *num_heads as u64;
                 let s = *seq_len as u64;
                 let d = *head_dim as u64;
+                let kv_h = num_kv_heads.unwrap_or(*num_heads) as u64;
                 let flops = 4 * b * h * s * s * d + 5 * b * h * s * s;
                 count.attention_flops = flops;
                 (flops, "flash_attention")
             }
 
             // Sliding window attention (reduced FLOPs due to window)
-            MicroOpType::SlidingWindowAttention { num_heads, head_dim, seq_len, window_size, .. } => {
+            MicroOpType::SlidingWindowAttention {
+                num_heads,
+                head_dim,
+                seq_len,
+                window_size,
+                num_kv_heads,
+                ..
+            } => {
                 let b = 1u64;
                 let h = *num_heads as u64;
                 let s = *seq_len as u64;
                 let w = (*window_size).min(*seq_len) as u64;
                 let d = *head_dim as u64;
+                let kv_h = num_kv_heads.unwrap_or(*num_heads) as u64;
                 // Attention within window only
-                let flops = 4 * b * h * s * w * d + 5 * b * h * s * w;
+                let flops = 4 * b * (h + kv_h) * s * w * d + 5 * b * h * s * w;
                 count.attention_flops = flops;
                 (flops, "sliding_window_attention")
             }
 
             // MLA: compressed KV reduces compute
-            MicroOpType::MLA { num_heads, head_dim, kv_compression_dim, seq_len, .. } => {
+            MicroOpType::MLA {
+                num_heads,
+                head_dim,
+                kv_compression_dim,
+                seq_len,
+                ..
+            } => {
                 let b = 1u64;
                 let h = *num_heads as u64;
                 let s = *seq_len as u64;
@@ -194,7 +220,13 @@ impl FlopCounter {
             }
 
             // Fused RMSNorm+GEMM
-            MicroOpType::FusedRmsNormGemm { hidden_size, m, n, k, .. } => {
+            MicroOpType::FusedRmsNormGemm {
+                hidden_size,
+                m,
+                n,
+                k,
+                ..
+            } => {
                 let norm_flops = 5 * (*hidden_size as u64);
                 let gemm_flops = 2 * (*m as u64) * (*n as u64) * (*k as u64);
                 count.norm_flops = norm_flops;
@@ -262,19 +294,24 @@ impl FlopCounter {
             }
 
             // RoPE: ~6 FLOPs per element (sin, cos, mul, add)
-            MicroOpType::RoPE { rotary_dim, .. } => {
-                let flops = 6 * (*rotary_dim as u64);
+            MicroOpType::RoPE {
+                rotary_dim,
+                num_q_heads,
+                num_kv_heads,
+                ..
+            } => {
+                let flops = 6 * (*rotary_dim as u64) * (*num_q_heads as u64 + *num_kv_heads as u64);
                 count.other_flops = flops;
                 (flops, "rope")
             }
 
             // Embedding lookup: 0 FLOPs (just memory access)
-            MicroOpType::EmbeddingLookup { .. } => {
-                (0, "embedding_lookup")
-            }
+            MicroOpType::EmbeddingLookup { .. } => (0, "embedding_lookup"),
 
             // Selective scan (Mamba): O(L * D * N) where L=seq, D=inner, N=state
-            MicroOpType::SelectiveScan { d_inner, d_state, .. } => {
+            MicroOpType::SelectiveScan {
+                d_inner, d_state, ..
+            } => {
                 // Rough estimate: 10 ops per state element per position
                 let flops = 10 * (*d_inner as u64) * (*d_state as u64);
                 count.other_flops = flops;
@@ -282,30 +319,39 @@ impl FlopCounter {
             }
 
             // SSM Discretize: ~5 ops per element
-            MicroOpType::SSMDiscretize { d_inner, d_state, .. } => {
+            MicroOpType::SSMDiscretize {
+                d_inner, d_state, ..
+            } => {
                 let flops = 5 * (*d_inner as u64) * (*d_state as u64);
                 count.other_flops = flops;
                 (flops, "ssm_discretize")
             }
 
             // Causal Conv1D
-            MicroOpType::CausalConv1D { in_channels, kernel_size, .. } => {
+            MicroOpType::CausalConv1D {
+                in_channels,
+                kernel_size,
+                ..
+            } => {
                 let flops = 2 * (*in_channels as u64) * (*kernel_size as u64);
                 count.other_flops = flops;
                 (flops, "causal_conv1d")
             }
 
             // SSD (Mamba-2)
-            MicroOpType::SSD { d_model, d_state, nheads, .. } => {
+            MicroOpType::SSD {
+                d_model,
+                d_state,
+                nheads,
+                ..
+            } => {
                 let flops = 10 * (*d_model as u64) * (*d_state as u64) * (*nheads as u64);
                 count.other_flops = flops;
                 (flops, "ssd")
             }
 
             // Default for operations without explicit FLOP counting
-            _ => {
-                (0, "other")
-            }
+            _ => (0, "other"),
         };
 
         count.total_flops = flops;
@@ -392,10 +438,22 @@ impl GraphAnalysis {
         println!("  Operations: {}", self.num_ops);
         println!("  Tensors: {}", self.num_tensors);
         println!("  Total FLOPs: {:.2}G", self.flop_count.gflops());
-        println!("  Memory: {:.2} MB", self.memory_bytes as f64 / 1024.0 / 1024.0);
-        println!("  Arithmetic Intensity: {:.2} FLOP/byte", self.arithmetic_intensity);
-        println!("  GEMM: {:.1}% of compute", self.flop_count.gemm_percentage());
-        println!("  Attention: {:.1}% of compute", self.flop_count.attention_percentage());
+        println!(
+            "  Memory: {:.2} MB",
+            self.memory_bytes as f64 / 1024.0 / 1024.0
+        );
+        println!(
+            "  Arithmetic Intensity: {:.2} FLOP/byte",
+            self.arithmetic_intensity
+        );
+        println!(
+            "  GEMM: {:.1}% of compute",
+            self.flop_count.gemm_percentage()
+        );
+        println!(
+            "  Attention: {:.1}% of compute",
+            self.flop_count.attention_percentage()
+        );
     }
 }
 
@@ -429,6 +487,7 @@ mod tests {
             head_dim: 128,
             seq_len: 512,
             causal: true,
+            num_kv_heads: None,
         };
 
         let count = FlopCounter::count_op(&op);

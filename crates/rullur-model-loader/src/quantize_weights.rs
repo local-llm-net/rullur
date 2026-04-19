@@ -1,10 +1,10 @@
 //! Weight quantization utilities for model compression
 
+use crate::{ModelMetadata, ModelWeights};
 use rullur_core::{
-    DataType, QuantizationParams, QuantizationStrategy, Result, RullurError,
-    quantize_tensor, quantize_to_int4_packed, quantize_to_nf4,
+    quantize_tensor, quantize_to_int4_packed, quantize_to_nf4, DataType, QuantizationParams,
+    QuantizationStrategy, Result, RullurError, TurboQuantBits, TurboQuantCache, TurboQuantConfig,
 };
-use crate::{ModelWeights, ModelMetadata};
 use std::collections::HashMap;
 
 /// Configuration for weight quantization
@@ -61,6 +61,32 @@ impl QuantizationConfig {
             target_dtype: DataType::NF4,
             strategy: QuantizationStrategy::PerTensor,
             ..Default::default()
+        }
+    }
+
+    /// Create TurboQuant 4-bit config (near-lossless KV cache compression)
+    pub fn tq4(dim: usize) -> Self {
+        Self {
+            target_dtype: DataType::TQ4,
+            strategy: QuantizationStrategy::GroupWise { group_size: dim },
+            skip_layers: vec![
+                "model.embed_tokens.weight".to_string(),
+                "lm_head.weight".to_string(),
+            ],
+            symmetric: true,
+        }
+    }
+
+    /// Create TurboQuant 3-bit config (higher compression, minor quality impact)
+    pub fn tq3(dim: usize) -> Self {
+        Self {
+            target_dtype: DataType::TQ3,
+            strategy: QuantizationStrategy::GroupWise { group_size: dim },
+            skip_layers: vec![
+                "model.embed_tokens.weight".to_string(),
+                "lm_head.weight".to_string(),
+            ],
+            symmetric: true,
         }
     }
 }
@@ -129,15 +155,43 @@ pub fn quantize_model_weights(
         let quantized_bytes = match config.target_dtype {
             DataType::INT8 => {
                 let quantized = quantize_tensor(&float_values, &params)?;
-                // Convert i8 to bytes
                 quantized.iter().map(|&v| v as u8).collect()
             }
-            DataType::INT4 => {
-                quantize_to_int4_packed(&float_values, &params)?
-            }
+            DataType::INT4 => quantize_to_int4_packed(&float_values, &params)?,
             DataType::NF4 => {
                 let scale = compute_scale(&float_values);
                 quantize_to_nf4(&float_values, scale)
+            }
+            DataType::TQ4 | DataType::TQ3 => {
+                let bits = if config.target_dtype == DataType::TQ4 {
+                    4
+                } else {
+                    3
+                };
+                let dim = match &config.strategy {
+                    QuantizationStrategy::GroupWise { group_size } => *group_size,
+                    _ => 128,
+                };
+                let tq_config = TurboQuantConfig {
+                    bits: if bits == 4 {
+                        TurboQuantBits::Bits4
+                    } else {
+                        TurboQuantBits::Bits3
+                    },
+                    dim,
+                    residual_window: 128,
+                    seed: Some(42),
+                    mse_optimal: true,
+                };
+                let mut cache = TurboQuantCache::new(tq_config);
+                let num_vectors = (float_values.len() + dim - 1) / dim;
+                let padded_len = num_vectors * dim;
+                let mut padded = float_values.clone();
+                padded.resize(padded_len, 0.0);
+                let (indices, _norms) = cache
+                    .quantize(&padded, num_vectors)
+                    .map_err(|e| RullurError::Backend(format!("TurboQuant failed: {}", e)))?;
+                indices
             }
             _ => {
                 return Err(RullurError::Backend(format!(
@@ -152,7 +206,11 @@ pub fn quantize_model_weights(
 
         // Log progress for large models
         if quantized_tensors.len() % 50 == 0 {
-            println!("Quantized {} / {} tensors", quantized_tensors.len(), weights.tensors.len());
+            println!(
+                "Quantized {} / {} tensors",
+                quantized_tensors.len(),
+                weights.tensors.len()
+            );
         }
     }
 
@@ -177,10 +235,7 @@ fn compute_quantization_params(
 
 /// Compute scale factor for symmetric quantization
 fn compute_scale(values: &[f32]) -> f32 {
-    let max_abs = values
-        .iter()
-        .map(|v| v.abs())
-        .fold(0.0f32, f32::max);
+    let max_abs = values.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
 
     max_abs / 127.0 // For INT8 range
 }
@@ -232,7 +287,10 @@ pub fn quantize_group_wise(
 
         // Compute per-group parameters
         let min = group_values.iter().cloned().fold(f32::INFINITY, f32::min);
-        let max = group_values.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+        let max = group_values
+            .iter()
+            .cloned()
+            .fold(f32::NEG_INFINITY, f32::max);
         let params = QuantizationParams::from_range(min, max, target_dtype)?;
 
         // Quantize this group
@@ -245,13 +303,12 @@ pub fn quantize_group_wise(
 }
 
 /// Estimate model size after quantization (without actually quantizing)
-pub fn estimate_quantized_size(
-    weights: &ModelWeights,
-    config: &QuantizationConfig,
-) -> usize {
+pub fn estimate_quantized_size(weights: &ModelWeights, config: &QuantizationConfig) -> usize {
     let bits_per_value = match config.target_dtype {
         DataType::INT8 => 8,
         DataType::INT4 | DataType::NF4 => 4,
+        DataType::TQ4 => 4,
+        DataType::TQ3 => 3,
         _ => 32,
     };
 

@@ -31,7 +31,7 @@ pub enum QuantizationStrategy {
     /// Group-wise quantization (e.g., for GPTQ)
     GroupWise {
         /// Number of elements per quantization group
-        group_size: usize
+        group_size: usize,
     },
 
     /// Dynamic quantization (computed at runtime)
@@ -94,7 +94,9 @@ impl DataType {
         match self {
             DataType::INT8 => Ok((-128, 127)),
             DataType::INT4 => Ok((-8, 7)),
-            DataType::NF4 => Ok((-7, 7)), // NormalFloat uses special mapping
+            DataType::NF4 => Ok((-7, 7)),
+            DataType::TQ4 => Ok((0, 15)),
+            DataType::TQ3 => Ok((0, 7)), // NormalFloat uses special mapping
             _ => Err(RullurError::Backend(format!(
                 "Data type {:?} is not a quantized integer type",
                 self
@@ -104,10 +106,7 @@ impl DataType {
 }
 
 /// Quantize floating point values to integers
-pub fn quantize_tensor(
-    input: &[f32],
-    params: &QuantizationParams,
-) -> Result<Vec<i8>> {
+pub fn quantize_tensor(input: &[f32], params: &QuantizationParams) -> Result<Vec<i8>> {
     let (qmin, qmax) = params.dtype.quantization_range()?;
 
     let mut output = Vec::with_capacity(input.len());
@@ -123,10 +122,7 @@ pub fn quantize_tensor(
 }
 
 /// Dequantize integers back to floating point
-pub fn dequantize_tensor(
-    input: &[i8],
-    params: &QuantizationParams,
-) -> Vec<f32> {
+pub fn dequantize_tensor(input: &[i8], params: &QuantizationParams) -> Vec<f32> {
     input
         .iter()
         .map(|&q| (q as f32 - params.zero_point as f32) * params.scale)
@@ -134,10 +130,7 @@ pub fn dequantize_tensor(
 }
 
 /// Quantize to INT4 with packing (2 values per byte)
-pub fn quantize_to_int4_packed(
-    input: &[f32],
-    params: &QuantizationParams,
-) -> Result<Vec<u8>> {
+pub fn quantize_to_int4_packed(input: &[f32], params: &QuantizationParams) -> Result<Vec<u8>> {
     if params.dtype != DataType::INT4 {
         return Err(RullurError::Backend(
             "INT4 packing requires INT4 data type".to_string(),
@@ -184,10 +177,22 @@ pub fn unpack_int4(packed: &[u8]) -> Vec<i8> {
 pub fn quantize_to_nf4(input: &[f32], scale: f32) -> Vec<u8> {
     // NF4 quantile values (optimized for normal distribution)
     const NF4_VALUES: [f32; 16] = [
-        -1.0, -0.6961928009986877, -0.5250730514526367, -0.39491748809814453,
-        -0.28444138169288635, -0.18477343022823334, -0.09105003625154495, 0.0,
-        0.07958029955625534, 0.16093020141124725, 0.24611230194568634, 0.33791524171829224,
-        0.44070982933044434, 0.5626170039176941, 0.7229568362236023, 1.0,
+        -1.0,
+        -0.6961928009986877,
+        -0.5250730514526367,
+        -0.39491748809814453,
+        -0.28444138169288635,
+        -0.18477343022823334,
+        -0.09105003625154495,
+        0.0,
+        0.07958029955625534,
+        0.16093020141124725,
+        0.24611230194568634,
+        0.33791524171829224,
+        0.44070982933044434,
+        0.5626170039176941,
+        0.7229568362236023,
+        1.0,
     ];
 
     let mut output = Vec::with_capacity((input.len() + 1) / 2);
@@ -207,10 +212,22 @@ pub fn quantize_to_nf4(input: &[f32], scale: f32) -> Vec<u8> {
 
 fn quantize_to_nf4_single(value: f32) -> u8 {
     const NF4_VALUES: [f32; 16] = [
-        -1.0, -0.6961928009986877, -0.5250730514526367, -0.39491748809814453,
-        -0.28444138169288635, -0.18477343022823334, -0.09105003625154495, 0.0,
-        0.07958029955625534, 0.16093020141124725, 0.24611230194568634, 0.33791524171829224,
-        0.44070982933044434, 0.5626170039176941, 0.7229568362236023, 1.0,
+        -1.0,
+        -0.6961928009986877,
+        -0.5250730514526367,
+        -0.39491748809814453,
+        -0.28444138169288635,
+        -0.18477343022823334,
+        -0.09105003625154495,
+        0.0,
+        0.07958029955625534,
+        0.16093020141124725,
+        0.24611230194568634,
+        0.33791524171829224,
+        0.44070982933044434,
+        0.5626170039176941,
+        0.7229568362236023,
+        1.0,
     ];
 
     // Find closest NF4 value
@@ -231,10 +248,22 @@ fn quantize_to_nf4_single(value: f32) -> u8 {
 /// Dequantize NF4 values
 pub fn dequantize_nf4(packed: &[u8], scale: f32) -> Vec<f32> {
     const NF4_VALUES: [f32; 16] = [
-        -1.0, -0.6961928009986877, -0.5250730514526367, -0.39491748809814453,
-        -0.28444138169288635, -0.18477343022823334, -0.09105003625154495, 0.0,
-        0.07958029955625534, 0.16093020141124725, 0.24611230194568634, 0.33791524171829224,
-        0.44070982933044434, 0.5626170039176941, 0.7229568362236023, 1.0,
+        -1.0,
+        -0.6961928009986877,
+        -0.5250730514526367,
+        -0.39491748809814453,
+        -0.28444138169288635,
+        -0.18477343022823334,
+        -0.09105003625154495,
+        0.0,
+        0.07958029955625534,
+        0.16093020141124725,
+        0.24611230194568634,
+        0.33791524171829224,
+        0.44070982933044434,
+        0.5626170039176941,
+        0.7229568362236023,
+        1.0,
     ];
 
     let mut output = Vec::with_capacity(packed.len() * 2);
@@ -307,7 +336,13 @@ mod tests {
         // Check approximate reconstruction
         for (i, (&orig, &deq)) in input.iter().zip(dequantized.iter()).enumerate() {
             if i < input.len() {
-                assert!((orig - deq).abs() < 0.3, "i={}, orig={}, deq={}", i, orig, deq);
+                assert!(
+                    (orig - deq).abs() < 0.3,
+                    "i={}, orig={}, deq={}",
+                    i,
+                    orig,
+                    deq
+                );
             }
         }
     }

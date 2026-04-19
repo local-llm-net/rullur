@@ -78,13 +78,21 @@ impl MptModel {
         let mut x = embeddings;
         for layer_weights in &weights.layers {
             x = self.decomposer.decompose_transformer_layer(
-                builder, x, layer_weights, batch_size, seq_len,
+                builder,
+                x,
+                layer_weights,
+                batch_size,
+                seq_len,
             )?;
         }
 
         // 3. Final normalization
         x = self.decomposer.decompose_layer_norm_no_bias(
-            builder, x, weights.final_norm_weight, batch_size, seq_len,
+            builder,
+            x,
+            weights.final_norm_weight,
+            batch_size,
+            seq_len,
         )?;
 
         // 4. LM head projection
@@ -109,7 +117,8 @@ impl MptModel {
             },
             vec![x, lm_weight],
             vec![logits],
-            (2 * batch_size * seq_len * self.metadata.hidden_size * self.metadata.vocab_size) as u64,
+            (2 * batch_size * seq_len * self.metadata.hidden_size * self.metadata.vocab_size)
+                as u64,
         )?;
 
         Ok(logits)
@@ -131,11 +140,15 @@ impl MptModel {
         for _ in 0..self.metadata.num_layers {
             layers.push(MptLayerWeights {
                 norm_1_weight: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-                wqkv_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, 3 * hidden], DataType::F32)),
-                out_proj_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
+                wqkv_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, 3 * hidden], DataType::F32)),
+                out_proj_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
                 norm_2_weight: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-                ffn_up_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
-                ffn_down_weight: builder.alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
+                ffn_up_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
+                ffn_down_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
             });
         }
 
@@ -209,6 +222,8 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     }
 
@@ -265,6 +280,8 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         };
 
         let model = MptModel::new(metadata, true);

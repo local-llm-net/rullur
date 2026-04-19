@@ -104,6 +104,10 @@ pub enum DataType {
     INT4,
     /// NormalFloat 4-bit (QLoRA-style quantization)
     NF4,
+    /// TurboQuant 4-bit (KV cache compression)
+    TQ4,
+    /// TurboQuant 3-bit (KV cache compression)
+    TQ3,
 }
 
 impl DataType {
@@ -116,17 +120,27 @@ impl DataType {
             DataType::INT8 => 1,
             DataType::INT4 => 1, // Packed, so 2 elements per byte
             DataType::NF4 => 1,  // Packed, so 2 elements per byte
+            DataType::TQ4 => 1,  // uint8 indices (codebook lookup)
+            DataType::TQ3 => 1,  // uint8 indices (codebook lookup)
         }
     }
 
     /// Check if this data type represents quantized data
     pub fn is_quantized(&self) -> bool {
-        matches!(self, DataType::INT8 | DataType::INT4 | DataType::NF4)
+        matches!(
+            self,
+            DataType::INT8 | DataType::INT4 | DataType::NF4 | DataType::TQ4 | DataType::TQ3
+        )
     }
 
     /// Check if data is packed (2 elements per byte)
     pub fn is_packed(&self) -> bool {
         matches!(self, DataType::INT4 | DataType::NF4)
+    }
+
+    /// Check if this is a TurboQuant compressed type
+    pub fn is_turboquant(&self) -> bool {
+        matches!(self, DataType::TQ4 | DataType::TQ3)
     }
 }
 

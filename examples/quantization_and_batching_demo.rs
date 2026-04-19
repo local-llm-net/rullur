@@ -23,8 +23,8 @@
 use rullur_core::QuantizationStrategy;
 use rullur_executor::{Batch, DynamicBatcher};
 use rullur_model_loader::{
-    ModelMetadata, ModelWeights, QuantizationConfig, estimate_quantized_size,
-    quantize_model_weights,
+    estimate_quantized_size, quantize_model_weights, ModelMetadata, ModelWeights,
+    QuantizationConfig,
 };
 use std::env;
 use std::time::Instant;
@@ -75,6 +75,8 @@ fn demo_quantization() {
         first_moe_layer: None,
         routed_scaling_factor: None,
         rope_head_dim: None,
+        tie_word_embeddings: false,
+        eos_token_id: None,
     };
 
     // Create dummy weights for demo
@@ -106,7 +108,10 @@ fn demo_quantization() {
 
     let original_size = weights.tensors.values().map(|v| v.len()).sum::<usize>();
     println!("📊 Original Model:");
-    println!("   Size:        {:.2} MB", original_size as f64 / (1024.0 * 1024.0));
+    println!(
+        "   Size:        {:.2} MB",
+        original_size as f64 / (1024.0 * 1024.0)
+    );
     println!("   Dtype:       FP32");
     println!("   Tensors:     {}\n", weights.tensors.len());
 
@@ -150,7 +155,10 @@ fn demo_int8_quantization(weights: &ModelWeights, metadata: &ModelMetadata) {
 
     // Estimate without quantizing
     let estimated = estimate_quantized_size(weights, &config);
-    println!("   Estimated:  {:.2} MB", estimated as f64 / (1024.0 * 1024.0));
+    println!(
+        "   Estimated:  {:.2} MB",
+        estimated as f64 / (1024.0 * 1024.0)
+    );
 }
 
 fn demo_int4_quantization(weights: &ModelWeights, metadata: &ModelMetadata) {
@@ -262,7 +270,10 @@ fn demo_dynamic_batching() {
         (vec![15, 16, 17], 4),
     ];
 
-    println!("   Adding {} sequences to batcher...", sequences_to_add.len());
+    println!(
+        "   Adding {} sequences to batcher...",
+        sequences_to_add.len()
+    );
     for (tokens, req_id) in sequences_to_add {
         match batcher.add_sequence(tokens.clone(), req_id) {
             Ok(_) => println!("   ✓ Added sequence {} (len: {})", req_id, tokens.len()),
@@ -308,8 +319,10 @@ fn compare_batching_performance() {
     }
 
     println!("   └──────────┴────────────┴─────────────┘");
-    println!("\n   💡 Batching can provide up to {}x throughput improvement!",
-             batch_sizes.last().unwrap());
+    println!(
+        "\n   💡 Batching can provide up to {}x throughput improvement!",
+        batch_sizes.last().unwrap()
+    );
     println!("      (with ~15% overhead from padding)");
 }
 

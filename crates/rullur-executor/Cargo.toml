@@ -21,9 +21,9 @@ serde_json = { workspace = true }
 regex = "1.10"
 serde = { workspace = true }
 num_cpus = "1.16"
+tokenizers = { workspace = true }
 
 [dev-dependencies]
 rullur-cpu = { path = "../rullur-cpu" }
 rullur-distributed = { path = "../rullur-distributed" }
 criterion = { workspace = true }
-tokenizers = { workspace = true }

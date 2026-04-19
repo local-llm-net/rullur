@@ -5,8 +5,8 @@
 //! GPTQ uses optimal brain quantization with Hessian information to
 //! quantize weights to INT4/INT8 with minimal accuracy loss.
 
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use crate::{Result, RullurError};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 
 /// GPTQ configuration
 #[derive(Debug, Clone)]
@@ -150,7 +150,9 @@ impl GptqQuantizer {
         calibration_data: &[Array1<f32>],
         in_features: usize,
     ) -> Result<Array2<f32>> {
-        let n_samples = calibration_data.len().min(self.config.max_calibration_samples);
+        let n_samples = calibration_data
+            .len()
+            .min(self.config.max_calibration_samples);
 
         if n_samples == 0 {
             return Err(RullurError::InvalidRequest(
@@ -377,10 +379,7 @@ mod tests {
         assert_eq!(dequantized.shape(), weight.shape());
 
         // Check approximate reconstruction
-        let error = (&weight - &dequantized)
-            .mapv(|x| x.abs())
-            .mean()
-            .unwrap();
+        let error = (&weight - &dequantized).mapv(|x| x.abs()).mean().unwrap();
 
         println!("Mean absolute error: {}", error);
         // For 8-bit quantization with group_size=4, error depends on value range

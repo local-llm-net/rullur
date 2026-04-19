@@ -149,18 +149,15 @@ mod tests {
         #[cfg(target_arch = "x86_64")]
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
             unsafe {
-                let x = Array2::from_shape_vec((4, 64), (0..256).map(|i| i as f32 / 10.0).collect()).unwrap();
-                let weight = Array2::from_shape_vec((64, 32), (0..2048).map(|i| i as f32 / 100.0).collect()).unwrap();
+                let x =
+                    Array2::from_shape_vec((4, 64), (0..256).map(|i| i as f32 / 10.0).collect())
+                        .unwrap();
+                let weight =
+                    Array2::from_shape_vec((64, 32), (0..2048).map(|i| i as f32 / 100.0).collect())
+                        .unwrap();
                 let mut output = Array2::zeros((4, 32));
 
-                rmsnorm_gemm_avx2(
-                    x.view(),
-                    weight.view(),
-                    output.view_mut(),
-                    1e-6,
-                    1.0,
-                    0.0,
-                );
+                rmsnorm_gemm_avx2(x.view(), weight.view(), output.view_mut(), 1e-6, 1.0, 0.0);
 
                 // Verify non-zero output
                 assert!(output.iter().any(|&v| v != 0.0));
@@ -174,8 +171,11 @@ mod tests {
         #[cfg(target_arch = "x86_64")]
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
             unsafe {
-                let x = Array2::from_shape_vec((2, 16), (0..32).map(|i| i as f32).collect()).unwrap();
-                let weight = Array2::from_shape_vec((16, 8), (0..128).map(|i| (i % 10) as f32).collect()).unwrap();
+                let x =
+                    Array2::from_shape_vec((2, 16), (0..32).map(|i| i as f32).collect()).unwrap();
+                let weight =
+                    Array2::from_shape_vec((16, 8), (0..128).map(|i| (i % 10) as f32).collect())
+                        .unwrap();
 
                 let mut output_avx2 = Array2::zeros((2, 8));
                 let mut output_scalar = Array2::zeros((2, 8));

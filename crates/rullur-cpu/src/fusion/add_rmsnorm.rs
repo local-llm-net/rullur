@@ -262,8 +262,8 @@ unsafe fn horizontal_sum_avx2(vec: __m256) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::Array2;
     use approx::assert_relative_eq;
+    use ndarray::Array2;
 
     fn rmsnorm_reference(input: &[f32], eps: f32) -> Vec<f32> {
         let n = input.len();
@@ -274,15 +274,11 @@ mod tests {
 
     #[test]
     fn test_add_rmsnorm_basic() {
-        let x = Array2::from_shape_vec((2, 4), vec![
-            1.0, 2.0, 3.0, 4.0,
-            5.0, 6.0, 7.0, 8.0,
-        ]).unwrap();
+        let x =
+            Array2::from_shape_vec((2, 4), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]).unwrap();
 
-        let residual = Array2::from_shape_vec((2, 4), vec![
-            0.1, 0.2, 0.3, 0.4,
-            0.5, 0.6, 0.7, 0.8,
-        ]).unwrap();
+        let residual =
+            Array2::from_shape_vec((2, 4), vec![0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]).unwrap();
 
         let mut output = Array2::zeros((2, 4));
         let eps = 1e-6;
@@ -307,13 +303,7 @@ mod tests {
         let mut output = Array2::zeros((1, 4));
         let eps = 1e-6;
 
-        add_rmsnorm_with_weight_f32(
-            x.view(),
-            residual.view(),
-            &weight,
-            output.view_mut(),
-            eps,
-        );
+        add_rmsnorm_with_weight_f32(x.view(), residual.view(), &weight, output.view_mut(), eps);
 
         // Compute reference
         let sum: Vec<f32> = (0..4).map(|j| x[[0, j]] + residual[[0, j]]).collect();
@@ -329,12 +319,9 @@ mod tests {
     fn test_add_rmsnorm_larger() {
         // Test with larger hidden dimension to exercise SIMD paths
         let hidden = 128;
-        let x = Array2::from_shape_fn((4, hidden), |(i, j)| {
-            ((i * 7 + j * 11) % 17) as f32 / 17.0
-        });
-        let residual = Array2::from_shape_fn((4, hidden), |(i, j)| {
-            ((i * 13 + j * 5) % 19) as f32 / 19.0
-        });
+        let x = Array2::from_shape_fn((4, hidden), |(i, j)| ((i * 7 + j * 11) % 17) as f32 / 17.0);
+        let residual =
+            Array2::from_shape_fn((4, hidden), |(i, j)| ((i * 13 + j * 5) % 19) as f32 / 19.0);
         let mut output = Array2::zeros((4, hidden));
         let eps = 1e-6;
 

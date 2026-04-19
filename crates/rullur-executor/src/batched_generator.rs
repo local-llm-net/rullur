@@ -1,8 +1,8 @@
 //! Batched text generation for high throughput
 
 use crate::{
-    Batch, ContinuousBatcher, GenerationConfig, InferenceSession, KVCache, SamplingStrategy,
-    sample_token,
+    sample_token, Batch, ContinuousBatcher, GenerationConfig, InferenceSession, KVCache,
+    SamplingStrategy,
 };
 use rullur_core::{Result, RullurError};
 use std::collections::HashMap;
@@ -106,7 +106,8 @@ impl BatchedTextGenerator {
 
         // Initialize KV cache for this sequence if enabled
         if self.config.use_kv_cache {
-            self.kv_caches.insert(seq_id, KVCache::new(self.config.max_seq_len));
+            self.kv_caches
+                .insert(seq_id, KVCache::new(self.config.max_seq_len));
         }
 
         Ok(seq_id)
@@ -151,7 +152,12 @@ impl BatchedTextGenerator {
         // Append tokens to active sequences
         if !next_tokens.is_empty() {
             let tokens_vec: Vec<u32> = (0..batch.batch_size)
-                .map(|i| next_tokens.get(&i).copied().unwrap_or(self.config.pad_token_id))
+                .map(|i| {
+                    next_tokens
+                        .get(&i)
+                        .copied()
+                        .unwrap_or(self.config.pad_token_id)
+                })
                 .collect();
             self.batcher.append_tokens(&tokens_vec)?;
         }
@@ -205,7 +211,7 @@ impl BatchedTextGenerator {
         // Convert to bytes
         let token_bytes: Vec<u8> = flattened_tokens
             .iter()
-            .flat_map(|&token| (token as f32).to_le_bytes())
+            .flat_map(|&token| token.to_le_bytes())
             .collect();
 
         // Set input

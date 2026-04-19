@@ -229,9 +229,9 @@ impl ContinuousBatcher {
     pub fn complete_request(&self, request_id: RequestId) -> Result<()> {
         let mut running = self.running.lock();
 
-        let request = running.remove(&request_id).ok_or_else(|| {
-            RullurError::Backend(format!("Request {:?} not found", request_id))
-        })?;
+        let request = running
+            .remove(&request_id)
+            .ok_or_else(|| RullurError::Backend(format!("Request {:?} not found", request_id)))?;
 
         // Free cache
         self.kv_cache.free(request_id)?;
@@ -252,9 +252,9 @@ impl ContinuousBatcher {
     pub fn fail_request(&self, request_id: RequestId, _error: String) -> Result<()> {
         let mut running = self.running.lock();
 
-        let _request = running.remove(&request_id).ok_or_else(|| {
-            RullurError::Backend(format!("Request {:?} not found", request_id))
-        })?;
+        let _request = running
+            .remove(&request_id)
+            .ok_or_else(|| RullurError::Backend(format!("Request {:?} not found", request_id)))?;
 
         // Free cache
         self.kv_cache.free(request_id)?;
@@ -270,9 +270,9 @@ impl ContinuousBatcher {
     pub fn update_request(&self, request_id: RequestId, token: u32) -> Result<()> {
         let mut running = self.running.lock();
 
-        let request = running.get_mut(&request_id).ok_or_else(|| {
-            RullurError::Backend(format!("Request {:?} not found", request_id))
-        })?;
+        let request = running
+            .get_mut(&request_id)
+            .ok_or_else(|| RullurError::Backend(format!("Request {:?} not found", request_id)))?;
 
         request.generated_tokens.push(token);
 
@@ -309,6 +309,12 @@ impl ContinuousBatcher {
         } else {
             num_running / max_batch
         }
+    }
+
+    /// Get all generated tokens for a request
+    pub fn get_generated_tokens(&self, request_id: RequestId) -> Option<Vec<u32>> {
+        let running = self.running.lock();
+        running.get(&request_id).map(|r| r.generated_tokens.clone())
     }
 
     /// Abort a request
@@ -431,8 +437,8 @@ mod tests {
     #[test]
     fn test_scheduler_batch_limits() {
         let scheduler = ContinuousBatcher::new(
-            2,    // max_batch_size
-            100,  // max_tokens_per_batch
+            2,   // max_batch_size
+            100, // max_tokens_per_batch
             Arc::new(BlockAllocator::new(16, 100)),
             Arc::new(
                 PagedKVCache::new(

@@ -50,7 +50,7 @@ impl SimdLevel {
                 }
                 #[cfg(not(target_arch = "aarch64"))]
                 {
-                    4  // Fallback to NEON width
+                    4 // Fallback to NEON width
                 }
             }
             SimdLevel::Neon => 4,
@@ -142,7 +142,12 @@ mod tests {
         // Should always detect something
         assert!(matches!(
             level,
-            SimdLevel::Avx512 | SimdLevel::Avx2 | SimdLevel::ArmSve2 | SimdLevel::ArmSve | SimdLevel::Neon | SimdLevel::Fallback
+            SimdLevel::Avx512
+                | SimdLevel::Avx2
+                | SimdLevel::ArmSve2
+                | SimdLevel::ArmSve
+                | SimdLevel::Neon
+                | SimdLevel::Fallback
         ));
     }
 

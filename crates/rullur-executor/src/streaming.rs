@@ -267,8 +267,7 @@ impl StreamingGenerator {
         vocab_size: usize,
     ) -> Result<Vec<f32>> {
         // Convert token ID to bytes for session input
-        let token_f32 = token_id as f32;
-        let token_bytes = token_f32.to_le_bytes().to_vec();
+        let token_bytes = token_id.to_le_bytes().to_vec();
 
         // Set token as input
         session.set_input(0, &token_bytes)?;

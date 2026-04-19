@@ -2,8 +2,8 @@
 //!
 //! Automatically selects the best available SIMD implementation at runtime.
 
-use ndarray::{ArrayView2, ArrayViewMut2};
 use super::{simd_level, SimdLevel};
+use ndarray::{ArrayView2, ArrayViewMut2};
 
 /// GEMM with automatic SIMD dispatch: C = alpha * A @ B + beta * C
 ///
@@ -57,9 +57,7 @@ pub fn gemm_f32(
         },
 
         #[cfg(target_arch = "aarch64")]
-        SimdLevel::Neon => unsafe {
-            super::neon::gemm_f32_neon(a, b, c, alpha, beta)
-        },
+        SimdLevel::Neon => unsafe { super::neon::gemm_f32_neon(a, b, c, alpha, beta) },
 
         _ => super::fallback::gemm_f32_scalar(a, b, c, alpha, beta),
     }
@@ -88,9 +86,7 @@ pub fn rmsnorm_f32(x: ArrayView2<f32>, eps: f32) -> ndarray::Array2<f32> {
         },
 
         #[cfg(target_arch = "aarch64")]
-        SimdLevel::Neon => unsafe {
-            super::neon::rmsnorm_f32_neon(x, eps)
-        },
+        SimdLevel::Neon => unsafe { super::neon::rmsnorm_f32_neon(x, eps) },
 
         _ => super::fallback::rmsnorm_f32_scalar(x, eps),
     }
@@ -118,10 +114,8 @@ mod tests {
 
     #[test]
     fn test_rmsnorm_dispatch() {
-        let x = Array2::from_shape_vec((2, 4), vec![
-            1.0, 2.0, 3.0, 4.0,
-            2.0, 4.0, 6.0, 8.0,
-        ]).unwrap();
+        let x =
+            Array2::from_shape_vec((2, 4), vec![1.0, 2.0, 3.0, 4.0, 2.0, 4.0, 6.0, 8.0]).unwrap();
 
         let result = rmsnorm_f32(x.view(), 1e-6);
 

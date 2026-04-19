@@ -110,10 +110,8 @@ mod tests {
 
     #[test]
     fn test_rmsnorm_scalar() {
-        let x = Array2::from_shape_vec((2, 4), vec![
-            1.0, 2.0, 3.0, 4.0,
-            2.0, 4.0, 6.0, 8.0,
-        ]).unwrap();
+        let x =
+            Array2::from_shape_vec((2, 4), vec![1.0, 2.0, 3.0, 4.0, 2.0, 4.0, 6.0, 8.0]).unwrap();
 
         let result = rmsnorm_f32_scalar(x.view(), 1e-6);
 

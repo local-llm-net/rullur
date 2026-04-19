@@ -106,7 +106,8 @@ impl StarCoderDecomposer {
         )?;
 
         // Add bias
-        let qkv_biased_shape = TensorShape::new(vec![batch_size, seq_len, qkv_out_dim], DataType::F32);
+        let qkv_biased_shape =
+            TensorShape::new(vec![batch_size, seq_len, qkv_out_dim], DataType::F32);
         let qkv_biased = builder.alloc_tensor(qkv_biased_shape);
 
         builder.add_op(
@@ -141,8 +142,8 @@ impl StarCoderDecomposer {
         builder.add_op(
             MicroOpType::FusedQKVAttention {
                 num_heads,
-                num_kv_heads,
-                head_dim,
+                num_kv_heads: Some(num_kv_heads),
+                head_dim: Some(head_dim),
                 seq_len,
                 use_alibi: false,
             },
@@ -219,7 +220,8 @@ impl StarCoderDecomposer {
         )?;
 
         // Add bias
-        let fc_biased_shape = TensorShape::new(vec![batch_size, seq_len, intermediate], DataType::F32);
+        let fc_biased_shape =
+            TensorShape::new(vec![batch_size, seq_len, intermediate], DataType::F32);
         let fc_biased = builder.alloc_tensor(fc_biased_shape);
 
         builder.add_op(
@@ -411,7 +413,8 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-        }
+tie_word_embeddings: false,
+eos_token_id: None,        }
     }
 
     #[test]
@@ -436,7 +439,8 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-        };
+tie_word_embeddings: false,
+eos_token_id: None,        };
 
         let decomposer = StarCoderDecomposer::new(metadata.clone());
 
@@ -464,8 +468,13 @@ mod tests {
         let _output = decomposer
             .decompose_attention(
                 &mut builder,
-                input, c_attn_weight, c_attn_bias, c_proj_weight, c_proj_bias,
-                batch_size, seq_len,
+                input,
+                c_attn_weight,
+                c_attn_bias,
+                c_proj_weight,
+                c_proj_bias,
+                batch_size,
+                seq_len,
             )
             .unwrap();
 
@@ -500,8 +509,13 @@ mod tests {
         let _output = decomposer
             .decompose_mlp(
                 &mut builder,
-                input, c_fc_weight, c_fc_bias, c_proj_weight, c_proj_bias,
-                batch_size, seq_len,
+                input,
+                c_fc_weight,
+                c_fc_bias,
+                c_proj_weight,
+                c_proj_bias,
+                batch_size,
+                seq_len,
             )
             .unwrap();
 

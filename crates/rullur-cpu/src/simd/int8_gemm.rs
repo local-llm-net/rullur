@@ -6,7 +6,7 @@
 //! - 4x SIMD throughput (32 INT8 vs 8 FP32 per AVX2 register)
 //! - Essential for large model inference
 
-use ndarray::{ArrayView2, Array2};
+use ndarray::{Array2, ArrayView2};
 
 /// INT8 quantized matrix multiplication using AVX2
 ///
@@ -281,7 +281,9 @@ pub unsafe fn gemm_int8_int8_avx2(
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[inline]
-unsafe fn _mm256_castsi256_si128_workaround(a: std::arch::x86_64::__m256i) -> std::arch::x86_64::__m256i {
+unsafe fn _mm256_castsi256_si128_workaround(
+    a: std::arch::x86_64::__m256i,
+) -> std::arch::x86_64::__m256i {
     // Just return the original - we'll handle the high/low in the actual computation
     a
 }
@@ -379,7 +381,8 @@ pub unsafe fn gemm_int8_tiled_avx2(
 
                         // Handle remaining K elements (scalar)
                         while kk < k_end {
-                            accs[di][dj] += (a_int8[i * k + kk] as i32) * (b_int8[kk * n + j] as i32);
+                            accs[di][dj] +=
+                                (a_int8[i * k + kk] as i32) * (b_int8[kk * n + j] as i32);
                             kk += 1;
                         }
                     }
@@ -450,13 +453,14 @@ pub fn gemm_int8_int8_scalar(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::Array2;
     use approx::assert_relative_eq;
+    use ndarray::Array2;
 
     #[test]
     fn test_int8_gemm_scalar() {
         // Create simple test case
-        let a = Array2::from_shape_vec((2, 4), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]).unwrap();
+        let a =
+            Array2::from_shape_vec((2, 4), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]).unwrap();
 
         // Quantize B matrix
         let b_f32 = vec![0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8];
@@ -485,10 +489,8 @@ mod tests {
         }
 
         // Create test case
-        let a = Array2::from_shape_vec(
-            (4, 32),
-            (0..128).map(|i| i as f32 / 10.0).collect(),
-        ).unwrap();
+        let a =
+            Array2::from_shape_vec((4, 32), (0..128).map(|i| i as f32 / 10.0).collect()).unwrap();
 
         // Create and quantize B
         let b_f32: Vec<f32> = (0..64).map(|i| (i as f32 - 32.0) / 100.0).collect();
@@ -539,11 +541,7 @@ mod tests {
             // Compare results
             for i in 0..3 {
                 for j in 0..2 {
-                    assert_relative_eq!(
-                        result_avx2[[i, j]],
-                        result_scalar[[i, j]],
-                        epsilon = 0.1
-                    );
+                    assert_relative_eq!(result_avx2[[i, j]], result_scalar[[i, j]], epsilon = 0.1);
                 }
             }
         }
@@ -583,8 +581,12 @@ mod tests {
         let k = 32;
         let n = 4;
 
-        let a_int8: Vec<i8> = (0..(m * k)).map(|i| ((i % 256) as i8).wrapping_sub(64)).collect();
-        let b_int8: Vec<i8> = (0..(k * n)).map(|i| ((i % 256) as i8).wrapping_sub(64)).collect();
+        let a_int8: Vec<i8> = (0..(m * k))
+            .map(|i| ((i % 256) as i8).wrapping_sub(64))
+            .collect();
+        let b_int8: Vec<i8> = (0..(k * n))
+            .map(|i| ((i % 256) as i8).wrapping_sub(64))
+            .collect();
 
         let a_scale = 0.05f32;
         let b_scale = 0.05f32;
@@ -630,11 +632,7 @@ mod tests {
             // Compare results
             for i in 0..m {
                 for j in 0..n {
-                    assert_relative_eq!(
-                        result_avx2[[i, j]],
-                        result_scalar[[i, j]],
-                        epsilon = 0.01
-                    );
+                    assert_relative_eq!(result_avx2[[i, j]], result_scalar[[i, j]], epsilon = 0.01);
                 }
             }
         }
@@ -647,8 +645,12 @@ mod tests {
         let k = 256;
         let n = 64;
 
-        let a_int8: Vec<i8> = (0..(m * k)).map(|i| ((i % 200) as i8).wrapping_sub(100)).collect();
-        let b_int8: Vec<i8> = (0..(k * n)).map(|i| ((i % 200) as i8).wrapping_sub(100)).collect();
+        let a_int8: Vec<i8> = (0..(m * k))
+            .map(|i| ((i % 200) as i8).wrapping_sub(100))
+            .collect();
+        let b_int8: Vec<i8> = (0..(k * n))
+            .map(|i| ((i % 200) as i8).wrapping_sub(100))
+            .collect();
 
         let a_scale = 0.01f32;
         let b_scale = 0.01f32;
@@ -658,7 +660,13 @@ mod tests {
         assert_eq!(result.dim(), (m, n));
 
         // Just verify it completes without panic and produces reasonable values
-        let max_val = result.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b.abs()));
-        assert!(max_val < 10000.0, "Result values seem too large: {}", max_val);
+        let max_val = result
+            .iter()
+            .fold(f32::NEG_INFINITY, |a, &b| a.max(b.abs()));
+        assert!(
+            max_val < 10000.0,
+            "Result values seem too large: {}",
+            max_val
+        );
     }
 }

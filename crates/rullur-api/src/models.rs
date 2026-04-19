@@ -115,7 +115,10 @@ impl CompletionRequest {
             PromptInput::Single(p) if p.len() > MAX_PROMPT_LENGTH => {
                 return Err(ValidationError {
                     field: "prompt".to_string(),
-                    message: format!("Prompt exceeds maximum length of {} characters", MAX_PROMPT_LENGTH),
+                    message: format!(
+                        "Prompt exceeds maximum length of {} characters",
+                        MAX_PROMPT_LENGTH
+                    ),
                 });
             }
             PromptInput::Multiple(prompts) => {
@@ -123,7 +126,10 @@ impl CompletionRequest {
                     if p.len() > MAX_PROMPT_LENGTH {
                         return Err(ValidationError {
                             field: format!("prompt[{}]", i),
-                            message: format!("Prompt exceeds maximum length of {} characters", MAX_PROMPT_LENGTH),
+                            message: format!(
+                                "Prompt exceeds maximum length of {} characters",
+                                MAX_PROMPT_LENGTH
+                            ),
                         });
                     }
                 }
@@ -152,7 +158,10 @@ impl CompletionRequest {
             if stops.len() > MAX_STOP_SEQUENCES {
                 return Err(ValidationError {
                     field: "stop".to_string(),
-                    message: format!("Number of stop sequences exceeds limit of {}", MAX_STOP_SEQUENCES),
+                    message: format!(
+                        "Number of stop sequences exceeds limit of {}",
+                        MAX_STOP_SEQUENCES
+                    ),
                 });
             }
         }
@@ -272,7 +281,10 @@ impl ChatCompletionRequest {
             if msg.content.len() > MAX_PROMPT_LENGTH {
                 return Err(ValidationError {
                     field: format!("messages[{}].content", i),
-                    message: format!("Message content exceeds maximum length of {} characters", MAX_PROMPT_LENGTH),
+                    message: format!(
+                        "Message content exceeds maximum length of {} characters",
+                        MAX_PROMPT_LENGTH
+                    ),
                 });
             }
         }
@@ -298,7 +310,10 @@ impl ChatCompletionRequest {
             if stops.len() > MAX_STOP_SEQUENCES {
                 return Err(ValidationError {
                     field: "stop".to_string(),
-                    message: format!("Number of stop sequences exceeds limit of {}", MAX_STOP_SEQUENCES),
+                    message: format!(
+                        "Number of stop sequences exceeds limit of {}",
+                        MAX_STOP_SEQUENCES
+                    ),
                 });
             }
         }
@@ -441,6 +456,60 @@ pub struct ModelInfo {
     pub object: String,
     pub created: u64,
     pub owned_by: String,
+}
+
+/// Embedding request (OpenAI /v1/embeddings compatible)
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct EmbeddingRequest {
+    /// Model name
+    pub model: String,
+
+    /// Input text(s) to embed
+    pub input: EmbeddingInput,
+
+    /// Encoding format: "float" or "base64"
+    #[serde(default = "default_embedding_encoding_format")]
+    pub encoding_format: String,
+
+    /// Dimensions for Matryoshka embeddings (optional)
+    #[serde(default)]
+    pub dimensions: Option<usize>,
+}
+
+/// Input for embedding requests (string or list of strings)
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum EmbeddingInput {
+    Single(String),
+    Multiple(Vec<String>),
+}
+
+/// Embedding response
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmbeddingResponse {
+    pub object: String,
+    pub data: Vec<EmbeddingData>,
+    pub model: String,
+    pub usage: EmbeddingUsage,
+}
+
+/// Single embedding data
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmbeddingData {
+    pub object: String,
+    pub embedding: Vec<f32>,
+    pub index: usize,
+}
+
+/// Embedding token usage
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmbeddingUsage {
+    pub prompt_tokens: usize,
+    pub total_tokens: usize,
+}
+
+fn default_embedding_encoding_format() -> String {
+    "float".to_string()
 }
 
 /// Health check response

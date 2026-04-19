@@ -64,28 +64,18 @@ mod tests {
 
     #[test]
     fn test_scalar_rmsnorm_gemm() {
-        let x = Array2::from_shape_vec((2, 4), vec![
-            1.0, 2.0, 3.0, 4.0,
-            2.0, 4.0, 6.0, 8.0,
-        ]).unwrap();
+        let x =
+            Array2::from_shape_vec((2, 4), vec![1.0, 2.0, 3.0, 4.0, 2.0, 4.0, 6.0, 8.0]).unwrap();
 
-        let weight = Array2::from_shape_vec((4, 3), vec![
-            1.0, 0.0, 0.0,
-            0.0, 1.0, 0.0,
-            0.0, 0.0, 1.0,
-            0.0, 0.0, 0.0,
-        ]).unwrap();
+        let weight = Array2::from_shape_vec(
+            (4, 3),
+            vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+        )
+        .unwrap();
 
         let mut output = Array2::zeros((2, 3));
 
-        rmsnorm_gemm_scalar(
-            x.view(),
-            weight.view(),
-            output.view_mut(),
-            1e-6,
-            1.0,
-            0.0,
-        );
+        rmsnorm_gemm_scalar(x.view(), weight.view(), output.view_mut(), 1e-6, 1.0, 0.0);
 
         // Verify non-zero output
         assert!(output.iter().any(|&v| v != 0.0));
@@ -107,7 +97,7 @@ mod tests {
             output.view_mut(),
             1e-6,
             1.0,
-            0.5,  // beta = 0.5
+            0.5, // beta = 0.5
         );
 
         // Output should include 0.5 * 10.0 = 5.0 plus the GEMM result

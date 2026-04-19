@@ -2,16 +2,18 @@
 
 use ndarray::Array2;
 use parking_lot::RwLock;
-use rullur_core::{Backend, BackendType, BufferId, BufferMap, MicroOpTrait, Result, RullurError, TensorShape};
+use rullur_core::{
+    Backend, BackendType, BufferId, BufferMap, MicroOpTrait, Result, RullurError, TensorShape,
+};
 use rullur_micro_ops::{MicroOp, MicroOpType};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::allocator::CpuAllocator;
-use crate::ops;
-use crate::fp8_ops;
-use crate::quantized_ops;
 use crate::awq_ops;
+use crate::fp8_ops;
+use crate::ops;
+use crate::quantized_ops;
 
 /// CPU backend
 pub struct CpuBackend {
@@ -66,17 +68,48 @@ impl CpuBackend {
             .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
             .collect();
 
-        // Handle both 2D and 3D tensors
+        // Handle 1D, 2D, and 3D tensors
         match shape.dims.len() {
-            2 => {
-                Array2::from_shape_vec((shape.dims[0], shape.dims[1]), float_data)
-                    .map_err(|e| RullurError::Backend(format!("Shape error: {}", e)))
-            }
+            1 => Array2::from_shape_vec((1, shape.dims[0]), float_data)
+                .map_err(|e| RullurError::Backend(format!("Shape error: {}", e))),
+            2 => Array2::from_shape_vec((shape.dims[0], shape.dims[1]), float_data)
+                .map_err(|e| RullurError::Backend(format!("Shape error: {}", e))),
             3 => {
-                // Reshape [batch, seq_len, hidden] to [batch*seq_len, hidden]
                 let batch_seq = shape.dims[0] * shape.dims[1];
                 let hidden = shape.dims[2];
                 Array2::from_shape_vec((batch_seq, hidden), float_data)
+                    .map_err(|e| RullurError::Backend(format!("Shape error: {}", e)))
+            }
+            _ => Err(RullurError::Backend(format!(
+                "Expected 1D, 2D or 3D tensor, got {:?}",
+                shape.dims
+            ))),
+        }
+    }
+
+    /// Get tensor data as Array2<u32>
+    fn get_tensor_u32(&self, buffer_id: BufferId) -> Result<Array2<u32>> {
+        let data = self.allocator.get_buffer(buffer_id)?;
+        let metadata = self.tensor_metadata.read();
+
+        let shape = metadata.get(&buffer_id).ok_or_else(|| {
+            RullurError::Backend(format!("No metadata for buffer {:?}", buffer_id))
+        })?;
+
+        let u32_data: Vec<u32> = data
+            .chunks_exact(4)
+            .map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+            .collect();
+
+        match shape.dims.len() {
+            1 => Array2::from_shape_vec((1, shape.dims[0]), u32_data)
+                .map_err(|e| RullurError::Backend(format!("Shape error: {}", e))),
+            2 => Array2::from_shape_vec((shape.dims[0], shape.dims[1]), u32_data)
+                .map_err(|e| RullurError::Backend(format!("Shape error: {}", e))),
+            3 => {
+                let batch_seq = shape.dims[0] * shape.dims[1];
+                let cols = shape.dims[2];
+                Array2::from_shape_vec((batch_seq, cols), u32_data)
                     .map_err(|e| RullurError::Backend(format!("Shape error: {}", e)))
             }
             _ => Err(RullurError::Backend(format!(
@@ -119,7 +152,15 @@ impl CpuBackend {
             let mut c = self.get_tensor_f32(c_id)?;
 
             // Execute GEMM
-            ops::gemm_f32(a.view(), b.view(), c.view_mut(), alpha, beta, trans_a, trans_b)?;
+            ops::gemm_f32(
+                a.view(),
+                b.view(),
+                c.view_mut(),
+                alpha,
+                beta,
+                trans_a,
+                trans_b,
+            )?;
 
             // Store result
             self.set_tensor_f32(c_id, c)?;
@@ -150,20 +191,33 @@ impl CpuBackend {
     /// Execute RoPE operation
     fn execute_rope(&self, op: &MicroOp, buffers: &BufferMap) -> Result<()> {
         if let MicroOpType::RoPE {
-            theta, rotary_dim, ..
+            theta,
+            rotary_dim,
+            num_q_heads,
+            num_kv_heads,
+            head_dim,
+            start_pos,
+            ..
         } = op.op_type
         {
-            // Assuming first two inputs are Q and K
             let q_id = buffers[&op.inputs[0]];
             let k_id = buffers[&op.inputs[1]];
-
             let q_out_id = buffers[&op.outputs[0]];
             let k_out_id = buffers[&op.outputs[1]];
 
             let q = self.get_tensor_f32(q_id)?;
             let k = self.get_tensor_f32(k_id)?;
 
-            let (q_out, k_out) = ops::rope_f32(q.view(), k.view(), theta, rotary_dim);
+            let (q_out, k_out) = ops::rope_f32(
+                q.view(),
+                k.view(),
+                theta,
+                rotary_dim,
+                num_q_heads,
+                num_kv_heads,
+                head_dim,
+                start_pos,
+            );
 
             self.set_tensor_f32(q_out_id, q_out)?;
             self.set_tensor_f32(k_out_id, k_out)?;
@@ -201,19 +255,34 @@ impl CpuBackend {
             let embedding_table_id = buffers[&op.inputs[1]];
             let out_id = buffers[&op.outputs[0]];
 
-            // Get token IDs (as f32, will convert to indices)
-            let token_ids = self.get_tensor_f32(token_ids_id)?;
-
             // Get embedding table [vocab_size, hidden_size]
             let embedding_table = self.get_tensor_f32(embedding_table_id)?;
 
-            // Perform lookup
-            let output = ops::embedding_lookup_f32(
-                token_ids.view(),
-                embedding_table.view(),
-                vocab_size,
-                hidden_size,
-            )?;
+            // Check input dtype and read token IDs accordingly
+            let token_ids_metadata = self.tensor_metadata.read();
+            let token_ids_shape = token_ids_metadata.get(&token_ids_id).ok_or_else(|| {
+                RullurError::Backend(format!("No metadata for buffer {:?}", token_ids_id))
+            })?;
+            let is_u32 = matches!(token_ids_shape.dtype, rullur_core::DataType::U32);
+            drop(token_ids_metadata);
+
+            let output = if is_u32 {
+                let token_ids = self.get_tensor_u32(token_ids_id)?;
+                ops::embedding_lookup_u32(
+                    token_ids.view(),
+                    embedding_table.view(),
+                    vocab_size,
+                    hidden_size,
+                )?
+            } else {
+                let token_ids = self.get_tensor_f32(token_ids_id)?;
+                ops::embedding_lookup_f32(
+                    token_ids.view(),
+                    embedding_table.view(),
+                    vocab_size,
+                    hidden_size,
+                )?
+            };
 
             self.set_tensor_f32(out_id, output)?;
 
@@ -225,14 +294,8 @@ impl CpuBackend {
         }
     }
 
-    /// Execute attention operation
+    /// Execute attention operation (MHA, GQA, or MQA)
     fn execute_attention(&self, op: &MicroOp, buffers: &BufferMap) -> Result<()> {
-        let causal = match op.op_type {
-            MicroOpType::FlashAttention { causal, .. } => causal,
-            MicroOpType::Attention { .. } => false,
-            _ => return Err(RullurError::Backend("Expected attention op".to_string())),
-        };
-
         let q_id = buffers[&op.inputs[0]];
         let k_id = buffers[&op.inputs[1]];
         let v_id = buffers[&op.inputs[2]];
@@ -242,7 +305,70 @@ impl CpuBackend {
         let k = self.get_tensor_f32(k_id)?;
         let v = self.get_tensor_f32(v_id)?;
 
-        let output = ops::attention_f32(q.view(), k.view(), v.view(), causal);
+        let output = match &op.op_type {
+            MicroOpType::FlashAttention {
+                num_heads,
+                head_dim,
+                num_kv_heads,
+                ..
+            }
+            | MicroOpType::Attention {
+                num_heads,
+                head_dim,
+                num_kv_heads,
+                ..
+            } => {
+                let causal = match &op.op_type {
+                    MicroOpType::FlashAttention { causal, .. } => *causal,
+                    MicroOpType::Attention { .. } => false,
+                    _ => unreachable!(),
+                };
+                let kv_heads = num_kv_heads.unwrap_or(*num_heads);
+                if kv_heads == *num_heads {
+                    ops::mha_f32(q.view(), k.view(), v.view(), *num_heads, *head_dim, causal)
+                } else {
+                    ops::gqa_f32(
+                        q.view(),
+                        k.view(),
+                        v.view(),
+                        *num_heads,
+                        kv_heads,
+                        *head_dim,
+                        causal,
+                    )
+                }
+            }
+            MicroOpType::GQA {
+                num_q_heads,
+                num_kv_heads,
+                head_dim,
+                causal,
+                ..
+            } => ops::gqa_f32(
+                q.view(),
+                k.view(),
+                v.view(),
+                *num_q_heads,
+                *num_kv_heads,
+                *head_dim,
+                *causal,
+            ),
+            MicroOpType::MQA {
+                num_q_heads,
+                head_dim,
+                causal,
+                ..
+            } => ops::gqa_f32(
+                q.view(),
+                k.view(),
+                v.view(),
+                *num_q_heads,
+                1,
+                *head_dim,
+                *causal,
+            ),
+            _ => return Err(RullurError::Backend("Expected attention op".to_string())),
+        };
 
         self.set_tensor_f32(out_id, output)?;
 
@@ -300,7 +426,11 @@ impl CpuBackend {
 
     /// Execute ALiBi operation (compute alibi bias for attention)
     fn execute_alibi(&self, op: &MicroOp, buffers: &BufferMap) -> Result<()> {
-        if let MicroOpType::ALiBi { num_heads, max_seq_len } = op.op_type {
+        if let MicroOpType::ALiBi {
+            num_heads,
+            max_seq_len,
+        } = op.op_type
+        {
             let out_id = buffers[&op.outputs[0]];
 
             // Generate ALiBi bias matrix
@@ -337,15 +467,16 @@ impl CpuBackend {
         Ok(())
     }
 
-    /// Execute sliding window attention (fallback to flash attention)
+    /// Execute sliding window attention (fallback to MHA/GQA)
     fn execute_sliding_window_attention(&self, op: &MicroOp, buffers: &BufferMap) -> Result<()> {
-        if let MicroOpType::SlidingWindowAttention { causal, .. } = op.op_type {
-            // FALLBACK: Use flash attention instead of proper sliding window
-            // This is correct but not optimal (uses full attention instead of window)
-            eprintln!(
-                "Warning: Using FlashAttention fallback for SlidingWindowAttention (not optimized)"
-            );
-
+        if let MicroOpType::SlidingWindowAttention {
+            num_heads,
+            head_dim,
+            causal,
+            num_kv_heads,
+            ..
+        } = op.op_type
+        {
             let q_id = buffers[&op.inputs[0]];
             let k_id = buffers[&op.inputs[1]];
             let v_id = buffers[&op.inputs[2]];
@@ -355,8 +486,20 @@ impl CpuBackend {
             let k = self.get_tensor_f32(k_id)?;
             let v = self.get_tensor_f32(v_id)?;
 
-            // Use standard attention with causal masking
-            let output = ops::attention_f32(q.view(), k.view(), v.view(), causal);
+            let kv_heads = num_kv_heads.unwrap_or(num_heads);
+            let output = if kv_heads == num_heads {
+                ops::mha_f32(q.view(), k.view(), v.view(), num_heads, head_dim, causal)
+            } else {
+                ops::gqa_f32(
+                    q.view(),
+                    k.view(),
+                    v.view(),
+                    num_heads,
+                    kv_heads,
+                    head_dim,
+                    causal,
+                )
+            };
 
             self.set_tensor_f32(out_id, output)?;
 
@@ -571,10 +714,8 @@ impl CpuBackend {
             self.allocator.update_buffer(out_id, quantized)?;
 
             // Store scales as f32 array
-            let scales_array = Array2::from_shape_vec(
-                (1, scales.len()),
-                scales,
-            ).map_err(|e| RullurError::Backend(format!("Scales shape error: {}", e)))?;
+            let scales_array = Array2::from_shape_vec((1, scales.len()), scales)
+                .map_err(|e| RullurError::Backend(format!("Scales shape error: {}", e)))?;
             self.set_tensor_f32(scales_id, scales_array)?;
 
             Ok(())
@@ -608,7 +749,10 @@ impl CpuBackend {
                 RullurError::Backend(format!("No metadata for buffer {:?}", out_id))
             })?;
             let shape = if out_shape.dims.len() >= 2 {
-                (out_shape.dims[out_shape.dims.len() - 2], out_shape.dims[out_shape.dims.len() - 1])
+                (
+                    out_shape.dims[out_shape.dims.len() - 2],
+                    out_shape.dims[out_shape.dims.len() - 1],
+                )
             } else {
                 (1, size)
             };
@@ -620,13 +764,19 @@ impl CpuBackend {
 
             Ok(())
         } else {
-            Err(RullurError::Backend("Expected Fp8Dequantize op".to_string()))
+            Err(RullurError::Backend(
+                "Expected Fp8Dequantize op".to_string(),
+            ))
         }
     }
 
     /// Execute mean pooling
     fn execute_mean_pooling(&self, op: &MicroOp, buffers: &BufferMap) -> Result<()> {
-        if let MicroOpType::MeanPooling { seq_len, hidden_dim } = op.op_type {
+        if let MicroOpType::MeanPooling {
+            seq_len,
+            hidden_dim,
+        } = op.op_type
+        {
             let input_id = buffers[&op.inputs[0]];
             let out_id = buffers[&op.outputs[0]];
 
@@ -694,7 +844,9 @@ impl CpuBackend {
             self.set_tensor_f32(out_id, output)?;
             Ok(())
         } else {
-            Err(RullurError::Backend("Expected LastTokenPooling op".to_string()))
+            Err(RullurError::Backend(
+                "Expected LastTokenPooling op".to_string(),
+            ))
         }
     }
 
@@ -726,7 +878,9 @@ impl CpuBackend {
             self.set_tensor_f32(out_id, output)?;
             Ok(())
         } else {
-            Err(RullurError::Backend("Expected MatryoshkaSlice op".to_string()))
+            Err(RullurError::Backend(
+                "Expected MatryoshkaSlice op".to_string(),
+            ))
         }
     }
 
@@ -736,6 +890,10 @@ impl CpuBackend {
             theta,
             rotary_dim,
             rotary_pct,
+            num_q_heads,
+            num_kv_heads,
+            head_dim,
+            start_pos,
             ..
         } = op.op_type
         {
@@ -748,7 +906,15 @@ impl CpuBackend {
             let k = self.get_tensor_f32(k_id)?;
 
             let (q_out, k_out) = ops::partial_rope_f32(
-                q.view(), k.view(), theta, rotary_dim, rotary_pct
+                q.view(),
+                k.view(),
+                theta,
+                rotary_dim,
+                rotary_pct,
+                num_q_heads,
+                num_kv_heads,
+                head_dim,
+                start_pos,
             );
 
             self.set_tensor_f32(q_out_id, q_out)?;
@@ -783,9 +949,10 @@ impl CpuBackend {
     fn execute_fused_qkv_attention(&self, op: &MicroOp, buffers: &BufferMap) -> Result<()> {
         if let MicroOpType::FusedQKVAttention {
             num_heads,
-            seq_len,
+            num_kv_heads,
+            head_dim,
+            seq_len: _,
             use_alibi,
-            ..
         } = op.op_type
         {
             let q_id = buffers[&op.inputs[0]];
@@ -797,20 +964,30 @@ impl CpuBackend {
             let k = self.get_tensor_f32(k_id)?;
             let v = self.get_tensor_f32(v_id)?;
 
-            // Standard attention
-            let mut output = ops::attention_f32(q.view(), k.view(), v.view(), true);
+            let kv_heads = num_kv_heads.unwrap_or(num_heads);
+            let hd = head_dim.unwrap_or(q.ncols() / num_heads);
+
+            let mut output = if kv_heads == num_heads {
+                ops::mha_f32(q.view(), k.view(), v.view(), num_heads, hd, true)
+            } else {
+                ops::gqa_f32(q.view(), k.view(), v.view(), num_heads, kv_heads, hd, true)
+            };
 
             // Apply ALiBi if enabled
             if use_alibi {
-                let alibi = ops::alibi_bias_f32(num_heads, seq_len);
-                // For simplicity, we apply ALiBi post-hoc (proper impl would fuse with attention)
-                output = &output + &alibi.slice(ndarray::s![0..output.nrows(), 0..output.ncols()]).to_owned();
+                let alibi = ops::alibi_bias_f32(num_heads, output.nrows());
+                output = &output
+                    + &alibi
+                        .slice(ndarray::s![0..output.nrows(), 0..output.ncols()])
+                        .to_owned();
             }
 
             self.set_tensor_f32(out_id, output)?;
             Ok(())
         } else {
-            Err(RullurError::Backend("Expected FusedQKVAttention op".to_string()))
+            Err(RullurError::Backend(
+                "Expected FusedQKVAttention op".to_string(),
+            ))
         }
     }
 
@@ -843,11 +1020,8 @@ impl CpuBackend {
             let b_scales: Vec<f32> = b_scales_tensor.iter().copied().collect();
 
             let output = fp8_ops::gemm_fp8(
-                &a_fp8, &a_scales,
-                &b_fp8, &b_scales,
-                m, n, k,
-                block_size, is_e4m3,
-                trans_a, trans_b,
+                &a_fp8, &a_scales, &b_fp8, &b_scales, m, n, k, block_size, is_e4m3, trans_a,
+                trans_b,
             )?;
 
             self.set_tensor_f32(c_id, output)?;
@@ -894,12 +1068,8 @@ impl CpuBackend {
                 rullur_core::DataType::INT8,
             );
 
-            let output = quantized_ops::gemm_int8(
-                a_arr.view(),
-                b_arr.view(),
-                &a_params,
-                &b_params,
-            )?;
+            let output =
+                quantized_ops::gemm_int8(a_arr.view(), b_arr.view(), &a_params, &b_params)?;
 
             self.set_tensor_f32(c_id, output)?;
 
@@ -911,7 +1081,14 @@ impl CpuBackend {
 
     /// Execute INT4 GEMM with group quantization
     fn execute_gemm_int4(&self, op: &MicroOp, buffers: &BufferMap) -> Result<()> {
-        if let MicroOpType::GemmInt4 { m, n, k, group_size, .. } = op.op_type {
+        if let MicroOpType::GemmInt4 {
+            m,
+            n,
+            k,
+            group_size,
+            ..
+        } = op.op_type
+        {
             let a_id = buffers[&op.inputs[0]];
             let a_scales_id = buffers[&op.inputs[1]];
             let b_id = buffers[&op.inputs[2]];
@@ -929,12 +1106,7 @@ impl CpuBackend {
             let b_scales: Vec<f32> = b_scales_tensor.iter().copied().collect();
 
             let output = quantized_ops::gemm_int4_grouped(
-                &a_packed,
-                &b_packed,
-                &a_scales,
-                &b_scales,
-                m, n, k,
-                group_size,
+                &a_packed, &b_packed, &a_scales, &b_scales, m, n, k, group_size,
             )?;
 
             self.set_tensor_f32(c_id, output)?;
@@ -947,7 +1119,10 @@ impl CpuBackend {
 
     /// Execute quantization (FP32 -> INT8/INT4)
     fn execute_quantize(&self, op: &MicroOp, buffers: &BufferMap) -> Result<()> {
-        if let MicroOpType::Quantize { bits, symmetric, .. } = op.op_type {
+        if let MicroOpType::Quantize {
+            bits, symmetric, ..
+        } = op.op_type
+        {
             let input_id = buffers[&op.inputs[0]];
             let out_id = buffers[&op.outputs[0]];
             let params_out_id = buffers[&op.outputs[1]];
@@ -956,7 +1131,8 @@ impl CpuBackend {
             let flat: Vec<f32> = input.iter().copied().collect();
 
             // Compute scale and zero point
-            let (min_val, max_val) = flat.iter()
+            let (min_val, max_val) = flat
+                .iter()
                 .fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), &v| {
                     (min.min(v), max.max(v))
                 });
@@ -974,7 +1150,11 @@ impl CpuBackend {
                 (scale, zero_point)
             };
 
-            let dtype = if bits == 8 { rullur_core::DataType::INT8 } else { rullur_core::DataType::INT4 };
+            let dtype = if bits == 8 {
+                rullur_core::DataType::INT8
+            } else {
+                rullur_core::DataType::INT4
+            };
             let params = if symmetric {
                 rullur_core::QuantizationParams::symmetric(scale, dtype)
             } else {
@@ -1012,7 +1192,11 @@ impl CpuBackend {
 
             // Get params
             let params_tensor = self.get_tensor_f32(params_id)?;
-            let dtype = if bits == 8 { rullur_core::DataType::INT8 } else { rullur_core::DataType::INT4 };
+            let dtype = if bits == 8 {
+                rullur_core::DataType::INT8
+            } else {
+                rullur_core::DataType::INT4
+            };
             let params = rullur_core::QuantizationParams::asymmetric(
                 params_tensor[[0, 0]],
                 params_tensor[[0, 1]] as i32,
@@ -1035,7 +1219,10 @@ impl CpuBackend {
 
     /// Execute AWQ dequantization
     fn execute_awq_dequantize(&self, op: &MicroOp, buffers: &BufferMap) -> Result<()> {
-        if let MicroOpType::AwqDequantize { bits, group_size, .. } = op.op_type {
+        if let MicroOpType::AwqDequantize {
+            bits, group_size, ..
+        } = op.op_type
+        {
             let qweight_id = buffers[&op.inputs[0]];
             let scales_id = buffers[&op.inputs[1]];
             let out_id = buffers[&op.outputs[0]];
@@ -1060,7 +1247,10 @@ impl CpuBackend {
                 RullurError::Backend(format!("No metadata for buffer {:?}", out_id))
             })?;
             let (out_features, in_features) = if out_shape.dims.len() >= 2 {
-                (out_shape.dims[out_shape.dims.len() - 2], out_shape.dims[out_shape.dims.len() - 1])
+                (
+                    out_shape.dims[out_shape.dims.len() - 2],
+                    out_shape.dims[out_shape.dims.len() - 1],
+                )
             } else {
                 return Err(RullurError::Backend("Expected 2D output shape".to_string()));
             };
@@ -1080,13 +1270,22 @@ impl CpuBackend {
 
             Ok(())
         } else {
-            Err(RullurError::Backend("Expected AwqDequantize op".to_string()))
+            Err(RullurError::Backend(
+                "Expected AwqDequantize op".to_string(),
+            ))
         }
     }
 
     /// Execute fused AWQ GEMM
     fn execute_awq_gemm(&self, op: &MicroOp, buffers: &BufferMap) -> Result<()> {
-        if let MicroOpType::AwqGemm { m, n, bits, group_size, .. } = op.op_type {
+        if let MicroOpType::AwqGemm {
+            m,
+            n,
+            bits,
+            group_size,
+            ..
+        } = op.op_type
+        {
             let input_id = buffers[&op.inputs[0]];
             let qweight_id = buffers[&op.inputs[1]];
             let scales_id = buffers[&op.inputs[2]];
@@ -1151,6 +1350,9 @@ impl Backend for CpuBackend {
             MicroOpType::FlashAttention { .. } | MicroOpType::Attention { .. } => {
                 self.execute_attention(op, buffers)
             }
+            MicroOpType::GQA { .. } | MicroOpType::MQA { .. } => {
+                self.execute_attention(op, buffers)
+            }
             MicroOpType::ElementwiseBinary { .. } => self.execute_elementwise_binary(op, buffers),
             MicroOpType::SlidingWindowAttention { .. } => {
                 self.execute_sliding_window_attention(op, buffers)
@@ -1199,7 +1401,9 @@ impl Backend for CpuBackend {
         let buffer_id = self.allocator.allocate(shape.size_bytes())?;
 
         // Store metadata
-        self.tensor_metadata.write().insert(buffer_id, shape.clone());
+        self.tensor_metadata
+            .write()
+            .insert(buffer_id, shape.clone());
 
         Ok(buffer_id)
     }

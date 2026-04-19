@@ -24,13 +24,13 @@
 //! - AVX2 + FMA (x86_64)
 //! - Scalar fallback (all platforms)
 
-pub mod rmsnorm_gemm;
-pub mod fallback;
 pub mod add_rmsnorm;
+pub mod fallback;
+pub mod rmsnorm_gemm;
 pub mod swiglu;
 
 pub use add_rmsnorm::{add_rmsnorm_f32, add_rmsnorm_with_weight_f32};
-pub use swiglu::{swiglu_f32, gelu_f32};
+pub use swiglu::{gelu_f32, swiglu_f32};
 
 use ndarray::{ArrayView2, ArrayViewMut2};
 
@@ -93,7 +93,10 @@ pub fn rmsnorm_gemm_f32(
     let (weight_in, n_out) = weight.dim();
     let (out_batch, out_n) = output.dim();
 
-    assert_eq!(n_in, weight_in, "Input features must match weight input dimension");
+    assert_eq!(
+        n_in, weight_in,
+        "Input features must match weight input dimension"
+    );
     assert_eq!(batch, out_batch, "Batch size must match");
     assert_eq!(n_out, out_n, "Output features must match");
 
@@ -103,9 +106,9 @@ pub fn rmsnorm_gemm_f32(
         let simd_level = crate::simd::simd_level();
 
         match simd_level {
-            SimdLevel::Avx2 if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") => unsafe {
-                rmsnorm_gemm::rmsnorm_gemm_avx2(x, weight, output, eps, alpha, beta)
-            },
+            SimdLevel::Avx2
+                if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") =>
+            unsafe { rmsnorm_gemm::rmsnorm_gemm_avx2(x, weight, output, eps, alpha, beta) },
             _ => fallback::rmsnorm_gemm_scalar(x, weight, output, eps, alpha, beta),
         }
     }
@@ -119,23 +122,20 @@ pub fn rmsnorm_gemm_f32(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::Array2;
     use approx::assert_relative_eq;
+    use ndarray::Array2;
 
     #[test]
     fn test_rmsnorm_gemm_correctness() {
         // Test that fused version matches unfused
-        let x = Array2::from_shape_vec((2, 4), vec![
-            1.0, 2.0, 3.0, 4.0,
-            5.0, 6.0, 7.0, 8.0,
-        ]).unwrap();
+        let x =
+            Array2::from_shape_vec((2, 4), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]).unwrap();
 
-        let weight = Array2::from_shape_vec((4, 3), vec![
-            0.1, 0.2, 0.3,
-            0.4, 0.5, 0.6,
-            0.7, 0.8, 0.9,
-            1.0, 1.1, 1.2,
-        ]).unwrap();
+        let weight = Array2::from_shape_vec(
+            (4, 3),
+            vec![0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2],
+        )
+        .unwrap();
 
         // Fused version
         let mut output_fused = Array2::zeros((2, 3));
@@ -162,11 +162,7 @@ mod tests {
         // Compare results
         for i in 0..2 {
             for j in 0..3 {
-                assert_relative_eq!(
-                    output_fused[[i, j]],
-                    output_unfused[[i, j]],
-                    epsilon = 1e-4
-                );
+                assert_relative_eq!(output_fused[[i, j]], output_unfused[[i, j]], epsilon = 1e-4);
             }
         }
     }
@@ -174,12 +170,8 @@ mod tests {
     #[test]
     fn test_rmsnorm_gemm_alpha_beta() {
         let x = Array2::from_shape_vec((1, 4), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
-        let weight = Array2::from_shape_vec((4, 2), vec![
-            0.1, 0.2,
-            0.3, 0.4,
-            0.5, 0.6,
-            0.7, 0.8,
-        ]).unwrap();
+        let weight =
+            Array2::from_shape_vec((4, 2), vec![0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]).unwrap();
 
         let mut output = Array2::from_shape_vec((1, 2), vec![10.0, 20.0]).unwrap();
 
@@ -188,12 +180,12 @@ mod tests {
             weight.view(),
             output.view_mut(),
             1e-6,
-            2.0,  // alpha
-            0.5,  // beta
+            2.0, // alpha
+            0.5, // beta
         );
 
         // Should scale result by alpha and existing output by beta
-        assert!(output[[0, 0]] != 10.0);  // Changed from initial
+        assert!(output[[0, 0]] != 10.0); // Changed from initial
         assert!(output[[0, 1]] != 20.0);
     }
 }

@@ -197,15 +197,11 @@ impl ViTDecomposer {
     ) -> Result<TensorId> {
         let num_patches = self.config.num_patches();
         let hidden = self.config.hidden_size;
-        let patch_dim = self.config.num_channels
-            * self.config.patch_size
-            * self.config.patch_size;
+        let patch_dim = self.config.num_channels * self.config.patch_size * self.config.patch_size;
 
         // Reshape image to patches: [batch, num_patches, patch_dim]
-        let patches_shape = TensorShape::new(
-            vec![batch_size, num_patches, patch_dim],
-            DataType::F32,
-        );
+        let patches_shape =
+            TensorShape::new(vec![batch_size, num_patches, patch_dim], DataType::F32);
         let patches = builder.alloc_tensor(patches_shape);
 
         builder.add_op(
@@ -223,10 +219,7 @@ impl ViTDecomposer {
         )?;
 
         // Project patches: [batch, num_patches, hidden]
-        let embedded_shape = TensorShape::new(
-            vec![batch_size, num_patches, hidden],
-            DataType::F32,
-        );
+        let embedded_shape = TensorShape::new(vec![batch_size, num_patches, hidden], DataType::F32);
         let embedded = builder.alloc_tensor(embedded_shape);
 
         builder.add_op(
@@ -261,10 +254,7 @@ impl ViTDecomposer {
 
         // Concatenate CLS token with patch embeddings
         // [batch, 1, hidden] + [batch, num_patches, hidden] -> [batch, seq_len, hidden]
-        let with_cls_shape = TensorShape::new(
-            vec![batch_size, seq_len, hidden],
-            DataType::F32,
-        );
+        let with_cls_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
         let with_cls = builder.alloc_tensor(with_cls_shape.clone());
 
         builder.add_op(
@@ -415,7 +405,8 @@ impl ViTDecomposer {
                 num_heads,
                 head_dim,
                 seq_len,
-                causal: false, // Bidirectional for ViT
+                causal: false,      // Bidirectional for ViT
+                num_kv_heads: None, // ViT uses standard MHA
             },
             vec![q_biased, k_biased, v_biased],
             vec![attn_output],
@@ -600,12 +591,8 @@ impl ViTDecomposer {
         batch_size: usize,
     ) -> Result<TensorId> {
         // 1. Patch embedding
-        let patch_embeddings = self.decompose_patch_embed(
-            builder,
-            image,
-            weights.patch_embed,
-            batch_size,
-        )?;
+        let patch_embeddings =
+            self.decompose_patch_embed(builder, image, weights.patch_embed, batch_size)?;
 
         // 2. Add CLS token and position embeddings
         let hidden_states = self.decompose_add_embeddings(
@@ -642,9 +629,7 @@ impl ViTDecomposer {
         let intermediate = self.config.intermediate_size;
         let num_patches = self.config.num_patches();
         let seq_len = self.config.seq_len();
-        let patch_dim = self.config.num_channels
-            * self.config.patch_size
-            * self.config.patch_size;
+        let patch_dim = self.config.num_channels * self.config.patch_size * self.config.patch_size;
 
         // Patch embedding
         let patch_embed_shape = TensorShape::new(vec![patch_dim, hidden], DataType::F32);

@@ -46,12 +46,7 @@ pub fn perceiver_resample(
 
     // Apply multiple resampler layers
     for _layer in 0..num_layers {
-        output = perceiver_layer(
-            output.view(),
-            input.view(),
-            num_heads,
-            head_dim,
-        )?;
+        output = perceiver_layer(output.view(), input.view(), num_heads, head_dim)?;
     }
 
     Ok(output)
@@ -68,12 +63,7 @@ fn perceiver_layer(
     let (_batch, num_context, _dim) = context.dim();
 
     // 1. Cross-attention: queries attend to context
-    let attn_output = cross_attention(
-        queries.view(),
-        context.view(),
-        num_heads,
-        head_dim,
-    )?;
+    let attn_output = cross_attention(queries.view(), context.view(), num_heads, head_dim)?;
 
     // 2. Add & Norm (simplified - just add for now)
     let mut residual = queries.to_owned();
@@ -206,13 +196,7 @@ mod tests {
 
         let input = Array3::zeros((batch, num_tokens_in, dim));
 
-        let output = perceiver_resample(
-            input.view(),
-            num_queries,
-            num_heads,
-            num_layers,
-        )
-        .unwrap();
+        let output = perceiver_resample(input.view(), num_queries, num_heads, num_layers).unwrap();
 
         assert_eq!(output.shape(), &[batch, num_queries, dim]);
     }
@@ -237,13 +221,7 @@ mod tests {
         let queries = Array3::zeros((batch, num_queries, dim));
         let context = Array3::zeros((batch, num_context, dim));
 
-        let output = cross_attention(
-            queries.view(),
-            context.view(),
-            num_heads,
-            head_dim,
-        )
-        .unwrap();
+        let output = cross_attention(queries.view(), context.view(), num_heads, head_dim).unwrap();
 
         assert_eq!(output.shape(), &[batch, num_queries, dim]);
     }

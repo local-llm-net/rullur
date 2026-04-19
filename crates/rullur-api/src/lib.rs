@@ -26,7 +26,7 @@ pub use models::{
     GenerateRequest, GenerateResponse, ChatMessage, FunctionCall,
 };
 pub use server::{ApiServer, ApiServerConfig, SecurityConfig, CorsConfig};
-pub use engine::{InferenceEngine, BackendSelection, StreamToken};
+pub use engine::{InferenceEngine, BackendSelection, ExecutorStreamEvent};
 pub use errors::{ApiError, ApiResult};
 pub use model_loader::{ModelConfig, ModelLoader};
 pub use chat_template::{ChatTemplate, ChatTemplateType};

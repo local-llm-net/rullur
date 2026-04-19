@@ -39,7 +39,6 @@ pub enum MicroOpType {
     // ==========================================
     // COMPUTE OPS
     // ==========================================
-
     /// General Matrix Multiply: C = alpha * A @ B + beta * C
     Gemm {
         trans_a: bool,
@@ -67,6 +66,7 @@ pub enum MicroOpType {
         num_heads: usize,
         head_dim: usize,
         seq_len: usize,
+        num_kv_heads: Option<usize>,
     },
 
     /// FlashAttention v2
@@ -75,6 +75,7 @@ pub enum MicroOpType {
         head_dim: usize,
         seq_len: usize,
         causal: bool,
+        num_kv_heads: Option<usize>,
     },
 
     /// Ring Attention (for very long sequences)
@@ -93,6 +94,7 @@ pub enum MicroOpType {
         seq_len: usize,
         window_size: usize,
         causal: bool,
+        num_kv_heads: Option<usize>,
     },
 
     /// Multi-head Latent Attention (DeepSeek-V2/V3 style)
@@ -131,8 +133,8 @@ pub enum MicroOpType {
     /// Supports ALiBi positional encoding
     FusedQKVAttention {
         num_heads: usize,
-        num_kv_heads: usize,
-        head_dim: usize,
+        num_kv_heads: Option<usize>,
+        head_dim: Option<usize>,
         seq_len: usize,
         use_alibi: bool,
     },
@@ -140,7 +142,6 @@ pub enum MicroOpType {
     // ==========================================
     // FUSED OPS (Phase 2.3)
     // ==========================================
-
     /// Fused RmsNorm + GEMM
     /// Combines RMS normalization with matrix multiplication
     /// Expected speedup: 1.7x (measured baseline)
@@ -185,7 +186,6 @@ pub enum MicroOpType {
     // ==========================================
     // ACTIVATION OPS
     // ==========================================
-
     /// SwiGLU: swish(gate) * up
     Swiglu,
 
@@ -204,43 +204,34 @@ pub enum MicroOpType {
     // ==========================================
     // ELEMENTWISE OPS
     // ==========================================
-
     /// Element-wise binary operation
-    ElementwiseBinary {
-        op: BinaryOp,
-    },
+    ElementwiseBinary { op: BinaryOp },
 
     /// Bias add (broadcast bias across batch/sequence dimensions)
     /// input: [batch, seq, hidden], bias: [hidden] -> output: [batch, seq, hidden]
-    BiasAdd {
-        size: usize,
-    },
+    BiasAdd { size: usize },
 
     // ==========================================
     // NORMALIZATION OPS
     // ==========================================
-
     /// RMS Normalization
-    RmsNorm {
-        eps: f32,
-        hidden_size: usize,
-    },
+    RmsNorm { eps: f32, hidden_size: usize },
 
     /// Layer Normalization
-    LayerNorm {
-        eps: f32,
-        hidden_size: usize,
-    },
+    LayerNorm { eps: f32, hidden_size: usize },
 
     // ==========================================
     // POSITIONAL ENCODING
     // ==========================================
-
     /// Rotary Position Embedding
     RoPE {
         theta: f32,
         max_seq_len: usize,
         rotary_dim: usize,
+        num_q_heads: usize,
+        num_kv_heads: usize,
+        head_dim: usize,
+        start_pos: usize,
     },
 
     /// ALiBi (Attention with Linear Biases)
@@ -257,6 +248,10 @@ pub enum MicroOpType {
         rotary_dim: usize,
         /// Fraction of dimensions to rotate (e.g., 0.25 for GPT-NeoX)
         rotary_pct: f32,
+        num_q_heads: usize,
+        num_kv_heads: usize,
+        head_dim: usize,
+        start_pos: usize,
     },
 
     /// Dynamic NTK-aware RoPE scaling (InternLM style)
@@ -274,9 +269,8 @@ pub enum MicroOpType {
     // ==========================================
     // EMBEDDING OPS
     // ==========================================
-
     /// Embedding lookup: token_ids -> embeddings
-    /// Input: token_ids [batch_size, seq_len] (f32 for now, treated as indices)
+    /// Input: token_ids [batch_size, seq_len] (U32 for proper integer semantics, or F32 for legacy)
     /// Weight: embedding_table [vocab_size, hidden_size]
     /// Output: embeddings [batch_size, seq_len, hidden_size]
     EmbeddingLookup {
@@ -287,54 +281,39 @@ pub enum MicroOpType {
     // ==========================================
     // POOLING OPS (Embedding Models)
     // ==========================================
-
     /// Mean pooling over sequence dimension
     /// Input: [batch, seq_len, hidden_dim]
     /// Mask: [batch, seq_len] (optional attention mask)
     /// Output: [batch, hidden_dim]
-    MeanPooling {
-        seq_len: usize,
-        hidden_dim: usize,
-    },
+    MeanPooling { seq_len: usize, hidden_dim: usize },
 
     /// CLS token extraction (BERT-style pooling)
     /// Extracts the first token's representation
     /// Input: [batch, seq_len, hidden_dim]
     /// Output: [batch, hidden_dim]
-    CLSPooling {
-        hidden_dim: usize,
-    },
+    CLSPooling { hidden_dim: usize },
 
     /// Last token pooling (decoder-only embedding models)
     /// Extracts the last non-padding token's representation
     /// Input: [batch, seq_len, hidden_dim]
     /// Output: [batch, hidden_dim]
-    LastTokenPooling {
-        hidden_dim: usize,
-    },
+    LastTokenPooling { hidden_dim: usize },
 
     /// L2 Normalization
     /// Normalizes vectors to unit length
     /// Input: [batch, dim]
     /// Output: [batch, dim] (normalized)
-    L2Normalize {
-        dim: usize,
-        eps: f32,
-    },
+    L2Normalize { dim: usize, eps: f32 },
 
     /// Matryoshka dimension slicing
     /// Truncates embeddings to smaller dimensions
     /// Input: [batch, full_dim]
     /// Output: [batch, target_dim]
-    MatryoshkaSlice {
-        full_dim: usize,
-        target_dim: usize,
-    },
+    MatryoshkaSlice { full_dim: usize, target_dim: usize },
 
     // ==========================================
     // TENSOR MANIPULATION OPS
     // ==========================================
-
     /// Im2Col - reshape image patches for efficient convolution/patch extraction
     /// Used for ViT patch embedding
     Im2Col {
@@ -347,63 +326,38 @@ pub enum MicroOpType {
     },
 
     /// Concatenate tensors along an axis
-    Concat {
-        axis: usize,
-    },
+    Concat { axis: usize },
 
     /// Split tensor along an axis
-    Split {
-        axis: usize,
-        num_splits: usize,
-    },
+    Split { axis: usize, num_splits: usize },
 
     /// Reshape tensor (no data movement, just view change)
-    Reshape {
-        new_shape: Vec<usize>,
-    },
+    Reshape { new_shape: Vec<usize> },
 
     /// Transpose tensor dimensions
-    Transpose {
-        perm: Vec<usize>,
-    },
+    Transpose { perm: Vec<usize> },
 
     // ==========================================
     // COMMUNICATION OPS (Multi-GPU)
     // ==========================================
-
     /// All-Reduce across GPUs
-    AllReduce {
-        op: ReductionOp,
-        size: usize,
-    },
+    AllReduce { op: ReductionOp, size: usize },
 
     /// All-Gather
-    AllGather {
-        size: usize,
-    },
+    AllGather { size: usize },
 
     /// Reduce-Scatter
-    ReduceScatter {
-        op: ReductionOp,
-        size: usize,
-    },
+    ReduceScatter { op: ReductionOp, size: usize },
 
     /// Point-to-point send
-    P2PSend {
-        target_rank: usize,
-        size: usize,
-    },
+    P2PSend { target_rank: usize, size: usize },
 
     /// Point-to-point receive
-    P2PRecv {
-        source_rank: usize,
-        size: usize,
-    },
+    P2PRecv { source_rank: usize, size: usize },
 
     // ==========================================
     // MoE OPS (Phase 3)
     // ==========================================
-
     /// MoE Routing
     MoeRouting {
         num_experts: usize,
@@ -418,10 +372,7 @@ pub enum MicroOpType {
     },
 
     /// Combine expert outputs
-    MoeCombine {
-        num_experts: usize,
-        top_k: usize,
-    },
+    MoeCombine { num_experts: usize, top_k: usize },
 
     /// DeepSeek-style fine-grained MoE Routing
     /// Features shared experts and finer-grained expert segmentation
@@ -449,7 +400,6 @@ pub enum MicroOpType {
     // ==========================================
     // LORA OPS (Phase 3)
     // ==========================================
-
     /// Fused LoRA GEMM
     FusedLoraGemm {
         m: usize,
@@ -462,7 +412,6 @@ pub enum MicroOpType {
     // ==========================================
     // SAMPLING OPS
     // ==========================================
-
     /// Top-P/Top-K sampling
     TopPTopKSample {
         vocab_size: usize,
@@ -472,31 +421,25 @@ pub enum MicroOpType {
     },
 
     /// Greedy sampling (argmax)
-    GreedySample {
-        vocab_size: usize,
-    },
+    GreedySample { vocab_size: usize },
 
     /// Beam search
-    BeamSearchSample {
-        vocab_size: usize,
-        beam_size: usize,
-    },
+    BeamSearchSample { vocab_size: usize, beam_size: usize },
 
     // ==========================================
     // QUANTIZATION OPS
     // ==========================================
-
     /// Quantize tensor from FP32 to INT8/INT4
     Quantize {
         size: usize,
-        bits: u8,  // 4 or 8
+        bits: u8, // 4 or 8
         symmetric: bool,
     },
 
     /// Dequantize tensor from INT8/INT4 to FP32
     Dequantize {
         size: usize,
-        bits: u8,  // 4 or 8
+        bits: u8, // 4 or 8
     },
 
     /// INT8 Quantized GEMM: C = A_int8 @ B_int8 (with scales)
@@ -511,7 +454,6 @@ pub enum MicroOpType {
     // ==========================================
     // FP8 QUANTIZATION OPS
     // ==========================================
-
     /// FP8 Quantization (FP32/FP16/BF16 -> FP8)
     /// Supports E4M3 and E5M2 formats with block-wise scaling
     Fp8Quantize {
@@ -544,16 +486,15 @@ pub enum MicroOpType {
     // ==========================================
     // AWQ QUANTIZATION OPS
     // ==========================================
-
     /// AWQ Dequantization with group-wise scales and zero-points
     /// Input: quantized weights [out_features * in_features / 2] (INT4 packed)
     ///        scales [out_features, in_features / group_size]
     ///        zeros [out_features, in_features / group_size] (optional)
     /// Output: dequantized weights [out_features, in_features] (FP16/FP32)
     AwqDequantize {
-        size: usize,           // Total elements
-        bits: u8,              // 4 or 8
-        group_size: usize,     // 128 typical
+        size: usize,       // Total elements
+        bits: u8,          // 4 or 8
+        group_size: usize, // 128 typical
     },
 
     /// Fused AWQ GEMM: Dequantize + GEMM in one kernel
@@ -562,22 +503,21 @@ pub enum MicroOpType {
         m: usize,
         n: usize,
         k: usize,
-        bits: u8,              // 4 or 8
-        group_size: usize,     // 128
+        bits: u8,          // 4 or 8
+        group_size: usize, // 128
     },
 
     // ==========================================
     // VISION ENCODER OPS
     // ==========================================
-
     /// Patch Embedding: Convert image patches to embeddings
     /// Input: [batch, channels, height, width]
     /// Output: [batch, num_patches, hidden_dim]
     PatchEmbed {
-        image_size: usize,     // 224
-        patch_size: usize,     // 16
-        in_channels: usize,    // 3 (RGB)
-        hidden_dim: usize,     // 768
+        image_size: usize,  // 224
+        patch_size: usize,  // 16
+        in_channels: usize, // 3 (RGB)
+        hidden_dim: usize,  // 768
     },
 
     /// 2D Convolution (for CNNs/hybrid vision models)
@@ -592,15 +532,14 @@ pub enum MicroOpType {
     // ==========================================
     // AUDIO ENCODER OPS
     // ==========================================
-
     /// Mel-Spectrogram: Waveform → Mel-spectrogram
     /// Input: [batch, channels, samples]
     /// Output: [batch, n_mels, time_frames]
     MelSpectrogram {
-        sample_rate: usize,    // 16000
-        n_fft: usize,          // 400
-        hop_length: usize,     // 160
-        n_mels: usize,         // 80
+        sample_rate: usize, // 16000
+        n_fft: usize,       // 400
+        hop_length: usize,  // 160
+        n_mels: usize,      // 80
     },
 
     /// 1D Convolution (for audio processing)
@@ -615,22 +554,20 @@ pub enum MicroOpType {
     // ==========================================
     // MULTI-MODAL PROJECTION OPS
     // ==========================================
-
     /// Perceiver Resampler (Flamingo-style)
     /// Reduces vision/audio tokens using cross-attention
     /// Input: [batch, num_tokens_in, dim]
     /// Output: [batch, num_queries, dim]
     PerceiverResampler {
-        num_queries: usize,    // 64
-        dim: usize,            // 768
-        num_heads: usize,      // 12
-        num_layers: usize,     // 6
+        num_queries: usize, // 64
+        dim: usize,         // 768
+        num_heads: usize,   // 12
+        num_layers: usize,  // 6
     },
 
     // ==========================================
     // STATE-SPACE MODEL OPS (Mamba)
     // ==========================================
-
     /// Selective Scan (Mamba-1 core operation)
     /// The key innovation of Mamba: input-dependent state transitions
     /// Implements: h_t = A_bar * h_{t-1} + B_bar * x_t; y_t = C * h_t
@@ -639,11 +576,11 @@ pub enum MicroOpType {
     ///        A [d_inner, d_state], B [batch, seq_len, d_state], C [batch, seq_len, d_state]
     /// Output: y [batch, seq_len, d_inner]
     SelectiveScan {
-        d_model: usize,        // Model dimension (e.g., 768)
-        d_state: usize,        // SSM state dimension (typically 16)
-        d_inner: usize,        // Inner dimension (d_model * expand)
-        d_conv: usize,         // Conv kernel size (typically 4)
-        expand: usize,         // Expansion factor (typically 2)
+        d_model: usize, // Model dimension (e.g., 768)
+        d_state: usize, // SSM state dimension (typically 16)
+        d_inner: usize, // Inner dimension (d_model * expand)
+        d_conv: usize,  // Conv kernel size (typically 4)
+        expand: usize,  // Expansion factor (typically 2)
     },
 
     /// SSM Discretization (Mamba-1)
@@ -652,9 +589,9 @@ pub enum MicroOpType {
     /// Input: dt [batch, seq_len, d_inner], A [d_inner, d_state], B [batch, seq_len, d_state]
     /// Output: A_bar [batch, seq_len, d_inner, d_state], B_bar [batch, seq_len, d_inner, d_state]
     SSMDiscretize {
-        d_state: usize,        // State dimension
-        d_inner: usize,        // Inner dimension
-        dt_rank: usize,        // Rank for delta projection (typically d_model / 16)
+        d_state: usize, // State dimension
+        d_inner: usize, // Inner dimension
+        dt_rank: usize, // Rank for delta projection (typically d_model / 16)
     },
 
     /// Causal 1D Convolution (Mamba-1)
@@ -662,18 +599,16 @@ pub enum MicroOpType {
     /// Input: x [batch, d_inner, seq_len]
     /// Output: y [batch, d_inner, seq_len]
     CausalConv1D {
-        in_channels: usize,    // d_inner
-        kernel_size: usize,    // Typically 4
-        groups: usize,         // Typically same as in_channels (depthwise)
+        in_channels: usize, // d_inner
+        kernel_size: usize, // Typically 4
+        groups: usize,      // Typically same as in_channels (depthwise)
     },
 
     /// Mamba Gate (Mamba-1)
     /// Final gating: output = ssm_output * silu(z)
     /// Input: ssm_out [batch, seq_len, d_inner], z [batch, seq_len, d_inner]
     /// Output: [batch, seq_len, d_inner]
-    MambaGate {
-        d_inner: usize,
-    },
+    MambaGate { d_inner: usize },
 
     /// Structured State-Space Duality (Mamba-2)
     /// Core operation of Mamba-2 with head structure for parallelism
@@ -681,11 +616,11 @@ pub enum MicroOpType {
     /// Input: x [batch, seq_len, d_model]
     /// Output: y [batch, seq_len, d_model]
     SSD {
-        d_model: usize,        // Model dimension
-        d_state: usize,        // State dimension per head (typically 64-128)
-        nheads: usize,         // Number of heads
-        headdim: usize,        // Dimension per head
-        chunk_size: usize,     // Chunk size for parallel scan (typically 256)
+        d_model: usize,    // Model dimension
+        d_state: usize,    // State dimension per head (typically 64-128)
+        nheads: usize,     // Number of heads
+        headdim: usize,    // Dimension per head
+        chunk_size: usize, // Chunk size for parallel scan (typically 256)
     },
 
     /// Chunked Parallel Scan (Mamba-2)
@@ -694,9 +629,212 @@ pub enum MicroOpType {
     /// Input: x [batch, nchunks, chunk_size, headdim], states [batch, nheads, d_state]
     /// Output: y [batch, nchunks, chunk_size, headdim]
     ChunkedScan {
-        d_state: usize,        // State dimension
-        chunk_size: usize,     // Size of each chunk
-        nheads: usize,         // Number of heads
+        d_state: usize,    // State dimension
+        chunk_size: usize, // Size of each chunk
+        nheads: usize,     // Number of heads
+    },
+
+    // ==========================================
+    // MODERN ATTENTION VARIANTS
+    // ==========================================
+    /// Grouped-Query Attention (GQA)
+    /// Used by Llama-2/3/4, Mistral, etc. where K,V heads < Q heads
+    GQA {
+        num_q_heads: usize,
+        num_kv_heads: usize,
+        head_dim: usize,
+        seq_len: usize,
+        causal: bool,
+    },
+
+    /// Multi-Query Attention (MQA)
+    /// Single K,V head shared across all Q heads (used by PaLM, Falcon)
+    MQA {
+        num_q_heads: usize,
+        head_dim: usize,
+        seq_len: usize,
+        causal: bool,
+    },
+
+    /// Cross-Attention (encoder-decoder, multimodal)
+    /// Q from one source, K/V from another
+    CrossAttention {
+        num_heads: usize,
+        head_dim: usize,
+        q_seq_len: usize,
+        kv_seq_len: usize,
+    },
+
+    /// FlashAttention-3 (Hopper-optimized)
+    /// Leverages TMA and async warpgroup MMA on H100
+    FlashAttention3 {
+        num_heads: usize,
+        head_dim: usize,
+        seq_len: usize,
+        causal: bool,
+    },
+
+    /// Paged Flash Attention with KV block table
+    /// Integrates PagedAttention with Flash Attention for production serving
+    PagedFlashAttention {
+        num_heads: usize,
+        num_kv_heads: usize,
+        head_dim: usize,
+        block_size: usize,
+        max_num_blocks_per_seq: usize,
+        causal: bool,
+    },
+
+    // ==========================================
+    // POSITIONAL ENCODING - MODERN VARIANTS
+    // ==========================================
+    /// YaRN RoPE scaling (used for extended context)
+    /// Yet another RoPE extensioN method for dynamic context extension
+    YarnRoPE {
+        theta: f32,
+        max_seq_len: usize,
+        rotary_dim: usize,
+        scaling_factor: f32,
+        original_max_seq_len: usize,
+    },
+
+    /// Llama-3 RoPE with frequency scaling
+    /// Supports the 8x and 16x context extension used by Llama-3.1
+    Llama3RoPE {
+        theta: f32,
+        max_seq_len: usize,
+        rotary_dim: usize,
+        scaling_factor: f32,
+        low_freq_factor: f32,
+        high_freq_factor: f32,
+    },
+
+    // ==========================================
+    // FUSION OPS - PRODUCTION
+    // ==========================================
+    /// Fused RmsNorm + GEMM + ResidualAdd
+    /// Eliminates two memory round-trips vs unfused
+    FusedRmsNormGemmResidual {
+        eps: f32,
+        hidden_size: usize,
+        m: usize,
+        n: usize,
+        k: usize,
+    },
+
+    /// Fused GEMM + Bias + GELU
+    /// Common in GPT-style and Gemma models
+    FusedGemmBiasGelu { m: usize, n: usize, k: usize },
+
+    /// Fused GEMM + SiLU (Swish) Gating
+    /// Combines gate projection, up projection, SiLU, and multiply
+    /// Used in Llama, Mistral, Qwen, etc.
+    FusedGemmSwiglu {
+        m: usize,
+        n: usize,
+        k: usize,
+        intermediate_size: usize,
+    },
+
+    // ==========================================
+    // AUDIO / SPEECH OPS
+    // ==========================================
+    /// Whisper-style audio encoder attention
+    /// Includes sinusoidal position encoding
+    WhisperAttention {
+        num_heads: usize,
+        head_dim: usize,
+        seq_len: usize,
+        is_decoder: bool,
+    },
+
+    /// Conv1D with causal padding (Whisper/GPT-style)
+    CausalConv1DGeneral {
+        in_channels: usize,
+        out_channels: usize,
+        kernel_size: usize,
+        dilation: usize,
+    },
+
+    // ==========================================
+    // SAMPLING - ADVANCED
+    // ==========================================
+    /// Min-P sampling (dynamic threshold based on top probability)
+    /// More effective than top-p for varied probability distributions
+    MinPSample {
+        vocab_size: usize,
+        min_p: f32,
+        temperature: f32,
+    },
+
+    /// Eta-cutoff sampling
+    /// Adaptive sampling that balances diversity and coherence
+    EtaCutoffSample {
+        vocab_size: usize,
+        eta: f32,
+        temperature: f32,
+    },
+
+    /// Penalty sampling with repetition/frequency/presence penalties
+    PenaltySample {
+        vocab_size: usize,
+        temperature: f32,
+        presence_penalty: f32,
+        frequency_penalty: f32,
+        repetition_penalty: f32,
+    },
+
+    // ==========================================
+    // KV CACHE OPS
+    // ==========================================
+    /// KV cache update: append new K/V to existing cache
+    KVCacheUpdate {
+        num_layers: usize,
+        num_heads: usize,
+        head_dim: usize,
+        block_size: usize,
+    },
+
+    /// KV cache rotation (RoPE applied during cache update)
+    /// Used in streaming inference where positions shift
+    KVCacheRotate {
+        num_layers: usize,
+        num_heads: usize,
+        head_dim: usize,
+        rotary_dim: usize,
+    },
+
+    // ==========================================
+    // TURBOQUANT OPS (KV Cache Compression)
+    // ==========================================
+    /// TurboQuant KV cache quantization
+    /// Applies random rotation + optimal codebook quantization
+    /// Compresses KV cache from FP16 to 3-4 bits per element
+    /// Input: vectors [num_vectors, dim] (FP16/FP32)
+    /// Output: indices [num_vectors, dim] (uint8), norms [num_vectors] (FP32)
+    TqQuantize {
+        dim: usize,
+        bits: u8,
+        residual_window: usize,
+    },
+
+    /// TurboQuant KV cache dequantization
+    /// Reconstructs approximate vectors from compressed indices + norms
+    /// Output quality is near-identical at 4-bit, minor artifacts at 3-bit
+    /// Input: indices [num_vectors, dim] (uint8), norms [num_vectors] (FP32)
+    /// Output: vectors [num_vectors, dim] (FP16/FP32)
+    TqDequantize { dim: usize, bits: u8 },
+
+    /// TurboQuant fused GEMM with dequantization
+    /// Computes attention scores directly from compressed KV cache
+    /// Avoids materializing full dequantized K/V matrices
+    /// q @ TqDequantize(k_indices, k_norms) in one fused kernel
+    TqGemm {
+        m: usize,
+        n: usize,
+        k: usize,
+        dim: usize,
+        bits: u8,
     },
 }
 
@@ -839,6 +977,7 @@ mod tests {
                 head_dim: 128,
                 seq_len: 2048,
                 causal: true,
+                num_kv_heads: None,
             },
         );
 

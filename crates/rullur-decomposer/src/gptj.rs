@@ -144,6 +144,10 @@ impl GptJDecomposer {
                 max_seq_len: self.metadata.max_seq_len,
                 rotary_dim,
                 rotary_pct: self.rotary_pct,
+                num_q_heads: num_heads,
+                num_kv_heads: num_heads, // GPT-J uses MHA
+                head_dim,
+                start_pos: 0,
             },
             vec![q, k],
             vec![q_rope, k_rope],
@@ -160,6 +164,7 @@ impl GptJDecomposer {
                 head_dim,
                 seq_len,
                 causal: true,
+                num_kv_heads: None, // GPT-J uses MHA
             },
             vec![q_rope, k_rope, v],
             vec![attn_out],
@@ -377,7 +382,8 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-        }
+tie_word_embeddings: false,
+eos_token_id: None,        }
     }
 
     #[test]
@@ -403,8 +409,13 @@ mod tests {
         let _output = decomposer
             .decompose_attention(
                 &mut builder,
-                input, q_weight, k_weight, v_weight, o_weight,
-                batch_size, seq_len,
+                input,
+                q_weight,
+                k_weight,
+                v_weight,
+                o_weight,
+                batch_size,
+                seq_len,
             )
             .unwrap();
 
@@ -435,8 +446,11 @@ mod tests {
         let _output = decomposer
             .decompose_mlp(
                 &mut builder,
-                input, fc_in_weight, fc_out_weight,
-                batch_size, seq_len,
+                input,
+                fc_in_weight,
+                fc_out_weight,
+                batch_size,
+                seq_len,
             )
             .unwrap();
 
@@ -466,7 +480,8 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-        };
+tie_word_embeddings: false,
+eos_token_id: None,        };
 
         let decomposer = GptJDecomposer::new(metadata.clone());
 
@@ -489,8 +504,10 @@ mod tests {
             k_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
             v_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
             o_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
-            fc_in_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
-            fc_out_weight: builder.alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
+            fc_in_weight: builder
+                .alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
+            fc_out_weight: builder
+                .alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
         };
 
         let _output = decomposer

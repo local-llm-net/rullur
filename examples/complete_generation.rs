@@ -71,6 +71,8 @@ fn main() {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
         }
     };
 
@@ -88,7 +90,11 @@ fn main() {
         let start = Instant::now();
         match ModelWeights::from_safetensors(path, metadata.clone()) {
             Ok(w) => {
-                println!("   ✓ Loaded {} tensors in {:.2?}\n", w.len(), start.elapsed());
+                println!(
+                    "   ✓ Loaded {} tensors in {:.2?}\n",
+                    w.len(),
+                    start.elapsed()
+                );
                 Some(w)
             }
             Err(e) => {
@@ -117,15 +123,24 @@ fn main() {
 
     // Create token ID input
     let token_id_shape = TensorShape::new(vec![batch_size, seq_len], DataType::F32);
-    let token_id_input = builder.alloc_tensor(token_id_shape);
+    let token_id_input = builder.alloc_tensor(token_id_shape.clone());
+
+    let position_ids = builder.alloc_tensor(token_id_shape);
 
     // Decompose full model
     let logits = model
-        .decompose_model(&mut builder, token_id_input, &model_weights, batch_size, seq_len)
+        .decompose_model(
+            &mut builder,
+            token_id_input,
+            position_ids,
+            &model_weights,
+            batch_size,
+            seq_len,
+        )
         .expect("Failed to decompose model");
 
     // Mark inputs and outputs
-    let mut input_ids = vec![token_id_input];
+    let mut input_ids = vec![token_id_input, position_ids];
     input_ids.extend(model.get_weight_tensor_ids(&model_weights));
     builder.mark_inputs(input_ids);
     builder.mark_outputs(vec![logits]);
@@ -140,13 +155,14 @@ fn main() {
     // Create inference session
     println!("⚡ Creating inference session...");
     let backend = Arc::new(CpuBackend::new());
-    let session = Arc::new(InferenceSession::new(backend, graph).expect("Failed to create session"));
+    let session =
+        Arc::new(InferenceSession::new(backend, graph).expect("Failed to create session"));
     println!("   ✓ Session created\n");
 
     // Set up weights (if available)
     if let Some(ref actual_weights) = weights {
         println!("📥 Loading weights into session...");
-        let weight_names = LlamaWeightNames::new(metadata.num_layers);
+        let weight_names = LlamaWeightNames::new(metadata.num_layers, metadata.tie_word_embeddings);
         let weight_data = weight_names.extract_weights(actual_weights);
 
         let mut loaded_count = 0;
@@ -160,7 +176,11 @@ fn main() {
                 }
             }
         }
-        println!("   ✓ Loaded {}/{} weights\n", loaded_count, weight_data.len());
+        println!(
+            "   ✓ Loaded {}/{} weights\n",
+            loaded_count,
+            weight_data.len()
+        );
     } else {
         println!("⚠️  Using random weights (demo mode)\n");
     }
@@ -186,7 +206,11 @@ fn main() {
     // Tokenize prompt
     let token_ids = tokenizer.encode(&prompt, true).unwrap();
     println!("🔤 Tokenization:");
-    println!("   Input tokens: {} {:?}", token_ids.len(), &token_ids[..token_ids.len().min(10)]);
+    println!(
+        "   Input tokens: {} {:?}",
+        token_ids.len(),
+        &token_ids[..token_ids.len().min(10)]
+    );
     println!();
 
     // Create generator

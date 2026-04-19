@@ -1,11 +1,11 @@
 //! SafeTensors to .rullur converter
 
+use crate::{DataType, Error, Result, RullurMetadata, RullurWriter};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use serde::{Deserialize, Serialize};
-use crate::{Result, Error, RullurWriter, RullurMetadata, DataType};
 
 /// SafeTensors tensor information from JSON header
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -44,7 +44,8 @@ impl SafeTensorsParser {
         let json: serde_json::Value = serde_json::from_slice(&json_bytes)
             .map_err(|e| Error::Other(format!("Failed to parse SafeTensors JSON: {}", e)))?;
 
-        let obj = json.as_object()
+        let obj = json
+            .as_object()
             .ok_or_else(|| Error::Other("SafeTensors JSON is not an object".to_string()))?;
 
         let mut tensors = HashMap::new();
@@ -86,7 +87,9 @@ impl SafeTensorsParser {
 
     /// Read tensor data by name
     pub fn read_tensor(&mut self, name: &str) -> Result<Vec<u8>> {
-        let info = self.tensors.get(name)
+        let info = self
+            .tensors
+            .get(name)
             .ok_or_else(|| Error::TensorNotFound(name.to_string()))?;
 
         let start = info.data_offsets[0];
@@ -139,10 +142,20 @@ pub enum QuantizeOption {
     /// INT4 quantization with group size
     INT4 {
         /// Number of elements per quantization group
-        group_size: usize
+        group_size: usize,
     },
     /// NF4 quantization
     NF4,
+    /// TurboQuant 4-bit KV cache compression
+    TQ4 {
+        /// Vector dimension (typically head_dim, e.g. 128)
+        dim: usize,
+    },
+    /// TurboQuant 3-bit KV cache compression
+    TQ3 {
+        /// Vector dimension (typically head_dim, e.g. 128)
+        dim: usize,
+    },
 }
 
 impl Default for ConvertOptions {
@@ -202,46 +215,55 @@ pub fn convert_safetensors_to_rullur<P: AsRef<Path>>(
     }
 
     // Extract or create metadata
-    let architecture = parser.metadata()
+    let architecture = parser
+        .metadata()
         .get("architecture")
         .and_then(|v| v.as_str())
         .unwrap_or("unknown")
         .to_string();
 
-    let hidden_size = parser.metadata()
+    let hidden_size = parser
+        .metadata()
         .get("hidden_size")
         .and_then(|v| v.as_u64())
         .unwrap_or(4096) as usize;
 
-    let num_layers = parser.metadata()
+    let num_layers = parser
+        .metadata()
         .get("num_hidden_layers")
         .or_else(|| parser.metadata().get("num_layers"))
         .and_then(|v| v.as_u64())
         .unwrap_or(32) as usize;
 
-    let num_heads = parser.metadata()
+    let num_heads = parser
+        .metadata()
         .get("num_attention_heads")
         .and_then(|v| v.as_u64())
         .unwrap_or(32) as usize;
 
-    let num_kv_heads = parser.metadata()
+    let num_kv_heads = parser
+        .metadata()
         .get("num_key_value_heads")
         .and_then(|v| v.as_u64())
         .unwrap_or(num_heads as u64) as usize;
 
-    let vocab_size = parser.metadata()
+    let vocab_size = parser
+        .metadata()
         .get("vocab_size")
         .and_then(|v| v.as_u64())
         .unwrap_or(32000) as usize;
 
-    let max_seq_len = parser.metadata()
+    let max_seq_len = parser
+        .metadata()
         .get("max_position_embeddings")
         .or_else(|| parser.metadata().get("max_seq_len"))
         .and_then(|v| v.as_u64())
         .unwrap_or(2048) as usize;
 
     // Calculate total size
-    let total_size: u64 = parser.tensors().values()
+    let total_size: u64 = parser
+        .tensors()
+        .values()
         .map(|t| (t.data_offsets[1] - t.data_offsets[0]) as u64)
         .sum();
 
@@ -274,14 +296,20 @@ pub fn convert_safetensors_to_rullur<P: AsRef<Path>>(
     let mut tensors_converted = 0;
 
     // Collect tensor names and info to avoid borrow issues
-    let tensor_list: Vec<(String, SafeTensorInfo)> = parser.tensors()
+    let tensor_list: Vec<(String, SafeTensorInfo)> = parser
+        .tensors()
         .iter()
         .map(|(name, info)| (name.clone(), info.clone()))
         .collect();
 
     for (name, info) in tensor_list {
         if options.verbose && tensors_converted % 10 == 0 {
-            println!("  [{}/{}] {}", tensors_converted + 1, parser.tensor_count(), name);
+            println!(
+                "  [{}/{}] {}",
+                tensors_converted + 1,
+                parser.tensor_count(),
+                name
+            );
         }
 
         let data = parser.read_tensor(&name)?;
@@ -371,11 +399,7 @@ mod tests {
         let output = NamedTempFile::new().unwrap();
 
         let options = ConvertOptions::default();
-        let stats = convert_safetensors_to_rullur(
-            input.path(),
-            output.path(),
-            options,
-        ).unwrap();
+        let stats = convert_safetensors_to_rullur(input.path(), output.path(), options).unwrap();
 
         assert_eq!(stats.tensors_converted, 1);
         assert_eq!(stats.original_size, 24);

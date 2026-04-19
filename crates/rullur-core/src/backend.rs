@@ -15,11 +15,7 @@ pub trait MicroOpTrait: Send + Sync {
 /// Backend trait that all hardware backends must implement
 pub trait Backend: Send + Sync {
     /// Execute a single micro-op
-    fn execute_micro_op(
-        &self,
-        op: &dyn MicroOpTrait,
-        buffers: &BufferMap,
-    ) -> Result<()>;
+    fn execute_micro_op(&self, op: &dyn MicroOpTrait, buffers: &BufferMap) -> Result<()>;
 
     /// Allocate a buffer for a tensor
     fn allocate_buffer(&self, shape: &TensorShape) -> Result<BufferId>;
@@ -52,14 +48,94 @@ pub trait Backend: Send + Sync {
 /// Backend type identifier
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BackendType {
-    /// NVIDIA Ampere (A100, A10, etc.)
+    // NVIDIA CUDA
+    /// NVIDIA Ampere (A100, A10, A30, A40)
     CudaAmpere,
     /// NVIDIA Hopper (H100, H200)
     CudaHopper,
-    /// AMD ROCm MI300
+    /// NVIDIA Blackwell (B100, B200)
+    CudaBlackwell,
+    /// NVIDIA Ada Lovelace (RTX 4090, L40S)
+    CudaAda,
+
+    // AMD ROCm
+    /// AMD ROCm MI300 (MI300X, MI300A)
     RocmMI300,
+    /// AMD ROCm MI250
+    RocmMI250,
+    /// AMD ROCm CDNA3 general
+    RocmCdna3,
+
+    // Apple Metal
+    /// Apple Metal M1
+    MetalM1,
+    /// Apple Metal M2
+    MetalM2,
+    /// Apple Metal M3
+    MetalM3,
+    /// Apple Metal M4
+    MetalM4,
+
+    // Vulkan
+    /// Vulkan GPU (cross-vendor)
+    Vulkan,
+
+    // Intel
     /// Intel Xpu Ponte Vecchio
     XpuPontevecchio,
-    /// CPU backend (for testing)
+    /// Intel Xpu Max Series
+    XpuMax,
+
+    // CPU
+    /// CPU backend
     Cpu,
+}
+
+impl BackendType {
+    /// Check if this is a CUDA backend
+    pub fn is_cuda(&self) -> bool {
+        matches!(
+            self,
+            Self::CudaAmpere | Self::CudaHopper | Self::CudaBlackwell | Self::CudaAda
+        )
+    }
+
+    /// Check if this is a ROCm backend
+    pub fn is_rocm(&self) -> bool {
+        matches!(self, Self::RocmMI300 | Self::RocmMI250 | Self::RocmCdna3)
+    }
+
+    /// Check if this is a Metal backend
+    pub fn is_metal(&self) -> bool {
+        matches!(
+            self,
+            Self::MetalM1 | Self::MetalM2 | Self::MetalM3 | Self::MetalM4
+        )
+    }
+
+    /// Check if this is a GPU backend (has dedicated VRAM or unified memory)
+    pub fn is_gpu(&self) -> bool {
+        self.is_cuda() || self.is_rocm() || self.is_metal() || *self == Self::Vulkan
+    }
+
+    /// Get human-readable name
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::CudaAmpere => "CUDA Ampere",
+            Self::CudaHopper => "CUDA Hopper",
+            Self::CudaBlackwell => "CUDA Blackwell",
+            Self::CudaAda => "CUDA Ada",
+            Self::RocmMI300 => "ROCm MI300",
+            Self::RocmMI250 => "ROCm MI250",
+            Self::RocmCdna3 => "ROCm CDNA3",
+            Self::MetalM1 => "Metal M1",
+            Self::MetalM2 => "Metal M2",
+            Self::MetalM3 => "Metal M3",
+            Self::MetalM4 => "Metal M4",
+            Self::Vulkan => "Vulkan",
+            Self::XpuPontevecchio => "XPU Ponte Vecchio",
+            Self::XpuMax => "XPU Max",
+            Self::Cpu => "CPU",
+        }
+    }
 }

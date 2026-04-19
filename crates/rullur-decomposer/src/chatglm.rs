@@ -118,6 +118,10 @@ impl ChatGLMDecomposer {
                 theta: self.metadata.rope_theta,
                 max_seq_len: self.metadata.max_seq_len,
                 rotary_dim: head_dim,
+                num_q_heads: num_heads,
+                num_kv_heads,
+                head_dim,
+                start_pos: 0,
             },
             vec![q, k],
             vec![q_rope, k_rope],
@@ -131,8 +135,8 @@ impl ChatGLMDecomposer {
         builder.add_op(
             MicroOpType::FusedQKVAttention {
                 num_heads,
-                num_kv_heads,
-                head_dim,
+                num_kv_heads: Some(num_kv_heads),
+                head_dim: Some(head_dim),
                 seq_len,
                 use_alibi: false,
             },
@@ -378,7 +382,8 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-        }
+tie_word_embeddings: false,
+eos_token_id: None,        }
     }
 
     #[test]
@@ -406,8 +411,11 @@ mod tests {
         let _output = decomposer
             .decompose_attention(
                 &mut builder,
-                input, qkv_weight, o_weight,
-                batch_size, seq_len,
+                input,
+                qkv_weight,
+                o_weight,
+                batch_size,
+                seq_len,
             )
             .unwrap();
 
@@ -440,8 +448,12 @@ mod tests {
         let _output = decomposer
             .decompose_mlp(
                 &mut builder,
-                input, gate_weight, up_weight, down_weight,
-                batch_size, seq_len,
+                input,
+                gate_weight,
+                up_weight,
+                down_weight,
+                batch_size,
+                seq_len,
             )
             .unwrap();
 

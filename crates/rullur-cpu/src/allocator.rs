@@ -40,7 +40,8 @@ impl CpuAllocator {
         self.buffers.write().insert(id, buffer);
 
         // Track allocation
-        self.total_allocated.fetch_add(size_bytes as u64, Ordering::SeqCst);
+        self.total_allocated
+            .fetch_add(size_bytes as u64, Ordering::SeqCst);
 
         Ok(id)
     }
@@ -51,7 +52,8 @@ impl CpuAllocator {
 
         if let Some(buffer) = buffers.remove(&buffer_id) {
             let size = buffer.len();
-            self.total_allocated.fetch_sub(size as u64, Ordering::SeqCst);
+            self.total_allocated
+                .fetch_sub(size as u64, Ordering::SeqCst);
             Ok(())
         } else {
             Err(RullurError::AllocationError(format!(
@@ -65,24 +67,18 @@ impl CpuAllocator {
     pub fn get_buffer(&self, buffer_id: BufferId) -> Result<Vec<u8>> {
         let buffers = self.buffers.read();
 
-        buffers
-            .get(&buffer_id)
-            .map(|b| b.clone())
-            .ok_or_else(|| {
-                RullurError::AllocationError(format!("Buffer {:?} not found", buffer_id))
-            })
+        buffers.get(&buffer_id).map(|b| b.clone()).ok_or_else(|| {
+            RullurError::AllocationError(format!("Buffer {:?} not found", buffer_id))
+        })
     }
 
     /// Get a buffer as a mutable reference
     pub fn get_buffer_mut(&self, buffer_id: BufferId) -> Result<Vec<u8>> {
         let buffers = self.buffers.read();
 
-        buffers
-            .get(&buffer_id)
-            .map(|b| b.clone())
-            .ok_or_else(|| {
-                RullurError::AllocationError(format!("Buffer {:?} not found", buffer_id))
-            })
+        buffers.get(&buffer_id).map(|b| b.clone()).ok_or_else(|| {
+            RullurError::AllocationError(format!("Buffer {:?} not found", buffer_id))
+        })
     }
 
     /// Update a buffer's contents

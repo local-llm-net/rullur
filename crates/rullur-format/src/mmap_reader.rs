@@ -1,11 +1,11 @@
 //! Memory-mapped reader for zero-copy .rullur access
 
-use std::fs::File;
-use std::path::Path;
-use std::marker::PhantomData;
-use memmap2::Mmap;
 use crate::format::*;
-use crate::{Result, Error};
+use crate::{Error, Result};
+use memmap2::Mmap;
+use std::fs::File;
+use std::marker::PhantomData;
+use std::path::Path;
 
 /// Memory-mapped reader for zero-copy access to .rullur files
 pub struct MmapRullurReader {
@@ -39,8 +39,7 @@ impl MmapRullurReader {
 
         // Read archive size
         let archive_size = u64::from_le_bytes([
-            mmap[12], mmap[13], mmap[14], mmap[15],
-            mmap[16], mmap[17], mmap[18], mmap[19],
+            mmap[12], mmap[13], mmap[14], mmap[15], mmap[16], mmap[17], mmap[18], mmap[19],
         ]) as usize;
 
         // Calculate archive offset with alignment padding
@@ -63,22 +62,22 @@ impl MmapRullurReader {
 
     /// Get the archived metadata (zero-copy)
     pub fn metadata(&self) -> &rkyv::Archived<RullurMetadata> {
-        let archive_bytes = &self.mmap[self.archive_offset..self.archive_offset + self.archive_size];
-        let archive = unsafe {
-            rkyv::archived_root::<RullurArchive>(archive_bytes)
-        };
+        let archive_bytes =
+            &self.mmap[self.archive_offset..self.archive_offset + self.archive_size];
+        let archive = unsafe { rkyv::archived_root::<RullurArchive>(archive_bytes) };
         &archive.metadata
     }
 
     /// Get a zero-copy view of a tensor by name
     pub fn get_tensor(&self, name: &str) -> Result<TensorView<'_>> {
         let hash = hash_name(name);
-        let archive_bytes = &self.mmap[self.archive_offset..self.archive_offset + self.archive_size];
-        let archive = unsafe {
-            rkyv::archived_root::<RullurArchive>(archive_bytes)
-        };
+        let archive_bytes =
+            &self.mmap[self.archive_offset..self.archive_offset + self.archive_size];
+        let archive = unsafe { rkyv::archived_root::<RullurArchive>(archive_bytes) };
 
-        let idx = archive.tensor_index.get(&hash)
+        let idx = archive
+            .tensor_index
+            .get(&hash)
             .ok_or_else(|| Error::TensorNotFound(name.to_string()))?;
 
         let tensor_metadata = &archive.tensors[*idx as usize];
@@ -105,12 +104,13 @@ impl MmapRullurReader {
 
     /// Get a tensor by hash (faster if hash is precomputed)
     pub fn get_tensor_by_hash(&self, hash: u64) -> Result<TensorView<'_>> {
-        let archive_bytes = &self.mmap[self.archive_offset..self.archive_offset + self.archive_size];
-        let archive = unsafe {
-            rkyv::archived_root::<RullurArchive>(archive_bytes)
-        };
+        let archive_bytes =
+            &self.mmap[self.archive_offset..self.archive_offset + self.archive_size];
+        let archive = unsafe { rkyv::archived_root::<RullurArchive>(archive_bytes) };
 
-        let idx = archive.tensor_index.get(&hash)
+        let idx = archive
+            .tensor_index
+            .get(&hash)
             .ok_or_else(|| Error::TensorNotFound(format!("{:x}", hash)))?;
 
         let tensor_metadata = &archive.tensors[*idx as usize];
@@ -127,20 +127,20 @@ impl MmapRullurReader {
 
     /// Get the number of tensors
     pub fn tensor_count(&self) -> usize {
-        let archive_bytes = &self.mmap[self.archive_offset..self.archive_offset + self.archive_size];
-        let archive = unsafe {
-            rkyv::archived_root::<RullurArchive>(archive_bytes)
-        };
+        let archive_bytes =
+            &self.mmap[self.archive_offset..self.archive_offset + self.archive_size];
+        let archive = unsafe { rkyv::archived_root::<RullurArchive>(archive_bytes) };
         archive.tensors.len()
     }
 
     /// Get all tensor names
     pub fn tensor_names(&self) -> Vec<String> {
-        let archive_bytes = &self.mmap[self.archive_offset..self.archive_offset + self.archive_size];
-        let archive = unsafe {
-            rkyv::archived_root::<RullurArchive>(archive_bytes)
-        };
-        archive.tensors.iter()
+        let archive_bytes =
+            &self.mmap[self.archive_offset..self.archive_offset + self.archive_size];
+        let archive = unsafe { rkyv::archived_root::<RullurArchive>(archive_bytes) };
+        archive
+            .tensors
+            .iter()
             .map(|t| t.name.as_str().to_string())
             .collect()
     }
@@ -173,6 +173,8 @@ impl<'a> TensorView<'a> {
             rkyv::Archived::<DataType>::INT8 => DataType::INT8,
             rkyv::Archived::<DataType>::INT4 => DataType::INT4,
             rkyv::Archived::<DataType>::NF4 => DataType::NF4,
+            rkyv::Archived::<DataType>::TQ4 => DataType::TQ4,
+            rkyv::Archived::<DataType>::TQ3 => DataType::TQ3,
         }
     }
 
@@ -182,10 +184,7 @@ impl<'a> TensorView<'a> {
             return Err(Error::Other("Tensor is not F32".to_string()));
         }
         Ok(unsafe {
-            std::slice::from_raw_parts(
-                self.data.as_ptr() as *const f32,
-                self.data.len() / 4,
-            )
+            std::slice::from_raw_parts(self.data.as_ptr() as *const f32, self.data.len() / 4)
         })
     }
 
@@ -194,12 +193,7 @@ impl<'a> TensorView<'a> {
         if self.dtype() != DataType::INT8 {
             return Err(Error::Other("Tensor is not INT8".to_string()));
         }
-        Ok(unsafe {
-            std::slice::from_raw_parts(
-                self.data.as_ptr() as *const i8,
-                self.data.len(),
-            )
-        })
+        Ok(unsafe { std::slice::from_raw_parts(self.data.as_ptr() as *const i8, self.data.len()) })
     }
 
     /// Get size in bytes
@@ -247,7 +241,9 @@ mod tests {
             writer.set_metadata(metadata).unwrap();
 
             let data: Vec<u8> = (0..40).map(|i| i as u8).collect();
-            writer.add_tensor("test", &data, &[10], DataType::F32).unwrap();
+            writer
+                .add_tensor("test", &data, &[10], DataType::F32)
+                .unwrap();
             writer.finalize().unwrap();
         }
 
@@ -288,11 +284,11 @@ mod tests {
 
             // Create float data
             let floats: Vec<f32> = (0..10).map(|i| i as f32).collect();
-            let bytes: Vec<u8> = floats.iter()
-                .flat_map(|&f| f.to_le_bytes())
-                .collect();
+            let bytes: Vec<u8> = floats.iter().flat_map(|&f| f.to_le_bytes()).collect();
 
-            writer.add_tensor("floats", &bytes, &[10], DataType::F32).unwrap();
+            writer
+                .add_tensor("floats", &bytes, &[10], DataType::F32)
+                .unwrap();
             writer.finalize().unwrap();
         }
 

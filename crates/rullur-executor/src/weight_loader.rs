@@ -24,7 +24,8 @@ impl WeightLoader {
         session: &Arc<InferenceSession>,
         weights: &ModelWeights,
     ) -> Result<LoadStats> {
-        let weight_names = LlamaWeightNames::new(self.metadata.num_layers);
+        let weight_names =
+            LlamaWeightNames::new(self.metadata.num_layers, self.metadata.tie_word_embeddings);
         let weight_data = weight_names.extract_weights(weights);
 
         let mut loaded_count = 0;
@@ -34,15 +35,13 @@ impl WeightLoader {
         // Input index 0 is token_ids, weights start at index 1
         for (idx, weight_bytes_opt) in weight_data.iter().enumerate() {
             match weight_bytes_opt {
-                Some(weight_bytes) => {
-                    match session.set_input(idx + 1, weight_bytes) {
-                        Ok(_) => loaded_count += 1,
-                        Err(e) => {
-                            eprintln!("Warning: Failed to set weight {}: {}", idx, e);
-                            error_count += 1;
-                        }
+                Some(weight_bytes) => match session.set_input(idx + 1, weight_bytes) {
+                    Ok(_) => loaded_count += 1,
+                    Err(e) => {
+                        eprintln!("Warning: Failed to set weight {}: {}", idx, e);
+                        error_count += 1;
                     }
-                }
+                },
                 None => {
                     missing_count += 1;
                     if missing_count <= 5 {
@@ -76,11 +75,9 @@ impl WeightLoader {
     }
 
     /// Create dummy weights for testing (small random values)
-    pub fn create_dummy_weights(
-        &self,
-        session: &Arc<InferenceSession>,
-    ) -> Result<LoadStats> {
-        let weight_names = LlamaWeightNames::new(self.metadata.num_layers);
+    pub fn create_dummy_weights(&self, session: &Arc<InferenceSession>) -> Result<LoadStats> {
+        let weight_names =
+            LlamaWeightNames::new(self.metadata.num_layers, self.metadata.tie_word_embeddings);
         let total = weight_names.all_names().len();
 
         let mut loaded_count = 0;
@@ -89,13 +86,8 @@ impl WeightLoader {
         for idx in 0..total {
             // Use small values for stability
             let size = 1024; // Dummy size, real would be from shapes
-            let dummy_data: Vec<f32> = (0..size)
-                .map(|i| ((i as f32 * 0.01) % 1.0) * 0.1)
-                .collect();
-            let bytes: Vec<u8> = dummy_data
-                .iter()
-                .flat_map(|&f| f.to_le_bytes())
-                .collect();
+            let dummy_data: Vec<f32> = (0..size).map(|i| ((i as f32 * 0.01) % 1.0) * 0.1).collect();
+            let bytes: Vec<u8> = dummy_data.iter().flat_map(|&f| f.to_le_bytes()).collect();
 
             match session.set_input(idx + 1, &bytes) {
                 Ok(_) => loaded_count += 1,

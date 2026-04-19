@@ -239,8 +239,11 @@ mod tests {
         #[cfg(target_arch = "x86_64")]
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
             unsafe {
-                let a = Array2::from_shape_vec((32, 32), (0..1024).map(|i| i as f32).collect()).unwrap();
-                let b = Array2::from_shape_vec((32, 32), (0..1024).map(|i| (i + 1) as f32).collect()).unwrap();
+                let a = Array2::from_shape_vec((32, 32), (0..1024).map(|i| i as f32).collect())
+                    .unwrap();
+                let b =
+                    Array2::from_shape_vec((32, 32), (0..1024).map(|i| (i + 1) as f32).collect())
+                        .unwrap();
                 let mut c = Array2::zeros((32, 32));
 
                 gemm_f32_avx2(a.view(), b.view(), c.view_mut(), 1.0, 0.0);
@@ -257,7 +260,9 @@ mod tests {
         #[cfg(target_arch = "x86_64")]
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
             unsafe {
-                let x = Array2::from_shape_vec((4, 64), (0..256).map(|i| i as f32 / 10.0).collect()).unwrap();
+                let x =
+                    Array2::from_shape_vec((4, 64), (0..256).map(|i| i as f32 / 10.0).collect())
+                        .unwrap();
                 let result = rmsnorm_f32_avx2(x.view(), 1e-6);
 
                 assert_eq!(result.dim(), (4, 64));

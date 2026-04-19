@@ -25,11 +25,7 @@ use ndarray::{ArrayView2, ArrayViewMut2};
 /// * `gate` - Gate projection output [batch, intermediate_size]
 /// * `up` - Up projection output [batch, intermediate_size]
 /// * `output` - Output tensor [batch, intermediate_size]
-pub fn swiglu_f32(
-    gate: ArrayView2<f32>,
-    up: ArrayView2<f32>,
-    mut output: ArrayViewMut2<f32>,
-) {
+pub fn swiglu_f32(gate: ArrayView2<f32>, up: ArrayView2<f32>, mut output: ArrayViewMut2<f32>) {
     let (batch, hidden) = gate.dim();
     assert_eq!(up.dim(), (batch, hidden));
     assert_eq!(output.dim(), (batch, hidden));
@@ -59,11 +55,7 @@ fn silu(x: f32) -> f32 {
 }
 
 /// Scalar SwiGLU implementation
-fn swiglu_scalar(
-    gate: ArrayView2<f32>,
-    up: ArrayView2<f32>,
-    mut output: ArrayViewMut2<f32>,
-) {
+fn swiglu_scalar(gate: ArrayView2<f32>, up: ArrayView2<f32>, mut output: ArrayViewMut2<f32>) {
     let (batch, hidden) = gate.dim();
 
     for i in 0..batch {
@@ -76,11 +68,7 @@ fn swiglu_scalar(
 /// AVX2 optimized SwiGLU
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2", enable = "fma")]
-unsafe fn swiglu_avx2(
-    gate: ArrayView2<f32>,
-    up: ArrayView2<f32>,
-    mut output: ArrayViewMut2<f32>,
-) {
+unsafe fn swiglu_avx2(gate: ArrayView2<f32>, up: ArrayView2<f32>, mut output: ArrayViewMut2<f32>) {
     let (batch, hidden) = gate.dim();
 
     for i in 0..batch {
@@ -156,10 +144,10 @@ unsafe fn exp_avx2(x: __m256) -> __m256 {
     // 2^frac using polynomial approximation (order 4)
     // p(x) ≈ 2^x for x in [0, 1]
     let c0 = _mm256_set1_ps(1.0);
-    let c1 = _mm256_set1_ps(0.6931472);      // ln(2)
-    let c2 = _mm256_set1_ps(0.24022651);     // ln(2)^2 / 2
-    let c3 = _mm256_set1_ps(0.05550411);     // ln(2)^3 / 6
-    let c4 = _mm256_set1_ps(0.009618129);    // ln(2)^4 / 24
+    let c1 = _mm256_set1_ps(0.6931472); // ln(2)
+    let c2 = _mm256_set1_ps(0.24022651); // ln(2)^2 / 2
+    let c3 = _mm256_set1_ps(0.05550411); // ln(2)^3 / 6
+    let c4 = _mm256_set1_ps(0.009618129); // ln(2)^4 / 24
 
     // Horner's method: c0 + x*(c1 + x*(c2 + x*(c3 + x*c4)))
     let mut poly = _mm256_fmadd_ps(t_frac, c4, c3);
@@ -181,10 +169,7 @@ unsafe fn exp_avx2(x: __m256) -> __m256 {
 ///
 /// GELU(x) = x * Φ(x) where Φ is the standard normal CDF
 /// Fast approximation: GELU(x) ≈ 0.5 * x * (1 + tanh(sqrt(2/π) * (x + 0.044715 * x^3)))
-pub fn gelu_f32(
-    input: ArrayView2<f32>,
-    mut output: ArrayViewMut2<f32>,
-) {
+pub fn gelu_f32(input: ArrayView2<f32>, mut output: ArrayViewMut2<f32>) {
     let (batch, hidden) = input.dim();
     assert_eq!(output.dim(), (batch, hidden));
 
@@ -211,10 +196,7 @@ fn gelu_scalar_val(x: f32) -> f32 {
     0.5 * x * (1.0 + inner.tanh())
 }
 
-fn gelu_scalar(
-    input: ArrayView2<f32>,
-    mut output: ArrayViewMut2<f32>,
-) {
+fn gelu_scalar(input: ArrayView2<f32>, mut output: ArrayViewMut2<f32>) {
     let (batch, hidden) = input.dim();
     for i in 0..batch {
         for j in 0..hidden {
@@ -225,10 +207,7 @@ fn gelu_scalar(
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2", enable = "fma")]
-unsafe fn gelu_avx2(
-    input: ArrayView2<f32>,
-    mut output: ArrayViewMut2<f32>,
-) {
+unsafe fn gelu_avx2(input: ArrayView2<f32>, mut output: ArrayViewMut2<f32>) {
     let (batch, hidden) = input.dim();
 
     let sqrt_2_over_pi = _mm256_set1_ps(0.7978845608);
@@ -246,15 +225,13 @@ unsafe fn gelu_avx2(
             let x3 = _mm256_mul_ps(x2, x);
 
             // inner = sqrt(2/π) * (x + 0.044715 * x^3)
-            let inner = _mm256_mul_ps(sqrt_2_over_pi,
-                _mm256_fmadd_ps(coef, x3, x));
+            let inner = _mm256_mul_ps(sqrt_2_over_pi, _mm256_fmadd_ps(coef, x3, x));
 
             // tanh approximation using exp
             let tanh_inner = tanh_avx2(inner);
 
             // 0.5 * x * (1 + tanh(inner))
-            let result = _mm256_mul_ps(half,
-                _mm256_mul_ps(x, _mm256_add_ps(one, tanh_inner)));
+            let result = _mm256_mul_ps(half, _mm256_mul_ps(x, _mm256_add_ps(one, tanh_inner)));
 
             _mm256_storeu_ps(&mut output[[i, j]] as *mut f32, result);
             j += 8;
@@ -288,8 +265,8 @@ unsafe fn tanh_avx2(x: __m256) -> __m256 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::Array2;
     use approx::assert_relative_eq;
+    use ndarray::Array2;
 
     #[test]
     fn test_silu_basic() {
@@ -301,15 +278,11 @@ mod tests {
 
     #[test]
     fn test_swiglu_basic() {
-        let gate = Array2::from_shape_vec((2, 4), vec![
-            0.0, 1.0, 2.0, -1.0,
-            0.5, -0.5, 1.5, -1.5,
-        ]).unwrap();
+        let gate = Array2::from_shape_vec((2, 4), vec![0.0, 1.0, 2.0, -1.0, 0.5, -0.5, 1.5, -1.5])
+            .unwrap();
 
-        let up = Array2::from_shape_vec((2, 4), vec![
-            1.0, 1.0, 1.0, 1.0,
-            2.0, 2.0, 2.0, 2.0,
-        ]).unwrap();
+        let up =
+            Array2::from_shape_vec((2, 4), vec![1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0]).unwrap();
 
         let mut output = Array2::zeros((2, 4));
 
@@ -362,9 +335,7 @@ mod tests {
     #[test]
     fn test_gelu_larger() {
         let hidden = 64;
-        let input = Array2::from_shape_fn((2, hidden), |(i, j)| {
-            ((i + j) % 7) as f32 / 3.5 - 1.0
-        });
+        let input = Array2::from_shape_fn((2, hidden), |(i, j)| ((i + j) % 7) as f32 / 3.5 - 1.0);
         let mut output = Array2::zeros((2, hidden));
 
         gelu_f32(input.view(), output.view_mut());
