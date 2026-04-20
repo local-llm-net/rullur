@@ -291,4 +291,135 @@ void launch_flash_attention_fp16(
     CUDA_CHECK(cudaGetLastError());
 }
 
+__global__ void flattened_attention_gqa_fp32(
+    const float* __restrict__ Q,
+    const float* __restrict__ K,
+    const float* __restrict__ V,
+    float* __restrict__ O,
+    const int batch_size,
+    const int q_seq_len,
+    const int kv_seq_len,
+    const int num_q_heads,
+    const int num_kv_heads,
+    const int head_dim,
+    const bool causal
+) {
+    const int q_pos = blockIdx.x;
+    const int q_head = blockIdx.y;
+    const int batch_idx = blockIdx.z;
+
+    if (threadIdx.x != 0 || q_pos >= q_seq_len || q_head >= num_q_heads || batch_idx >= batch_size) {
+        return;
+    }
+
+    const int heads_per_kv = num_q_heads / num_kv_heads;
+    const int kv_head = q_head / heads_per_kv;
+    const int q_hidden = num_q_heads * head_dim;
+    const int kv_hidden = num_kv_heads * head_dim;
+    const int q_row = batch_idx * q_seq_len + q_pos;
+    const int q_base = q_row * q_hidden + q_head * head_dim;
+    const int output_base = q_base;
+    const float scale = rsqrtf((float)head_dim);
+    const int causal_limit = causal ? (kv_seq_len - q_seq_len + q_pos) : (kv_seq_len - 1);
+
+    float max_score = -INFINITY;
+    for (int kv_pos = 0; kv_pos < kv_seq_len; kv_pos++) {
+        if (causal && kv_pos > causal_limit) {
+            continue;
+        }
+
+        const int kv_row = batch_idx * kv_seq_len + kv_pos;
+        const int kv_base = kv_row * kv_hidden + kv_head * head_dim;
+
+        float score = 0.0f;
+        for (int d = 0; d < head_dim; d++) {
+            score += Q[q_base + d] * K[kv_base + d];
+        }
+        score *= scale;
+        max_score = fmaxf(max_score, score);
+    }
+
+    if (!isfinite(max_score)) {
+        for (int d = 0; d < head_dim; d++) {
+            O[output_base + d] = 0.0f;
+        }
+        return;
+    }
+
+    float denom = 0.0f;
+    for (int kv_pos = 0; kv_pos < kv_seq_len; kv_pos++) {
+        if (causal && kv_pos > causal_limit) {
+            continue;
+        }
+
+        const int kv_row = batch_idx * kv_seq_len + kv_pos;
+        const int kv_base = kv_row * kv_hidden + kv_head * head_dim;
+
+        float score = 0.0f;
+        for (int d = 0; d < head_dim; d++) {
+            score += Q[q_base + d] * K[kv_base + d];
+        }
+        score *= scale;
+        denom += expf(score - max_score);
+    }
+
+    for (int d = 0; d < head_dim; d++) {
+        O[output_base + d] = 0.0f;
+    }
+
+    for (int kv_pos = 0; kv_pos < kv_seq_len; kv_pos++) {
+        if (causal && kv_pos > causal_limit) {
+            continue;
+        }
+
+        const int kv_row = batch_idx * kv_seq_len + kv_pos;
+        const int kv_base = kv_row * kv_hidden + kv_head * head_dim;
+
+        float score = 0.0f;
+        for (int d = 0; d < head_dim; d++) {
+            score += Q[q_base + d] * K[kv_base + d];
+        }
+        score *= scale;
+
+        const float weight = expf(score - max_score) / denom;
+        for (int d = 0; d < head_dim; d++) {
+            O[output_base + d] += weight * V[kv_base + d];
+        }
+    }
+}
+
+void launch_flattened_attention_gqa_fp32(
+    const float* Q,
+    const float* K,
+    const float* V,
+    float* O,
+    int batch_size,
+    int q_seq_len,
+    int kv_seq_len,
+    int num_q_heads,
+    int num_kv_heads,
+    int head_dim,
+    bool causal,
+    cudaStream_t stream
+) {
+    dim3 grid(q_seq_len, num_q_heads, batch_size);
+    dim3 block(1);
+
+    flattened_attention_gqa_fp32<<<grid, block, 0, stream>>>(
+        Q,
+        K,
+        V,
+        O,
+        batch_size,
+        q_seq_len,
+        kv_seq_len,
+        num_q_heads,
+        num_kv_heads,
+        head_dim,
+        causal
+    );
+
+    CUDA_CHECK(cudaGetLastError());
+}
+
 } // extern "C"

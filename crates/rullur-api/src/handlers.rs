@@ -264,20 +264,13 @@ pub async fn generate(
 pub async fn create_completion_stream(
     State(state): State<AppState>,
     Json(request): Json<CompletionRequest>,
-) -> Sse<Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>>> {
+) -> ApiResult<Sse<Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>>>> {
     request.validate().ok();
 
     let prompt = match request.prompt {
         PromptInput::Single(p) => p,
         PromptInput::Multiple(prompts) => prompts.into_iter().next().unwrap_or_default(),
     };
-
-    if !state.engine.has_model() {
-        let stream = stream::iter(vec![
-            Ok(Event::default().data("[DONE]")),
-        ]);
-        return Sse::new(Box::pin(stream));
-    }
 
     let model = request.model.clone();
     let request_id = format!("cmpl-{}", Uuid::new_v4());
@@ -324,14 +317,9 @@ pub async fn create_completion_stream(
                     }
                 }
             };
-            Sse::new(Box::pin(stream))
+            Ok(Sse::new(Box::pin(stream)))
         }
-        Err(_) => {
-            let stream = stream::iter(vec![
-                Ok(Event::default().data("[DONE]")),
-            ]);
-            Sse::new(Box::pin(stream))
-        }
+        Err(err) => Err(err),
     }
 }
 
@@ -339,15 +327,8 @@ pub async fn create_completion_stream(
 pub async fn create_chat_completion_stream(
     State(state): State<AppState>,
     Json(request): Json<ChatCompletionRequest>,
-) -> Sse<Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>>> {
+) -> ApiResult<Sse<Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>>>> {
     request.validate().ok();
-
-    if !state.engine.has_model() {
-        let stream = stream::iter(vec![
-            Ok(Event::default().data("[DONE]")),
-        ]);
-        return Sse::new(Box::pin(stream));
-    }
 
     let model = request.model.clone();
     let request_id = format!("chatcmpl-{}", Uuid::new_v4());
@@ -405,13 +386,8 @@ pub async fn create_chat_completion_stream(
                     }
                 }
             };
-            Sse::new(Box::pin(stream))
+            Ok(Sse::new(Box::pin(stream)))
         }
-        Err(_) => {
-            let stream = stream::iter(vec![
-                Ok(Event::default().data("[DONE]")),
-            ]);
-            Sse::new(Box::pin(stream))
-        }
+        Err(err) => Err(err),
     }
 }

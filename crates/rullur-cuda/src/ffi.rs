@@ -54,6 +54,22 @@ extern "C" {
         stream: CudaStreamT,
     );
 
+    /// Launch correctness-first flattened attention kernel (FP32)
+    pub fn launch_flattened_attention_gqa_fp32(
+        q: *const c_float,
+        k: *const c_float,
+        v: *const c_float,
+        o: *mut c_float,
+        batch_size: c_int,
+        q_seq_len: c_int,
+        kv_seq_len: c_int,
+        num_q_heads: c_int,
+        num_kv_heads: c_int,
+        head_dim: c_int,
+        causal: bool,
+        stream: CudaStreamT,
+    );
+
     // ========================================================================
     // Fused Kernels
     // ========================================================================
@@ -90,6 +106,16 @@ extern "C" {
     pub fn launch_rmsnorm_fp32(
         input: *const c_float,
         weight: *const c_float,
+        output: *mut c_float,
+        batch_size: c_int,
+        seq_len: c_int,
+        hidden_size: c_int,
+        eps: c_float,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_rmsnorm_unweighted_fp32(
+        input: *const c_float,
         output: *mut c_float,
         batch_size: c_int,
         seq_len: c_int,
@@ -417,6 +443,36 @@ extern "C" {
         c: *mut c_void,
         ldc: c_int,
     ) -> c_int;
+
+    pub fn launch_embedding_lookup_u32_f32(
+        token_ids: *const u32,
+        embedding_table: *const c_float,
+        output: *mut c_float,
+        num_tokens: c_int,
+        vocab_size: c_int,
+        hidden_size: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_elementwise_binary_fp32(
+        a: *const c_float,
+        b: *const c_float,
+        output: *mut c_float,
+        a_rows: c_int,
+        b_rows: c_int,
+        cols: c_int,
+        op_type: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_swiglu_fp32(
+        gate: *const c_float,
+        up: *const c_float,
+        output: *mut c_float,
+        rows: c_int,
+        cols: c_int,
+        stream: CudaStreamT,
+    );
 }
 
 // CUDA constants

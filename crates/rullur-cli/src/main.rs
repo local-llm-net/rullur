@@ -129,6 +129,10 @@ enum Commands {
         /// Disable CORS
         #[arg(long)]
         no_cors: bool,
+
+        /// Explicitly allow placeholder responses when no model config is provided
+        #[arg(long)]
+        allow_placeholder: bool,
     },
 }
 
@@ -154,8 +158,8 @@ fn main() -> anyhow::Result<()> {
         Commands::Benchmark { file, iterations } => {
             commands::benchmark::run(file, iterations)
         }
-        Commands::Serve { host, port, backend, config, log_level, model, no_cors } => {
-            commands::serve::run(host, port, backend, config, log_level, model, no_cors)
+        Commands::Serve { host, port, backend, config, log_level, model, no_cors, allow_placeholder } => {
+            commands::serve::run(host, port, backend, config, log_level, model, no_cors, allow_placeholder)
         }
     }
 }

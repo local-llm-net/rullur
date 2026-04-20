@@ -123,6 +123,9 @@ pub struct ApiServerConfig {
     /// Backend to use for inference
     pub backend: BackendSelection,
 
+    /// Allow explicit placeholder responses when no model is loaded
+    pub allow_placeholder: bool,
+
     /// Security configuration
     pub security: SecurityConfig,
 }
@@ -137,6 +140,7 @@ impl Default for ApiServerConfig {
             tokenizer_path: "tokenizer.json".to_string(),
             enable_cors: true,
             backend: BackendSelection::Auto,
+            allow_placeholder: false,
             security: SecurityConfig::new(),
         }
     }
@@ -155,6 +159,7 @@ impl ApiServer {
             config.model_name.clone(),
             &config.tokenizer_path,
             config.backend,
+            config.allow_placeholder,
         )?;
 
         Ok(Self {

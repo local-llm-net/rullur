@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 rullur-core = { path = "../rullur-core" }
 rullur-micro-ops = { path = "../rullur-micro-ops" }
+rullur-cpu = { path = "../rullur-cpu" }
 thiserror = { workspace = true }
 parking_lot = { workspace = true }
 

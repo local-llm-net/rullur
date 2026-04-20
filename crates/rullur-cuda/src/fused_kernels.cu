@@ -11,6 +11,7 @@
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <cublas_v2.h>
+#include <stdint.h>
 
 #define CUDA_CHECK(call) \
     do { \
@@ -201,6 +202,126 @@ __global__ void rmsnorm_kernel_fp32(
     }
 }
 
+__global__ void rmsnorm_unweighted_kernel_fp32(
+    const float* __restrict__ input,
+    float* __restrict__ output,
+    const int batch_size,
+    const int seq_len,
+    const int hidden_size,
+    const float eps
+) {
+    const int batch_idx = blockIdx.y;
+    const int seq_idx = blockIdx.x;
+    const int tid = threadIdx.x;
+
+    __shared__ float sum_sq;
+
+    if (tid == 0) {
+        sum_sq = 0.0f;
+    }
+    __syncthreads();
+
+    const int offset = (batch_idx * seq_len + seq_idx) * hidden_size;
+    float local_sum_sq = 0.0f;
+
+    for (int i = tid; i < hidden_size; i += blockDim.x) {
+        float val = input[offset + i];
+        local_sum_sq += val * val;
+    }
+
+    for (int mask = WARP_SIZE / 2; mask > 0; mask /= 2) {
+        local_sum_sq += __shfl_xor_sync(0xffffffff, local_sum_sq, mask);
+    }
+
+    if (tid % WARP_SIZE == 0) {
+        atomicAdd(&sum_sq, local_sum_sq);
+    }
+    __syncthreads();
+
+    const float rms = sqrtf(sum_sq / hidden_size + eps);
+
+    for (int i = tid; i < hidden_size; i += blockDim.x) {
+        output[offset + i] = input[offset + i] / rms;
+    }
+}
+
+__global__ void embedding_lookup_u32_f32_kernel(
+    const uint32_t* __restrict__ token_ids,
+    const float* __restrict__ embedding_table,
+    float* __restrict__ output,
+    const int num_tokens,
+    const int vocab_size,
+    const int hidden_size
+) {
+    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    const int total = num_tokens * hidden_size;
+
+    if (idx < total) {
+        const int token_idx = idx / hidden_size;
+        const int hidden_idx = idx % hidden_size;
+        const uint32_t token_id = token_ids[token_idx];
+
+        if (token_id < static_cast<uint32_t>(vocab_size)) {
+            output[idx] = embedding_table[token_id * hidden_size + hidden_idx];
+        } else {
+            output[idx] = 0.0f;
+        }
+    }
+}
+
+__global__ void elementwise_binary_fp32_kernel(
+    const float* __restrict__ a,
+    const float* __restrict__ b,
+    float* __restrict__ output,
+    const int a_rows,
+    const int b_rows,
+    const int cols,
+    const int out_rows,
+    const int op_type
+) {
+    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    const int total = out_rows * cols;
+
+    if (idx < total) {
+        const int row = idx / cols;
+        const int col = idx % cols;
+        const int a_row = (a_rows == 1) ? 0 : row;
+        const int b_row = (b_rows == 1) ? 0 : row;
+
+        const float lhs = a[a_row * cols + col];
+        const float rhs = b[b_row * cols + col];
+
+        switch (op_type) {
+            case 0:
+                output[idx] = lhs + rhs;
+                break;
+            case 1:
+                output[idx] = lhs * rhs;
+                break;
+            default:
+                output[idx] = 0.0f;
+                break;
+        }
+    }
+}
+
+__global__ void swiglu_fp32_kernel(
+    const float* __restrict__ gate,
+    const float* __restrict__ up,
+    float* __restrict__ output,
+    const int rows,
+    const int cols
+) {
+    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    const int total = rows * cols;
+
+    if (idx < total) {
+        const float g = gate[idx];
+        const float sigmoid = 1.0f / (1.0f + expf(-g));
+        output[idx] = (g * sigmoid) * up[idx];
+    }
+}
+
 /**
  * LayerNorm kernel using Welford's algorithm
  *
@@ -387,6 +508,29 @@ void launch_rmsnorm_fp32(
     CUDA_CHECK(cudaGetLastError());
 }
 
+void launch_rmsnorm_unweighted_fp32(
+    const float* input,
+    float* output,
+    int batch_size,
+    int seq_len,
+    int hidden_size,
+    float eps,
+    cudaStream_t stream
+) {
+    dim3 grid(seq_len, batch_size);
+    dim3 block(min(hidden_size, BLOCK_SIZE));
+
+    rmsnorm_unweighted_kernel_fp32<<<grid, block, 0, stream>>>(
+        input,
+        output,
+        batch_size,
+        seq_len,
+        hidden_size,
+        eps
+    );
+    CUDA_CHECK(cudaGetLastError());
+}
+
 /**
  * LayerNorm (FP32)
  */
@@ -477,6 +621,77 @@ void gemm_bias_fp16(
         reinterpret_cast<__half*>(C),
         reinterpret_cast<const __half*>(bias),
         M, N
+    );
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void launch_embedding_lookup_u32_f32(
+    const uint32_t* token_ids,
+    const float* embedding_table,
+    float* output,
+    int num_tokens,
+    int vocab_size,
+    int hidden_size,
+    cudaStream_t stream
+) {
+    const int total = num_tokens * hidden_size;
+    const int blocks = (total + BLOCK_SIZE - 1) / BLOCK_SIZE;
+
+    embedding_lookup_u32_f32_kernel<<<blocks, BLOCK_SIZE, 0, stream>>>(
+        token_ids,
+        embedding_table,
+        output,
+        num_tokens,
+        vocab_size,
+        hidden_size
+    );
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void launch_elementwise_binary_fp32(
+    const float* a,
+    const float* b,
+    float* output,
+    int a_rows,
+    int b_rows,
+    int cols,
+    int op_type,
+    cudaStream_t stream
+) {
+    const int out_rows = (a_rows > b_rows) ? a_rows : b_rows;
+    const int total = out_rows * cols;
+    const int blocks = (total + BLOCK_SIZE - 1) / BLOCK_SIZE;
+
+    elementwise_binary_fp32_kernel<<<blocks, BLOCK_SIZE, 0, stream>>>(
+        a,
+        b,
+        output,
+        a_rows,
+        b_rows,
+        cols,
+        out_rows,
+        op_type
+    );
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void launch_swiglu_fp32(
+    const float* gate,
+    const float* up,
+    float* output,
+    int rows,
+    int cols,
+    cudaStream_t stream
+) {
+    const int total = rows * cols;
+    const int blocks = (total + BLOCK_SIZE - 1) / BLOCK_SIZE;
+
+    swiglu_fp32_kernel<<<blocks, BLOCK_SIZE, 0, stream>>>(
+        gate,
+        up,
+        output,
+        rows,
+        cols
     );
     CUDA_CHECK(cudaGetLastError());
 }

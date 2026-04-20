@@ -1,7 +1,7 @@
 //! Inference session management
 
 use parking_lot::RwLock;
-use rullur_core::{Backend, Result, TensorId, TensorShape};
+use rullur_core::{Backend, BackendType, Result, TensorId, TensorShape};
 use rullur_decomposer::ComputeGraph;
 use rullur_micro_ops::MicroOpType;
 use std::collections::HashMap;
@@ -105,6 +105,16 @@ impl InferenceSession {
     /// Get the compute graph (read access)
     pub fn graph(&self) -> parking_lot::RwLockReadGuard<'_, ComputeGraph> {
         self.graph.read()
+    }
+
+    /// Get the backend bound to this session.
+    pub fn backend(&self) -> Arc<dyn Backend> {
+        Arc::clone(self.executor.backend())
+    }
+
+    /// Get the concrete backend type used by this session.
+    pub fn backend_type(&self) -> BackendType {
+        self.executor.backend().backend_type()
     }
 
     /// Get the compute graph (write access for dynamic modifications)

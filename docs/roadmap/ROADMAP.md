@@ -3,6 +3,8 @@
 **Last Updated:** February 2026
 **Vision:** Build the fastest, most efficient LLM inference engine in Rust
 
+> Historical roadmap note: the active execution source of truth for production work is now [PRODUCTION_PLAN_SINGLE_NODE_CUDA.md](PRODUCTION_PLAN_SINGLE_NODE_CUDA.md). Use this document for historical context and longer-range direction; use the production plan and production status docs for current execution.
+
 ---
 
 ## Current Status

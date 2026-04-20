@@ -27,3 +27,9 @@ tokenizers = { workspace = true }
 rullur-cpu = { path = "../rullur-cpu" }
 rullur-distributed = { path = "../rullur-distributed" }
 criterion = { workspace = true }
+
+[features]
+default = []
+cuda = []
+rocm = []
+metal = []

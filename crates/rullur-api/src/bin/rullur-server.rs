@@ -51,9 +51,13 @@ struct Args {
 
     /// Path to model configuration file
     /// If provided, loads the model according to the config
-    /// Otherwise, runs in placeholder mode
+    /// Otherwise, requires --allow-placeholder to run without a model
     #[arg(long, short = 'c')]
     config: Option<String>,
+
+    /// Explicitly allow placeholder responses when no model config is provided
+    #[arg(long)]
+    allow_placeholder: bool,
 }
 
 #[tokio::main]
@@ -99,6 +103,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tokenizer_path: model_config.tokenizer.path.clone(),
             enable_cors: model_config.server.enable_cors,
             backend: model_config.parse_backend(),
+            allow_placeholder: false,
             security: SecurityConfig::new(),
         };
 
@@ -106,9 +111,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let server = ApiServer::with_engine(server_config, engine);
         server.run().await?;
     } else {
-        // Run in placeholder mode (no model loaded)
-        tracing::info!("Running in placeholder mode (no model config provided)");
-        tracing::info!("To load a model, use: --config /path/to/model_config.toml");
+        if !args.allow_placeholder {
+            return Err("No model config provided. Use --config to load a model or pass --allow-placeholder for explicit dev mode.".into());
+        }
+
+        tracing::warn!("Running in explicit placeholder mode (no model loaded)");
+        tracing::warn!("This mode is for development only and should not be used for production benchmarking or correctness validation");
 
         // Parse backend selection
         let backend = match args.backend.to_lowercase().as_str() {
@@ -132,6 +140,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tokenizer_path: args.tokenizer,
             enable_cors: !args.no_cors,
             backend,
+            allow_placeholder: true,
             security: SecurityConfig::new(),
         };
 

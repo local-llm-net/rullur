@@ -17,10 +17,13 @@ pub fn run(
     log_level: String,
     model: String,
     no_cors: bool,
+    allow_placeholder: bool,
 ) -> anyhow::Result<()> {
     // Build a tokio runtime for the server
     let rt = tokio::runtime::Runtime::new()?;
-    rt.block_on(async move { run_server(host, port, backend, config, log_level, model, no_cors).await })
+    rt.block_on(async move {
+        run_server(host, port, backend, config, log_level, model, no_cors, allow_placeholder).await
+    })
 }
 
 async fn run_server(
@@ -31,6 +34,7 @@ async fn run_server(
     log_level: String,
     model: String,
     no_cors: bool,
+    allow_placeholder: bool,
 ) -> anyhow::Result<()> {
     // Initialize tracing
     let log_level_filter = log_level.parse().unwrap_or(tracing::Level::INFO);
@@ -65,6 +69,7 @@ async fn run_server(
             tokenizer_path: model_config.tokenizer.path.clone(),
             enable_cors: model_config.server.enable_cors,
             backend: model_config.parse_backend(),
+            allow_placeholder: false,
             security: SecurityConfig::new(),
         };
 
@@ -73,9 +78,14 @@ async fn run_server(
         server.run().await
             .map_err(|e| anyhow::anyhow!("Server error: {}", e))?;
     } else {
-        // Run in placeholder mode (no model loaded)
-        tracing::info!("Running in placeholder mode (no model config provided)");
-        tracing::info!("To load a model, use: rullur serve --config /path/to/model_config.toml");
+        if !allow_placeholder {
+            return Err(anyhow::anyhow!(
+                "No model config provided. Use --config to load a model or pass --allow-placeholder for explicit dev mode."
+            ));
+        }
+
+        tracing::warn!("Running in explicit placeholder mode (no model loaded)");
+        tracing::warn!("This mode is for development only and should not be used for production benchmarking or correctness validation");
 
         // Parse backend selection
         let backend_selection = match backend.to_lowercase().as_str() {
@@ -99,6 +109,7 @@ async fn run_server(
             tokenizer_path: "tokenizer.json".to_string(),
             enable_cors: !no_cors,
             backend: backend_selection,
+            allow_placeholder: true,
             security: SecurityConfig::new(),
         };
 

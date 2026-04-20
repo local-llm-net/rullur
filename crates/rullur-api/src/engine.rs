@@ -5,7 +5,7 @@
 
 use crate::errors::{ApiError, ApiResult};
 use crate::models::{GenerateOutput, SamplingParams};
-use rullur_core::Backend;
+use rullur_core::{Backend, BackendType};
 use rullur_cpu::CpuBackend;
 use rullur_executor::{
     InferenceSession, PagedKVCache, ServingConfig,
@@ -757,6 +757,7 @@ pub struct InferenceEngine {
     tokenizer: Arc<tokenizers::Tokenizer>,
     backend: Arc<dyn Backend>,
     backend_type: BackendSelection,
+    allow_placeholder: bool,
     stats: parking_lot::RwLock<EngineStats>,
     vocab_size: usize,
     eos_token_id: u32,
@@ -801,6 +802,7 @@ impl InferenceEngine {
         model_name: String,
         tokenizer_path: &str,
         backend_type: BackendSelection,
+        allow_placeholder: bool,
     ) -> ApiResult<Self> {
         let tokenizer_raw = Tokenizer::from_file(tokenizer_path)
             .map_err(|e| ApiError::Internal(format!("Failed to load tokenizer: {}", e)))?;
@@ -815,6 +817,7 @@ impl InferenceEngine {
             tokenizer,
             backend,
             backend_type,
+            allow_placeholder,
             stats: parking_lot::RwLock::new(EngineStats::default()),
             vocab_size,
             eos_token_id,
@@ -839,8 +842,8 @@ impl InferenceEngine {
         // Use eos_token_id from config if provided, otherwise fall back to tokenizer lookup
         let eos_token_id = eos_token_id_override
             .unwrap_or_else(|| tokenizer_raw.token_to_id("</s>").unwrap_or(0));
-        let backend = Arc::new(CpuBackend::new()) as Arc<dyn Backend>;
-        let backend_type = BackendSelection::Cpu;
+        let backend = session.backend();
+        let backend_type = map_backend_selection(session.backend_type());
 
         // Derive model config from the compute graph
         let num_layers = Self::infer_num_layers(&session);
@@ -901,6 +904,7 @@ impl InferenceEngine {
             tokenizer,
             backend,
             backend_type,
+            allow_placeholder: false,
             stats: parking_lot::RwLock::new(EngineStats::default()),
             vocab_size,
             eos_token_id,
@@ -1065,7 +1069,7 @@ impl InferenceEngine {
             #[cfg(feature = "cuda")]
             BackendSelection::Cuda => {
                 use rullur_cuda::CudaBackend;
-                CudaBackend::new()
+                CudaBackend::new(0)
                     .map(|b| Arc::new(b) as Arc<dyn Backend>)
                     .map_err(|e| ApiError::Internal(format!("Failed to create CUDA backend: {}", e)))
             }
@@ -1078,8 +1082,8 @@ impl InferenceEngine {
                 #[cfg(feature = "cuda")]
                 {
                     use rullur_cuda::CudaBackend;
-                    if let Ok(cuda_backend) = CudaBackend::new() {
-                        tracing::info!("Using CUDA backend");
+                    if let Ok(cuda_backend) = CudaBackend::new(0) {
+                        tracing::info!("Using CUDA backend with temporary CPU execution bridge");
                         return Ok(Arc::new(cuda_backend) as Arc<dyn Backend>);
                     }
                 }
@@ -1115,6 +1119,12 @@ impl InferenceEngine {
         let prompt_len = prompt_tokens.len();
 
         if !self.has_model() {
+            if !self.allow_placeholder {
+                return Err(ApiError::ServiceUnavailable(
+                    "No model is loaded; start the server with a model config or explicitly enable placeholder mode".to_string(),
+                ));
+            }
+
             let generated_text = format!("[Placeholder] {}", prompt);
             let generated_encoding = self.tokenizer
                 .encode(generated_text.as_str(), false)
@@ -1206,6 +1216,12 @@ impl InferenceEngine {
         let prompt_tokens: Vec<u32> = encoding.get_ids().to_vec();
 
         if !self.has_model() {
+            if !self.allow_placeholder {
+                return Err(ApiError::ServiceUnavailable(
+                    "No model is loaded; start the server with a model config or explicitly enable placeholder mode".to_string(),
+                ));
+            }
+
             let (tx, rx) = mpsc::channel(32);
             let placeholder_text = format!("[Placeholder streaming] {}", prompt);
             let tokenizer = self.tokenizer.clone();
@@ -1362,6 +1378,46 @@ impl InferenceEngine {
     /// Returns None if no session is available.
     pub fn create_serving_engine(&self) -> Option<Arc<ServingEngine<SessionBackedModel>>> {
         self.serving_engine.clone()
+    }
+}
+
+fn map_backend_selection(backend_type: BackendType) -> BackendSelection {
+    if backend_type.is_cuda() {
+        #[cfg(feature = "cuda")]
+        {
+            return BackendSelection::Cuda;
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            return BackendSelection::Auto;
+        }
+    }
+
+    if backend_type.is_rocm() {
+        #[cfg(feature = "rocm")]
+        {
+            return BackendSelection::Rocm;
+        }
+        #[cfg(not(feature = "rocm"))]
+        {
+            return BackendSelection::Auto;
+        }
+    }
+
+    if backend_type.is_metal() {
+        #[cfg(feature = "metal")]
+        {
+            return BackendSelection::Metal;
+        }
+        #[cfg(not(feature = "metal"))]
+        {
+            return BackendSelection::Auto;
+        }
+    }
+
+    match backend_type {
+        BackendType::Cpu => BackendSelection::Cpu,
+        _ => BackendSelection::Auto,
     }
 }
 

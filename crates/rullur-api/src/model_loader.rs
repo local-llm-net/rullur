@@ -752,7 +752,7 @@ pub fn create_backend_from_type(backend_type: BackendSelection) -> ApiResult<Arc
         #[cfg(feature = "cuda")]
         BackendSelection::Cuda => {
             use rullur_cuda::CudaBackend;
-            CudaBackend::new()
+            CudaBackend::new(0)
                 .map(|b| Arc::new(b) as Arc<dyn Backend>)
                 .map_err(|e| ApiError::Internal(format!("Failed to create CUDA backend: {}", e)))
         }
@@ -765,8 +765,8 @@ pub fn create_backend_from_type(backend_type: BackendSelection) -> ApiResult<Arc
             #[cfg(feature = "cuda")]
             {
                 use rullur_cuda::CudaBackend;
-                if let Ok(cuda_backend) = CudaBackend::new() {
-                    tracing::info!("Using CUDA backend");
+                if let Ok(cuda_backend) = CudaBackend::new(0) {
+                    tracing::info!("Using CUDA backend with temporary CPU execution bridge");
                     return Ok(Arc::new(cuda_backend) as Arc<dyn Backend>);
                 }
             }
