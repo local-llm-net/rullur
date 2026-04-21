@@ -1,0 +1,68 @@
+name: Release Lane
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 0.2.0)"
+        required: true
+        type: string
+
+jobs:
+  release-gate:
+    name: Release gate validation (GPU)
+    runs-on: [self-hosted, gpu]
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting
+        run: cargo fmt --check --all
+
+      - name: Run Clippy
+        run: cargo clippy --workspace -- -D warnings
+
+      - name: Check workspace compilation
+        run: cargo check --workspace
+
+      - name: Run full workspace tests (including CUDA)
+        run: cargo test --workspace --features cuda
+
+      - name: Run compat live test against live CUDA server
+        run: cargo test -p rullur-api --test compat_live_test
+
+      - name: Run serving benchmark
+        run: cargo run -p rullur-bench -- serving-benchmark --output results.json
+
+      # TODO: Compare results.json against stored baseline and fail if >5%
+      # regression on any metric.
+      - name: Benchmark regression check (placeholder)
+        run: |
+          echo "Benchmark results recorded in results.json"
+          echo "TODO: implement baseline comparison with 5% regression threshold"
+
+      # TODO: Validate all items from RELEASE_CHECKLIST.md once that
+      # document exists and the checklist criteria are defined.
+      - name: Release gate checklist validation (placeholder)
+        run: |
+          echo "Release version: ${{ inputs.version }}"
+          echo "TODO: implement release gate checklist validation per RELEASE_CHECKLIST.md"
+
+      - name: Tag benchmark results with release version
+        run: |
+          mv results.json "results-${{ inputs.version }}.json"
+          echo "Benchmark results tagged as results-${{ inputs.version }}.json"
+
+      # TODO: Build release binaries for all target platforms once
+      # the packaging configuration is established.
+      - name: Build release binaries (placeholder)
+        run: |
+          echo "TODO: implement cross-platform release binary builds"
+          cargo build --release --workspace

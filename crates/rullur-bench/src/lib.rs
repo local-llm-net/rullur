@@ -17,6 +17,7 @@ pub mod reporting;
 pub mod profiling;
 pub mod real_workload;
 pub mod runner;
+pub mod output_schema;
 
 use serde::{Deserialize, Serialize};
 
@@ -92,6 +93,10 @@ pub struct BenchmarkComparison {
     pub tpot_speedup: f64,
     pub throughput_improvement: f64,
     pub memory_ratio: f64,  // < 1.0 means candidate uses less memory
+    /// Whether the baseline data is estimated (not measured).
+    /// Estimated baselines are directional references only and NOT suitable
+    /// for production performance claims.
+    pub baseline_estimated: bool,
 }
 
 impl BenchmarkComparison {
@@ -103,6 +108,20 @@ impl BenchmarkComparison {
             tpot_speedup: baseline.time_per_output_token_ms / candidate.time_per_output_token_ms,
             throughput_improvement: candidate.throughput_tokens_per_sec / baseline.throughput_tokens_per_sec,
             memory_ratio: candidate.memory_usage_mb / baseline.memory_usage_mb,
+            baseline_estimated: false,
+        }
+    }
+
+    /// Create a comparison with explicit baseline source tracking.
+    pub fn with_baseline_source(baseline: &BenchmarkResult, candidate: &BenchmarkResult, estimated: bool) -> Self {
+        Self {
+            baseline_name: baseline.name.clone(),
+            candidate_name: candidate.name.clone(),
+            ttft_speedup: baseline.time_to_first_token_ms / candidate.time_to_first_token_ms,
+            tpot_speedup: baseline.time_per_output_token_ms / candidate.time_per_output_token_ms,
+            throughput_improvement: candidate.throughput_tokens_per_sec / baseline.throughput_tokens_per_sec,
+            memory_ratio: candidate.memory_usage_mb / baseline.memory_usage_mb,
+            baseline_estimated: estimated,
         }
     }
 

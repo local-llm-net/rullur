@@ -184,6 +184,21 @@ impl CompletionRequest {
 
         Ok(())
     }
+
+    /// Build a constraint from the request's regex/json_schema fields
+    pub fn build_constraint(&self, _vocab: &rullur_executor::Vocabulary) -> Option<rullur_executor::ConstraintType> {
+        if let Some(ref regex_pattern) = self.regex {
+            if let Ok(regex) = regex::Regex::new(regex_pattern) {
+                return Some(rullur_executor::ConstraintType::Regex(
+                    std::sync::Arc::new(regex),
+                ));
+            }
+        }
+        if let Some(ref schema) = self.json_schema {
+            return Some(rullur_executor::ConstraintType::JsonSchema(schema.clone()));
+        }
+        None
+    }
 }
 
 /// OpenAI-compatible completion response
@@ -336,6 +351,21 @@ impl ChatCompletionRequest {
 
         Ok(())
     }
+
+    /// Build a constraint from the request's regex/json_schema fields
+    pub fn build_constraint(&self, _vocab: &rullur_executor::Vocabulary) -> Option<rullur_executor::ConstraintType> {
+        if let Some(ref regex_pattern) = self.regex {
+            if let Ok(regex) = regex::Regex::new(regex_pattern) {
+                return Some(rullur_executor::ConstraintType::Regex(
+                    std::sync::Arc::new(regex),
+                ));
+            }
+        }
+        if let Some(ref schema) = self.json_schema {
+            return Some(rullur_executor::ConstraintType::JsonSchema(schema.clone()));
+        }
+        None
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -430,6 +460,28 @@ pub struct SamplingParams {
 
     #[serde(default)]
     pub logprobs: Option<usize>,
+
+    /// Constraint for structured generation (derived from regex/json_schema fields)
+    #[serde(skip)]
+    pub constraint: Option<rullur_executor::ConstraintType>,
+}
+
+impl Default for SamplingParams {
+    fn default() -> Self {
+        Self {
+            max_tokens: default_max_tokens(),
+            temperature: default_temperature(),
+            top_p: default_top_p(),
+            top_k: None,
+            n: default_n(),
+            best_of: None,
+            use_beam_search: false,
+            stop: None,
+            ignore_eos: false,
+            logprobs: None,
+            constraint: None,
+        }
+    }
 }
 
 /// vLLM-style generate response

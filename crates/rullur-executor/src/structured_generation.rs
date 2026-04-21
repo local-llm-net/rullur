@@ -19,6 +19,12 @@ pub enum ConstraintType {
     /// Generate valid JSON matching a schema
     JsonSchema(JsonValue),
 
+    /// Generate one of a fixed set of choices
+    Choice(Vec<String>),
+
+    /// Grammar-based generation (EBNF) — stub for v1
+    Grammar(String),
+
     /// Custom validator function
     Custom(Arc<dyn Fn(&str) -> bool + Send + Sync>),
 
@@ -31,6 +37,8 @@ impl std::fmt::Debug for ConstraintType {
         match self {
             Self::Regex(r) => write!(f, "Regex({})", r.as_str()),
             Self::JsonSchema(_) => write!(f, "JsonSchema(...)"),
+            Self::Choice(choices) => write!(f, "Choice({:?})", choices),
+            Self::Grammar(_) => write!(f, "Grammar(...)"),
             Self::Custom(_) => write!(f, "Custom(...)"),
             Self::None => write!(f, "None"),
         }
@@ -47,6 +55,52 @@ pub struct StructuredGenerator {
 
     /// Maximum retries for finding valid tokens
     max_retries: usize,
+}
+
+/// Token mask for constrained decoding — composable restriction on allowed tokens
+#[derive(Debug, Clone)]
+pub struct TokenMask {
+    /// Allowed token IDs
+    pub allowed_tokens: HashSet<u32>,
+
+    /// Whether mask is restrictive (true) or permissive (false)
+    pub is_restrictive: bool,
+}
+
+impl TokenMask {
+    /// Create a mask that allows all tokens up to `vocab_size`
+    pub fn new_allow_all(vocab_size: usize) -> Self {
+        Self {
+            allowed_tokens: (0..vocab_size as u32).collect(),
+            is_restrictive: false,
+        }
+    }
+
+    /// Create a restrictive mask allowing only the given token IDs
+    pub fn new_restrict(allowed: Vec<u32>) -> Self {
+        Self {
+            allowed_tokens: allowed.into_iter().collect(),
+            is_restrictive: true,
+        }
+    }
+
+    /// Check whether a specific token is allowed
+    pub fn is_allowed(&self, token_id: u32) -> bool {
+        self.allowed_tokens.contains(&token_id)
+    }
+
+    /// Intersect two masks — only tokens allowed by both are kept
+    pub fn intersect(&self, other: &TokenMask) -> TokenMask {
+        let allowed: HashSet<u32> = self
+            .allowed_tokens
+            .intersection(&other.allowed_tokens)
+            .copied()
+            .collect();
+        TokenMask {
+            allowed_tokens: allowed,
+            is_restrictive: self.is_restrictive || other.is_restrictive,
+        }
+    }
 }
 
 /// Simplified vocabulary interface for token validation
@@ -118,9 +172,53 @@ impl StructuredGenerator {
         match &self.constraint {
             ConstraintType::Regex(regex) => self.get_regex_valid_tokens(regex, partial),
             ConstraintType::JsonSchema(schema) => self.get_json_valid_tokens(schema, partial),
+            ConstraintType::Choice(choices) => self.get_choice_valid_tokens(choices, partial),
+            ConstraintType::Grammar(grammar) => self.get_grammar_valid_tokens(grammar, partial),
             ConstraintType::Custom(validator) => self.get_custom_valid_tokens(validator, partial),
             ConstraintType::None => (0..self.vocab.size() as u32).collect(),
         }
+    }
+
+    /// Get a TokenMask for the current partial output
+    pub fn get_token_mask(&self, partial: &str) -> TokenMask {
+        let valid = self.get_valid_tokens(partial);
+        TokenMask::new_restrict(valid)
+    }
+
+    /// Get tokens valid for choice constraint
+    fn get_choice_valid_tokens(&self, choices: &[String], partial: &str) -> Vec<u32> {
+        let mut allowed = Vec::new();
+
+        for choice in choices {
+            if choice.starts_with(partial) {
+                let remaining = &choice[partial.len()..];
+                if let Some(next_char) = remaining.chars().next() {
+                    for token_id in 0..self.vocab.size() as u32 {
+                        if let Some(token_str) = self.vocab.id_to_str(token_id) {
+                            if token_str.starts_with(next_char) {
+                                allowed.push(token_id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if allowed.is_empty() {
+            // No valid choices remain, allow EOS
+            allowed.push(0);
+        }
+
+        allowed.sort_unstable();
+        allowed.dedup();
+        allowed
+    }
+
+    /// Get tokens valid for grammar constraint — stub for v1
+    fn get_grammar_valid_tokens(&self, _grammar: &str, _partial: &str) -> Vec<u32> {
+        // TODO: Implement EBNF grammar-based masking for v2
+        // For v1, grammar constraint is a stub that allows all tokens
+        (0..self.vocab.size() as u32).collect()
     }
 
     /// Get tokens valid for regex constraint
@@ -360,6 +458,14 @@ impl StructuredGenerator {
                     false
                 }
             }
+            ConstraintType::Choice(choices) => {
+                // Complete if the output exactly matches one of the choices
+                choices.iter().any(|c| c == output)
+            }
+            ConstraintType::Grammar(_) => {
+                // TODO: Implement grammar-based completion check for v2
+                false
+            }
             ConstraintType::Custom(validator) => validator(output),
             ConstraintType::None => false, // Never automatically complete
         }
@@ -376,6 +482,95 @@ struct JsonState {
     expecting_value: bool,
     expecting_colon: bool,
     depth: i32,
+}
+
+/// Convenience wrapper for JSON-structured generation
+pub struct JsonGenerator {
+    inner: StructuredGenerator,
+}
+
+impl JsonGenerator {
+    /// Create a new JSON generator with the given schema
+    pub fn new(schema: JsonValue, vocab: Arc<Vocabulary>) -> Self {
+        Self {
+            inner: StructuredGenerator::new(ConstraintType::JsonSchema(schema), vocab),
+        }
+    }
+
+    /// Get the valid tokens for the current partial output
+    pub fn get_valid_tokens(&self, partial: &str) -> Vec<u32> {
+        self.inner.get_valid_tokens(partial)
+    }
+
+    /// Apply logit mask for the current partial output
+    pub fn apply_logit_mask(&self, logits: &mut [f32], partial: &str) {
+        self.inner.apply_logit_mask(logits, partial);
+    }
+
+    /// Check if the output is complete valid JSON
+    pub fn is_complete(&self, output: &str) -> bool {
+        self.inner.is_complete(output)
+    }
+}
+
+/// Convenience wrapper for regex-constrained generation
+pub struct RegexGenerator {
+    inner: StructuredGenerator,
+}
+
+impl RegexGenerator {
+    /// Create a new regex generator
+    pub fn new(pattern: &str, vocab: Arc<Vocabulary>) -> Result<Self, regex::Error> {
+        Ok(Self {
+            inner: StructuredGenerator::with_regex(pattern, vocab)?,
+        })
+    }
+
+    /// Get the valid tokens for the current partial output
+    pub fn get_valid_tokens(&self, partial: &str) -> Vec<u32> {
+        self.inner.get_valid_tokens(partial)
+    }
+
+    /// Apply logit mask for the current partial output
+    pub fn apply_logit_mask(&self, logits: &mut [f32], partial: &str) {
+        self.inner.apply_logit_mask(logits, partial);
+    }
+
+    /// Check if the output matches the regex
+    pub fn is_complete(&self, output: &str) -> bool {
+        self.inner.is_complete(output)
+    }
+}
+
+/// Convenience wrapper for choice-constrained generation
+pub struct ChoiceGenerator {
+    inner: StructuredGenerator,
+    choices: Vec<String>,
+}
+
+impl ChoiceGenerator {
+    /// Create a new choice generator
+    pub fn new(choices: Vec<String>, vocab: Arc<Vocabulary>) -> Self {
+        Self {
+            inner: StructuredGenerator::new(ConstraintType::Choice(choices.clone()), vocab),
+            choices,
+        }
+    }
+
+    /// Get the valid tokens for the current partial output
+    pub fn get_valid_tokens(&self, partial: &str) -> Vec<u32> {
+        self.inner.get_valid_tokens(partial)
+    }
+
+    /// Apply logit mask for the current partial output
+    pub fn apply_logit_mask(&self, logits: &mut [f32], partial: &str) {
+        self.inner.apply_logit_mask(logits, partial);
+    }
+
+    /// Check if the output exactly matches one of the choices
+    pub fn is_complete(&self, output: &str) -> bool {
+        self.choices.iter().any(|c| c == output)
+    }
 }
 
 #[cfg(test)]

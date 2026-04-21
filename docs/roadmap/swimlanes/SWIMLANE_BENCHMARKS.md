@@ -1,7 +1,7 @@
 # Swimlane: Benchmarks
 
 **Owner:** Agent C
-**Last Updated:** 2026-04-19
+**Last Updated:** 2026-04-20
 **Status:** Yellow
 
 ## Objective
@@ -26,21 +26,30 @@ Build the real benchmark and eval harness that will measure progress from this p
 
 - Defined the two hardware lanes and the benchmark policy.
 - Froze the initial benchmark scenario list in the master production plan.
+- Created `ServingBenchmarkOutput` schema in `crates/rullur-bench/src/output_schema.rs` with:
+  - `BenchmarkMetadata` (timestamp, git hash, hardware lane, GPU device, model name)
+  - `LatencyPercentiles` (p50/p95/p99 for TTFT, TPOT, e2e)
+  - `ScenarioResult` (per-scenario metrics including input/output tokens, throughput, error rate, GPU memory, cache hit ratio)
+  - `HardwareLane` enum (DatacenterA100H100, Prosumer4090L40S, Custom)
+- Created `ServingBenchmarkRunner` struct for live HTTP-based benchmarking (replaces synthetic logic).
+- Schema compiles and round-trips through JSON serialization correctly.
+- Wired `output_schema` module into `rullur-bench/src/lib.rs`.
 
 ## In Progress
 
-- Converting benchmark requirements into a concrete harness plan.
+- Replacing synthetic benchmark logic in `single_model.rs` with the real serving runner.
+- Defining the first stored baseline set for both hardware lanes.
 
 ## Current Code-Level Blockers
 
 - `crates/rullur-bench/src/single_model.rs:139-150` simulates prefill and decode with `sleep` and mock memory values instead of measuring a live serving path.
 - `crates/rullur-bench/src/single_model.rs:180-212` still uses mock iteration helpers for prefill, decode, and end-to-end benchmarks.
-- `crates/rullur-bench/src/comparison.rs` stores estimated published baselines rather than measured peer-system runs, which is useful for context but not for release evidence.
+- `crates/rullur-bench/src/comparison.rs` stores estimated published baselines rather than measured peer-system runs.
 
 ## Next 3 Tasks
 
-- Define the output schema for real serving benchmark results
-- Freeze the PR and nightly model matrix for benchmarks
+- Implement the `ServingBenchmarkRunner::run_scenario()` method that sends real HTTP requests to a live server
+- Freeze the PR and nightly model matrix for benchmarks (TinyLlama-1.1B-Chat for PR, Llama-3.1-8B-Instruct for nightly)
 - Define the first stored baseline set for both hardware lanes
 
 ## Blocked On
@@ -49,8 +58,9 @@ Build the real benchmark and eval harness that will measure progress from this p
 
 ## Evidence
 
-- Existing benchmark infrastructure exists in `rullur-bench`, but production tracking must move to real serving measurements.
-- Current benchmark code contains synthetic prefill/decode/end-to-end logic and mock memory accounting, so it cannot be used as the source of truth for production progress.
+- Output schema is defined, compiles, and round-trips correctly.
+- Existing `single_model.rs` still has synthetic logic that must be replaced.
+- `ServingBenchmarkRunner` provides the structural foundation for real HTTP-based measurements.
 
 ## Risks
 
@@ -61,3 +71,4 @@ Build the real benchmark and eval harness that will measure progress from this p
 
 - Both hardware lanes are required from day 1.
 - Real serving measurements are mandatory for production tracking.
+- `ServingBenchmarkOutput` JSON is the canonical format for stored results.

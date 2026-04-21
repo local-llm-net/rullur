@@ -258,6 +258,8 @@ impl ModelConfig {
             "cpu" => BackendSelection::Cpu,
             #[cfg(feature = "cuda")]
             "cuda" => BackendSelection::Cuda,
+            #[cfg(feature = "rocm")]
+            "rocm" => BackendSelection::Rocm,
             #[cfg(feature = "metal")]
             "metal" => BackendSelection::Metal,
             "auto" => BackendSelection::Auto,
@@ -311,6 +313,18 @@ impl ModelLoader {
         let backend_type = self.config.parse_backend();
         tracing::info!("Initializing backend: {:?}", backend_type);
         let backend = self.create_backend(backend_type)?;
+
+        // Step 3b: Initialize GPU KV cache if backend supports it
+        backend
+            .init_kv_cache(
+                metadata.num_layers,
+                1, // batch_size — TODO: read from config
+                self.config.runtime.max_seq_len,
+                metadata.num_kv_heads,
+                metadata.hidden_size / metadata.num_heads,
+            )
+            .map_err(|e| ApiError::Internal(format!("Failed to initialize KV cache: {}", e)))?;
+        tracing::info!("KV cache initialized");
 
         // Step 4: Build compute graph
         tracing::info!("Building compute graph...");
@@ -756,6 +770,13 @@ pub fn create_backend_from_type(backend_type: BackendSelection) -> ApiResult<Arc
                 .map(|b| Arc::new(b) as Arc<dyn Backend>)
                 .map_err(|e| ApiError::Internal(format!("Failed to create CUDA backend: {}", e)))
         }
+        #[cfg(feature = "rocm")]
+        BackendSelection::Rocm => {
+            use rullur_rocm::RocmBackend;
+            RocmBackend::new(0)
+                .map(|b| Arc::new(b) as Arc<dyn Backend>)
+                .map_err(|e| ApiError::Internal(format!("Failed to create ROCm backend: {}", e)))
+        }
         #[cfg(feature = "metal")]
         BackendSelection::Metal => {
             tracing::info!("Metal backend selected, using CPU backend (Metal integration pending)");
@@ -768,6 +789,14 @@ pub fn create_backend_from_type(backend_type: BackendSelection) -> ApiResult<Arc
                 if let Ok(cuda_backend) = CudaBackend::new(0) {
                     tracing::info!("Using CUDA backend with temporary CPU execution bridge");
                     return Ok(Arc::new(cuda_backend) as Arc<dyn Backend>);
+                }
+            }
+            #[cfg(feature = "rocm")]
+            {
+                use rullur_rocm::RocmBackend;
+                if let Ok(rocm_backend) = RocmBackend::new(0) {
+                    tracing::info!("Using ROCm backend with temporary CPU execution bridge");
+                    return Ok(Arc::new(rocm_backend) as Arc<dyn Backend>);
                 }
             }
             tracing::info!("Using CPU backend");

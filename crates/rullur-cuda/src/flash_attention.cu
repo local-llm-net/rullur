@@ -422,4 +422,204 @@ void launch_flattened_attention_gqa_fp32(
     CUDA_CHECK(cudaGetLastError());
 }
 
+// ========================================================================
+// KV Cache kernels
+// ========================================================================
+
+/**
+ * Append new K/V rows to the KV cache.
+ *
+ * Each CUDA thread copies one element from the source K/V tensor into the
+ * cache at the position indicated by `cache_seq_len` (the slot where the
+ * next token should be written).
+ *
+ * Q layout (source K/V): [batch, seq_len, num_kv_heads * head_dim]  (flattened)
+ * Cache layout:           [num_layers, batch, max_seq_len, num_kv_heads * head_dim]
+ *
+ * We only write the rows for a single `layer_idx`.
+ */
+__global__ void kv_cache_append_fp32(
+    const float* __restrict__ new_k,       // [batch, seq_len, kv_hidden]
+    const float* __restrict__ new_v,       // [batch, seq_len, kv_hidden]
+    float* __restrict__ key_cache,         // [batch, max_seq_len, kv_hidden]
+    float* __restrict__ value_cache,       // [batch, max_seq_len, kv_hidden]
+    const int batch_size,
+    const int seq_len,                     // number of new tokens to append
+    const int cache_seq_len,               // current fill position in cache
+    const int kv_hidden,                   // num_kv_heads * head_dim
+    const int max_seq_len                  // max sequence length (for bounds)
+) {
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    const int total = batch_size * seq_len * kv_hidden;
+
+    for (int idx = tid; idx < total; idx += blockDim.x * gridDim.x) {
+        const int d = idx % kv_hidden;
+        const int s = (idx / kv_hidden) % seq_len;
+        const int b = idx / (seq_len * kv_hidden);
+
+        const int cache_pos = cache_seq_len + s;
+        if (cache_pos >= max_seq_len) return;
+
+        const int src_offset = b * seq_len * kv_hidden + s * kv_hidden + d;
+        const int dst_offset = b * max_seq_len * kv_hidden + cache_pos * kv_hidden + d;
+
+        key_cache[dst_offset] = new_k[src_offset];
+        value_cache[dst_offset] = new_v[src_offset];
+    }
+}
+
+void launch_kv_cache_append_fp32(
+    const float* new_k,
+    const float* new_v,
+    float* key_cache,
+    float* value_cache,
+    int batch_size,
+    int seq_len,
+    int cache_seq_len,
+    int kv_hidden,
+    int max_seq_len,
+    cudaStream_t stream
+) {
+    const int total = batch_size * seq_len * kv_hidden;
+    const int threads = 256;
+    const int blocks = (total + threads - 1) / threads;
+
+    kv_cache_append_fp32<<<blocks, threads, 0, stream>>>(
+        new_k, new_v, key_cache, value_cache,
+        batch_size, seq_len, cache_seq_len, kv_hidden, max_seq_len
+    );
+
+    CUDA_CHECK(cudaGetLastError());
+}
+
+/**
+ * Attention decode kernel with KV cache (GQA).
+ *
+ * Q:  [batch, q_seq_len, num_q_heads * head_dim]  (typically q_seq_len=1 for decode)
+ * K_cache: [batch, max_seq_len, num_kv_heads * head_dim]  (entire cached K)
+ * V_cache: [batch, max_seq_len, num_kv_heads * head_dim]  (entire cached V)
+ * O:  [batch, q_seq_len, num_q_heads * head_dim]
+ *
+ * For decode (q_seq_len=1, causal=true), every cached token is attended to,
+ * so causal_limit = kv_seq_len - 1.
+ */
+__global__ void flattened_attention_decode_gqa_fp32(
+    const float* __restrict__ Q,
+    const float* __restrict__ K_cache,
+    const float* __restrict__ V_cache,
+    float* __restrict__ O,
+    const int batch_size,
+    const int q_seq_len,
+    const int kv_seq_len,           // total cached tokens (cache_seq_len after append)
+    const int num_q_heads,
+    const int num_kv_heads,
+    const int head_dim,
+    const bool causal,
+    const int max_seq_len           // stride for cache rows
+) {
+    const int q_pos = blockIdx.x;
+    const int q_head = blockIdx.y;
+    const int batch_idx = blockIdx.z;
+
+    if (threadIdx.x != 0 || q_pos >= q_seq_len || q_head >= num_q_heads || batch_idx >= batch_size) {
+        return;
+    }
+
+    const int heads_per_kv = num_q_heads / num_kv_heads;
+    const int kv_head = q_head / heads_per_kv;
+    const int q_hidden = num_q_heads * head_dim;
+    const int kv_hidden = num_kv_heads * head_dim;
+    const int q_row = batch_idx * q_seq_len + q_pos;
+    const int q_base = q_row * q_hidden + q_head * head_dim;
+    const int output_base = q_base;
+    const float scale = rsqrtf((float)head_dim);
+    // For decode with cache, the causal limit is the end of the cached sequence
+    const int causal_limit = causal ? (kv_seq_len - q_seq_len + q_pos) : (kv_seq_len - 1);
+
+    float max_score = -INFINITY;
+    for (int kv_pos = 0; kv_pos < kv_seq_len; kv_pos++) {
+        if (causal && kv_pos > causal_limit) continue;
+
+        // Cache layout: [batch, max_seq_len, kv_hidden]
+        const int kv_base = batch_idx * max_seq_len * kv_hidden + kv_pos * kv_hidden + kv_head * head_dim;
+
+        float score = 0.0f;
+        for (int d = 0; d < head_dim; d++) {
+            score += Q[q_base + d] * K_cache[kv_base + d];
+        }
+        score *= scale;
+        max_score = fmaxf(max_score, score);
+    }
+
+    if (!isfinite(max_score)) {
+        for (int d = 0; d < head_dim; d++) {
+            O[output_base + d] = 0.0f;
+        }
+        return;
+    }
+
+    float denom = 0.0f;
+    for (int kv_pos = 0; kv_pos < kv_seq_len; kv_pos++) {
+        if (causal && kv_pos > causal_limit) continue;
+
+        const int kv_base = batch_idx * max_seq_len * kv_hidden + kv_pos * kv_hidden + kv_head * head_dim;
+
+        float score = 0.0f;
+        for (int d = 0; d < head_dim; d++) {
+            score += Q[q_base + d] * K_cache[kv_base + d];
+        }
+        score *= scale;
+        denom += expf(score - max_score);
+    }
+
+    for (int d = 0; d < head_dim; d++) {
+        O[output_base + d] = 0.0f;
+    }
+
+    for (int kv_pos = 0; kv_pos < kv_seq_len; kv_pos++) {
+        if (causal && kv_pos > causal_limit) continue;
+
+        const int kv_base = batch_idx * max_seq_len * kv_hidden + kv_pos * kv_hidden + kv_head * head_dim;
+
+        float score = 0.0f;
+        for (int d = 0; d < head_dim; d++) {
+            score += Q[q_base + d] * K_cache[kv_base + d];
+        }
+        score *= scale;
+
+        const float weight = expf(score - max_score) / denom;
+        for (int d = 0; d < head_dim; d++) {
+            O[output_base + d] += weight * V_cache[kv_base + d];
+        }
+    }
+}
+
+void launch_flattened_attention_decode_gqa_fp32(
+    const float* Q,
+    const float* K_cache,
+    const float* V_cache,
+    float* O,
+    int batch_size,
+    int q_seq_len,
+    int kv_seq_len,
+    int num_q_heads,
+    int num_kv_heads,
+    int head_dim,
+    bool causal,
+    int max_seq_len,
+    cudaStream_t stream
+) {
+    dim3 grid(q_seq_len, num_q_heads, batch_size);
+    dim3 block(1);
+
+    flattened_attention_decode_gqa_fp32<<<grid, block, 0, stream>>>(
+        Q, K_cache, V_cache, O,
+        batch_size, q_seq_len, kv_seq_len,
+        num_q_heads, num_kv_heads, head_dim,
+        causal, max_seq_len
+    );
+
+    CUDA_CHECK(cudaGetLastError());
+}
+
 } // extern "C"

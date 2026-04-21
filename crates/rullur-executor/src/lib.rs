@@ -18,6 +18,10 @@ pub mod speculative;
 pub mod lora;
 pub mod streaming;
 pub mod multimodal;
+#[deprecated(
+    since = "0.4.0",
+    note = "Use `structured_generation` instead — this module will be removed in a future release"
+)]
 pub mod structured_gen;
 pub mod paged_attention;
 pub mod structured_generation;
@@ -50,6 +54,7 @@ pub use streaming::{
 };
 pub use structured_generation::{
     ConstraintType, StructuredGenerator, Vocabulary,
+    TokenMask, JsonGenerator, RegexGenerator, ChoiceGenerator,
 };
 pub use serving_engine::{
     ServingEngine, ServingConfig, GenerationParams, GenerationOutput,

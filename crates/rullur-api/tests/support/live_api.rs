@@ -45,3 +45,49 @@ pub fn http_client() -> reqwest::Client {
         .build()
         .expect("build reqwest client")
 }
+
+/// A parsed Server-Sent Event.
+#[derive(Debug, Clone)]
+pub struct SseEvent {
+    /// The event type (from the `event:` field), if present.
+    pub event: Option<String>,
+    /// The concatenated data payload (from one or more `data:` lines).
+    pub data: String,
+}
+
+/// Parse raw SSE text into a list of [`SseEvent`] values.
+///
+/// Handles the standard SSE wire format: each event ends at a blank line,
+/// `data:` lines are concatenated with newlines, and `event:` lines set the
+/// event type. Lines that are not `data:`, `event:`, or blank are ignored
+/// (e.g. `id:`, `retry:`, comments).
+pub fn parse_sse_events(raw: &str) -> Vec<SseEvent> {
+    let mut events = Vec::new();
+    let mut current_data_lines: Vec<String> = Vec::new();
+    let mut current_event_type: Option<String> = None;
+
+    for line in raw.lines() {
+        if let Some(rest) = line.strip_prefix("event:") {
+            current_event_type = Some(rest.trim().to_string());
+        } else if let Some(rest) = line.strip_prefix("data:") {
+            current_data_lines.push(rest.trim().to_string());
+        } else if line.is_empty() {
+            if !current_data_lines.is_empty() {
+                events.push(SseEvent {
+                    event: current_event_type.take(),
+                    data: current_data_lines.join("\n"),
+                });
+                current_data_lines.clear();
+            }
+        }
+    }
+
+    if !current_data_lines.is_empty() {
+        events.push(SseEvent {
+            event: current_event_type,
+            data: current_data_lines.join("\n"),
+        });
+    }
+
+    events
+}

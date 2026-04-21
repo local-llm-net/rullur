@@ -358,6 +358,7 @@ mod tests {
             num_heads: 8,
             head_dim: 64,
             dtype: rullur_core::DataType::F32,
+            turboquant_config: None,
         };
 
         let allocator = Arc::new(BlockAllocator::new(config.block_size, config.num_blocks));
@@ -449,6 +450,7 @@ mod tests {
                         num_heads: 8,
                         head_dim: 64,
                         dtype: rullur_core::DataType::F32,
+                        turboquant_config: None,
                     },
                     Arc::new(BlockAllocator::new(16, 100)),
                 )

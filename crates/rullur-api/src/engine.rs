@@ -78,6 +78,8 @@ struct SessionBackedModel {
     session: Arc<InferenceSession>,
     vocab_size: usize,
     eos_token_id: u32,
+    /// Additional EOS token IDs (e.g., Llama-3.1 has [128001, 128009])
+    additional_eos_token_ids: Vec<u32>,
     /// Pre-computed layer boundaries for KV cache interception
     layer_boundaries: Vec<LayerBoundary>,
     /// Number of transformer layers (inferred from graph)
@@ -615,42 +617,36 @@ impl ServableModel for SessionBackedModel {
             seq_lens.get(0).copied().unwrap_or(seq_len)
         };
 
+        // Set input token IDs
+        let input_bytes: Vec<u8> = input_ids
+            .iter()
+            .flat_map(|&id| id.to_le_bytes())
+            .collect();
+        self.session
+            .set_input(0, &input_bytes)
+            .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to set input_ids: {}", e)))?;
+
+        // Set position IDs if the graph has a second input
+        if self.session.input_ids().len() > 1 {
+            let pos_bytes: Vec<u8> = positions
+                .iter()
+                .flat_map(|&p| p.to_le_bytes())
+                .collect();
+            self.session
+                .set_input(1, &pos_bytes)
+                .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to set positions: {}", e)))?;
+        }
+
         if is_prefill {
-            // ===== BATCHED PREFILL: Process all prompt tokens in a single forward pass =====
+            // ===== BATCHED PREFILL: Process all prompt tokens =====
             let snapshot = self.session.prepare_for_prefill(seq_len)
                 .map_err(|e| rullur_core::RullurError::Backend(format!("prepare_for_prefill failed: {}", e)))?;
 
-            // Set input token IDs — now shaped [1, seq_len]
-            let input_bytes: Vec<u8> = input_ids
-                .iter()
-                .flat_map(|&id| id.to_le_bytes())
-                .collect();
-            self.session
-                .set_input(0, &input_bytes)
-                .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to set input_ids: {}", e)))?;
-
-            // Set position IDs if the graph has a second input
-            if self.session.input_ids().len() > 1 {
-                let pos_bytes: Vec<u8> = positions
-                    .iter()
-                    .flat_map(|&p| p.to_le_bytes())
-                    .collect();
-                self.session
-                    .set_input(1, &pos_bytes)
-                    .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to set positions: {}", e)))?;
-            }
-
-            // Run the full model with batched prefill
             self.session
                 .run()
                 .map_err(|e| rullur_core::RullurError::Backend(format!("Prefill run failed: {}", e)))?;
 
-            // Extract K/V for each layer and save to PagedKVCache
-            if !self.layer_boundaries.is_empty() && !request_ids.is_empty() {
-                self.extract_and_save_kv(kv_cache, request_ids, seq_len)?;
-            }
-
-            // Extract output logits — we only need the last token's logits for sampling
+            // Extract output logits — only need the last token's logits
             let output_size = {
                 let graph = self.session.graph();
                 let output_shape = graph
@@ -669,12 +665,9 @@ impl ServableModel for SessionBackedModel {
                 .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
                 .collect();
 
-            // Restore decode shapes before returning
             self.session.restore_decode_shapes(snapshot)
                 .map_err(|e| rullur_core::RullurError::Backend(format!("restore_decode_shapes failed: {}", e)))?;
 
-            // For prefill, output shape is [seq_len, vocab_size].
-            // We only need the last row for sampling the next token.
             let vocab_size = self.vocab_size;
             let total_elements = output_f32.len();
             let last_token_logits_start = if total_elements > vocab_size {
@@ -687,33 +680,14 @@ impl ServableModel for SessionBackedModel {
             ndarray::Array2::from_shape_vec((1, vocab_size), logits)
                 .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to reshape output: {}", e)))
         } else {
-            // ===== DECODE: Layer-by-layer with KV cache injection =====
+            // ===== DECODE: GPU KV cache handled automatically by CudaBackend =====
             let start_pos = total_seq_len.saturating_sub(1);
             self.session.set_rope_start_pos(start_pos);
 
-            // Set input token IDs as U32 bytes — single token [1, 1]
-            let input_bytes: Vec<u8> = input_ids
-                .iter()
-                .flat_map(|&id| id.to_le_bytes())
-                .collect();
             self.session
-                .set_input(0, &input_bytes)
-                .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to set input_ids: {}", e)))?;
+                .run()
+                .map_err(|e| rullur_core::RullurError::Backend(format!("Decode run failed: {}", e)))?;
 
-            // Set position IDs if the graph has a second input
-            if self.session.input_ids().len() > 1 {
-                let pos_bytes: Vec<u8> = positions
-                    .iter()
-                    .flat_map(|&p| p.to_le_bytes())
-                    .collect();
-                self.session
-                    .set_input(1, &pos_bytes)
-                    .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to set positions: {}", e)))?;
-            }
-
-            self.decode_with_kv_cache(kv_cache, request_ids, total_seq_len)?;
-
-            // Extract output logits
             let output_size = {
                 let graph = self.session.graph();
                 let output_shape = graph
@@ -742,8 +716,10 @@ impl ServableModel for SessionBackedModel {
         self.vocab_size
     }
 
-    fn eos_token_id(&self) -> u32 {
-        self.eos_token_id
+    fn eos_token_ids(&self) -> Vec<u32> {
+        let mut ids = vec![self.eos_token_id];
+        ids.extend(&self.additional_eos_token_ids);
+        ids
     }
 }
 
@@ -761,6 +737,10 @@ pub struct InferenceEngine {
     stats: parking_lot::RwLock<EngineStats>,
     vocab_size: usize,
     eos_token_id: u32,
+    /// Additional EOS token IDs (e.g., Llama-3.1 uses both 128001 and 128009)
+    additional_eos_token_ids: Vec<u32>,
+    /// BOS token ID (e.g., 128000 for Llama-3, 1 for Llama-2)
+    bos_token_id: Option<u32>,
 
     /// ServingEngine for continuous batching (set when model is loaded)
     serving_engine: Option<Arc<ServingEngine<SessionBackedModel>>>,
@@ -778,6 +758,8 @@ struct GenerationRequest {
     max_tokens: usize,
     temperature: f32,
     top_p: f32,
+    /// Optional constraint for structured generation (regex, JSON schema, etc.)
+    constraint: Option<rullur_executor::ConstraintType>,
     result_tx: tokio::sync::oneshot::Sender<GenerationResult>,
     /// Optional streaming channel for token-by-token delivery
     stream_tx: Option<mpsc::Sender<ExecutorStreamEvent>>,
@@ -809,7 +791,28 @@ impl InferenceEngine {
 
         let backend = Self::create_backend(backend_type)?;
         let vocab_size = tokenizer_raw.get_vocab_size(true);
-        let eos_token_id = tokenizer_raw.token_to_id("</s>").unwrap_or(2);
+
+        // Read EOS token: try Llama-3/3.1 tokens first, then legacy tokens
+        let eos_token_id = tokenizer_raw.token_to_id("<|end_of_text|>")
+            .or_else(|| tokenizer_raw.token_to_id("</s>"))
+            .unwrap_or(2);
+
+        // Additional EOS tokens for multi-EOS models (e.g., Llama-3.1 has <|eot_id|>)
+        let additional_eos_token_ids: Vec<u32> = [
+            tokenizer_raw.token_to_id("<|eot_id|>"),
+        ].into_iter().flatten().collect();
+
+        // Read BOS token: try Llama-3/3.1 tokens first, then legacy tokens
+        let bos_token_id = tokenizer_raw.token_to_id("<|begin_of_text|>")
+            .or_else(|| tokenizer_raw.token_to_id("<s>"));
+
+        if !additional_eos_token_ids.is_empty() {
+            tracing::info!(
+                "EOS token ID: {}, additional EOS tokens: {:?}, BOS token ID: {:?}",
+                eos_token_id, additional_eos_token_ids, bos_token_id
+            );
+        }
+
         let tokenizer = Arc::new(tokenizer_raw);
 
         Ok(Self {
@@ -821,6 +824,8 @@ impl InferenceEngine {
             stats: parking_lot::RwLock::new(EngineStats::default()),
             vocab_size,
             eos_token_id,
+            additional_eos_token_ids,
+            bos_token_id,
             serving_engine: None,
             request_tx: None,
             step_loop_handle: None,
@@ -839,9 +844,27 @@ impl InferenceEngine {
             .map_err(|e| ApiError::Internal(format!("Failed to load tokenizer: {}", e)))?;
 
         let vocab_size = tokenizer_raw.get_vocab_size(true);
-        // Use eos_token_id from config if provided, otherwise fall back to tokenizer lookup
+
+        // Read EOS token: use override if provided, otherwise try Llama-3/3.1 tokens, then legacy
         let eos_token_id = eos_token_id_override
-            .unwrap_or_else(|| tokenizer_raw.token_to_id("</s>").unwrap_or(0));
+            .or_else(|| tokenizer_raw.token_to_id("<|end_of_text|>"))
+            .or_else(|| tokenizer_raw.token_to_id("</s>"))
+            .unwrap_or(2);
+
+        // Additional EOS tokens for multi-EOS models (e.g., Llama-3.1 has <|eot_id|>)
+        let additional_eos_token_ids: Vec<u32> = [
+            tokenizer_raw.token_to_id("<|eot_id|>"),
+        ].into_iter().flatten().collect();
+
+        // Read BOS token: try Llama-3/3.1 tokens first, then legacy tokens
+        let bos_token_id = tokenizer_raw.token_to_id("<|begin_of_text|>")
+            .or_else(|| tokenizer_raw.token_to_id("<s>"));
+
+        tracing::info!(
+            "Token config: EOS={}, additional EOS={:?}, BOS={:?}",
+            eos_token_id, additional_eos_token_ids, bos_token_id
+        );
+
         let backend = session.backend();
         let backend_type = map_backend_selection(session.backend_type());
 
@@ -871,12 +894,16 @@ impl InferenceEngine {
             head_dim,
             max_seq_len,
             request_timeout_secs: 600,
+            bos_token_id,
+            prepend_bos: bos_token_id.is_some(),
+            turboquant_config: None,
         };
 
         let model = SessionBackedModel {
             session: session.clone(),
             vocab_size,
             eos_token_id,
+            additional_eos_token_ids: additional_eos_token_ids.clone(),
             layer_boundaries,
             num_layers,
             num_heads,
@@ -908,6 +935,8 @@ impl InferenceEngine {
             stats: parking_lot::RwLock::new(EngineStats::default()),
             vocab_size,
             eos_token_id,
+            additional_eos_token_ids,
+            bos_token_id,
             serving_engine: Some(serving_engine),
             request_tx: Some(request_tx),
             step_loop_handle: Some(step_handle),
@@ -935,6 +964,7 @@ impl InferenceEngine {
                     top_k: 0,
                     stop_sequences: Vec::new(),
                     stream: req.stream_tx.is_some(),
+                    constraint: req.constraint.take(),
                 };
 
                 let stream_tx = req.stream_tx.take();
@@ -1157,6 +1187,7 @@ impl InferenceEngine {
             max_tokens: params.max_tokens,
             temperature: params.temperature,
             top_p: params.top_p,
+            constraint: params.constraint,
             result_tx: tx,
             stream_tx: None,
         };
@@ -1256,6 +1287,7 @@ impl InferenceEngine {
             max_tokens: params.max_tokens,
             temperature: params.temperature,
             top_p: params.top_p,
+            constraint: params.constraint,
             result_tx,
             stream_tx: Some(stream_tx),
         };
@@ -1335,6 +1367,18 @@ impl InferenceEngine {
         self.vocab_size
     }
 
+    /// Build a Vocabulary from the engine's tokenizer for structured generation
+    pub fn vocabulary(&self) -> rullur_executor::Vocabulary {
+        let id_to_token: Vec<String> = (0..self.vocab_size)
+            .map(|id| {
+                self.tokenizer
+                    .id_to_token(id as u32)
+                    .unwrap_or_else(|| format!("<unk:{}>", id))
+            })
+            .collect();
+        rullur_executor::Vocabulary::new(id_to_token)
+    }
+
     /// Tokenize text
     pub fn tokenize(&self, text: &str) -> ApiResult<Vec<u32>> {
         self.tokenizer
@@ -1371,6 +1415,30 @@ impl InferenceEngine {
     /// Get the serving engine stats if available
     pub fn serving_stats(&self) -> Option<rullur_executor::EngineStats> {
         self.serving_engine.as_ref().map(|e| e.stats())
+    }
+
+    /// Get GPU memory info from the backend.
+    /// Returns (total, free) if the backend supports it, None otherwise.
+    pub fn gpu_memory_info(&self) -> Option<(usize, usize)> {
+        let total = self.backend.total_memory();
+        if total == 0 {
+            return None;
+        }
+        let free = self.backend.free_memory();
+        Some((total, free))
+    }
+
+    /// Compute GPU cache usage as a fraction: (total - free) / total.
+    /// Returns 0.0 if GPU info is not available.
+    pub fn gpu_cache_usage(&self) -> f32 {
+        if let Some((total, free)) = self.gpu_memory_info() {
+            if total == 0 {
+                return 0.0;
+            }
+            (total - free) as f32 / total as f32
+        } else {
+            0.0
+        }
     }
 
     /// Create a ServingEngine for continuous batching from the loaded session

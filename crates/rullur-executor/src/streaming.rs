@@ -65,6 +65,9 @@ pub struct StreamConfig {
 
     /// Buffer size for the token channel
     pub channel_buffer_size: usize,
+
+    /// Vocabulary size (used for logits buffer allocation)
+    pub vocab_size: usize,
 }
 
 impl Default for StreamConfig {
@@ -76,6 +79,7 @@ impl Default for StreamConfig {
             include_logprobs: false,
             include_stats: true,
             channel_buffer_size: 10,
+            vocab_size: 32000,
         }
     }
 }
@@ -112,6 +116,9 @@ pub struct StreamingGenerator {
 
     /// Cancellation token
     cancel_tx: Option<watch::Sender<bool>>,
+
+    /// Optional tokenizer for incremental text detokenization
+    tokenizer: Option<Arc<tokenizers::Tokenizer>>,
 }
 
 impl StreamingGenerator {
@@ -125,7 +132,14 @@ impl StreamingGenerator {
             config,
             status: Arc::new(Mutex::new(StreamStatus::Generating)),
             cancel_tx: None,
+            tokenizer: None,
         }
+    }
+
+    /// Set the tokenizer for incremental text detokenization
+    pub fn with_tokenizer(mut self, tokenizer: Arc<tokenizers::Tokenizer>) -> Self {
+        self.tokenizer = Some(tokenizer);
+        self
     }
 
     /// Start streaming generation
@@ -145,6 +159,7 @@ impl StreamingGenerator {
         let kv_cache = Arc::clone(&self.kv_cache);
         let status = Arc::clone(&self.status);
         let config = self.config.clone();
+        let tokenizer = self.tokenizer.clone();
 
         // Spawn async generation task
         tokio::spawn(async move {
@@ -153,6 +168,7 @@ impl StreamingGenerator {
                 kv_cache,
                 prompt,
                 config,
+                tokenizer,
                 tx,
                 cancel_rx,
             ).await;
@@ -171,9 +187,10 @@ impl StreamingGenerator {
     /// Internal async token generation
     async fn generate_tokens_async(
         session: Arc<InferenceSession>,
-        _kv_cache: Arc<Mutex<Option<KVCache>>>,
+        kv_cache: Arc<Mutex<Option<KVCache>>>,
         prompt: Vec<u32>,
         config: StreamConfig,
+        tokenizer: Option<Arc<tokenizers::Tokenizer>>,
         tx: mpsc::Sender<StreamToken>,
         mut cancel_rx: watch::Receiver<bool>,
     ) -> Result<()> {
@@ -181,8 +198,8 @@ impl StreamingGenerator {
         let start_time = std::time::Instant::now();
         let mut last_token_time = start_time;
 
-        // Vocab size for logits
-        let vocab_size = 32000; // TODO: Make configurable
+        // Vocab size for logits (from config)
+        let vocab_size = config.vocab_size;
 
         for position in 0..config.max_tokens {
             // Check for cancellation
@@ -224,19 +241,31 @@ impl StreamingGenerator {
             };
 
             let stats = if config.include_stats {
+                let kv_mem = kv_cache
+                    .lock()
+                    .as_ref()
+                    .map(|c| c.memory_usage())
+                    .unwrap_or(0);
                 Some(TokenStats {
                     generation_time_ms: token_time,
                     tokens_per_second,
-                    kv_cache_memory: 0, // TODO: Get actual KV cache memory
+                    kv_cache_memory: kv_mem,
                 })
             } else {
                 None
             };
 
-            // Create stream token
+            // Create stream token with optional text detokenization
+            let text = if let Some(ref tok) = tokenizer {
+                tok.decode(&[token_id as u32], false)
+                    .ok()
+            } else {
+                None
+            };
+
             let stream_token = StreamToken {
                 token_id: token_id as u32,
-                text: None, // TODO: Detokenize
+                text,
                 position,
                 logprob,
                 is_final,
@@ -312,6 +341,7 @@ impl StreamingGenerator {
 pub struct StreamingGeneratorBuilder {
     session: Option<Arc<InferenceSession>>,
     config: StreamConfig,
+    tokenizer: Option<Arc<tokenizers::Tokenizer>>,
 }
 
 impl StreamingGeneratorBuilder {
@@ -320,6 +350,7 @@ impl StreamingGeneratorBuilder {
         Self {
             session: None,
             config: StreamConfig::default(),
+            tokenizer: None,
         }
     }
 
@@ -359,13 +390,30 @@ impl StreamingGeneratorBuilder {
         self
     }
 
+    /// Set vocabulary size for logits buffer allocation
+    pub fn vocab_size(mut self, size: usize) -> Self {
+        self.config.vocab_size = size;
+        self
+    }
+
+    /// Set tokenizer for incremental text detokenization
+    pub fn tokenizer(mut self, tokenizer: Arc<tokenizers::Tokenizer>) -> Self {
+        self.tokenizer = Some(tokenizer);
+        self
+    }
+
     /// Build the streaming generator
     pub fn build(self) -> Result<StreamingGenerator> {
         let session = self.session.ok_or_else(|| {
             RullurError::InvalidRequest("Session must be provided".to_string())
         })?;
 
-        Ok(StreamingGenerator::new(session, self.config))
+        let generator = StreamingGenerator::new(session, self.config);
+        if let Some(tokenizer) = self.tokenizer {
+            Ok(generator.with_tokenizer(tokenizer))
+        } else {
+            Ok(generator)
+        }
     }
 }
 

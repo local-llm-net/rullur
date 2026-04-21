@@ -34,9 +34,11 @@ use crate::paged_attention::{
     BlockAllocator, CacheConfig, ContinuousBatcher, PagedKVCache, Request, RequestState,
 };
 use crate::sampling::{sample_token, SamplingStrategy};
+use crate::structured_generation::{ConstraintType, StructuredGenerator, Vocabulary};
 use ndarray::Array2;
 use parking_lot::Mutex;
 use rullur_core::{DataType, Result, RullurError};
+use rullur_core::quantization_turboquant::TurboQuantConfig;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -66,6 +68,12 @@ pub struct ServingConfig {
     pub max_seq_len: usize,
     /// Timeout for requests in seconds
     pub request_timeout_secs: u64,
+    /// BOS token ID for auto-prepend (None = no BOS prepend)
+    pub bos_token_id: Option<u32>,
+    /// Whether to auto-prepend BOS token to prompts
+    pub prepend_bos: bool,
+    /// Optional TurboQuant config for KV cache compression
+    pub turboquant_config: Option<TurboQuantConfig>,
 }
 
 impl Default for ServingConfig {
@@ -81,6 +89,9 @@ impl Default for ServingConfig {
             head_dim: 128,
             max_seq_len: 4096,
             request_timeout_secs: 600,
+            bos_token_id: None,
+            prepend_bos: false,
+            turboquant_config: None,
         }
     }
 }
@@ -100,6 +111,8 @@ pub struct GenerationParams {
     pub stop_sequences: Vec<Vec<u32>>,
     /// Whether to stream output
     pub stream: bool,
+    /// Optional constraint for structured generation (regex, JSON schema, etc.)
+    pub constraint: Option<ConstraintType>,
 }
 
 impl Default for GenerationParams {
@@ -111,6 +124,7 @@ impl Default for GenerationParams {
             top_k: 0,
             stream: false,
             stop_sequences: Vec::new(),
+            constraint: None,
         }
     }
 }
@@ -186,7 +200,7 @@ pub trait ServableModel: Send + Sync {
 
     fn vocab_size(&self) -> usize;
 
-    fn eos_token_id(&self) -> u32;
+    fn eos_token_ids(&self) -> Vec<u32>;
 }
 
 /// High-throughput serving engine
@@ -225,6 +239,7 @@ impl<M: ServableModel> ServingEngine<M> {
             num_heads: config.num_kv_heads,
             head_dim: config.head_dim,
             dtype: DataType::F32,
+            turboquant_config: config.turboquant_config.clone(),
         };
 
         let block_allocator = Arc::new(BlockAllocator::new(config.block_size, config.max_blocks));
@@ -354,7 +369,7 @@ impl<M: ServableModel> ServingEngine<M> {
         }
 
         let mut stream_tokens = Vec::new();
-        let eos_token = self.model.eos_token_id();
+        let eos_tokens = self.model.eos_token_ids();
 
         // Process prefill requests: pass all prompt tokens in a single batched forward pass.
         // The model's forward() method will use prepare_for_prefill() to resize tensors,
@@ -400,6 +415,29 @@ impl<M: ServableModel> ServingEngine<M> {
 
             // Extract logits for sampling — forward() returns [1, vocab_size] with last token's logits
             let last_row = logits.row(0).to_owned();
+            let mut logits_vec = last_row.to_vec();
+
+            // Apply logit masking for structured generation constraints
+            let constraint = self
+                .request_states
+                .lock()
+                .get(&request.id)
+                .and_then(|s| s.params.constraint.clone());
+
+            if let Some(ref constraint_type) = constraint {
+                if !matches!(constraint_type, ConstraintType::None) {
+                    let vocab_size = self.model.vocab_size();
+                    let id_to_token: Vec<String> = (0..vocab_size)
+                        .map(|_| String::new())
+                        .collect();
+                    let vocab = Arc::new(Vocabulary::new(id_to_token));
+                    let generator = StructuredGenerator::new(constraint_type.clone(), vocab);
+                    // For prefill (first token), partial text is empty
+                    generator.apply_logit_mask(&mut logits_vec, "");
+                }
+            }
+
+            let last_row = ndarray::Array1::from_vec(logits_vec);
 
             // Sample the first generated token
             let temperature = self
@@ -440,7 +478,7 @@ impl<M: ServableModel> ServingEngine<M> {
             drop(states);
 
             // Check for completion
-            let is_eos = token == eos_token;
+            let is_eos = eos_tokens.contains(&token);
             let is_max_tokens = request.generated_tokens.len() + 1 >= request.max_tokens;
             let is_final = is_eos || is_max_tokens;
 
@@ -517,6 +555,32 @@ impl<M: ServableModel> ServingEngine<M> {
             for (decode_idx, &batch_idx) in decode_indices.iter().enumerate() {
                 let request = &batch.requests[batch_idx];
                 let request_logits = logits.row(decode_idx).to_owned();
+                let mut logits_vec = request_logits.to_vec();
+
+                // Apply logit masking for structured generation constraints
+                let constraint = self
+                    .request_states
+                    .lock()
+                    .get(&request.id)
+                    .and_then(|s| s.params.constraint.clone());
+
+                if let Some(ref constraint_type) = constraint {
+                    if !matches!(constraint_type, ConstraintType::None) {
+                        let vocab_size = self.model.vocab_size();
+                        let id_to_token: Vec<String> = (0..vocab_size)
+                            .map(|_| String::new())
+                            .collect();
+                        let vocab = Arc::new(Vocabulary::new(id_to_token));
+                        let generator = StructuredGenerator::new(constraint_type.clone(), vocab);
+                        // Build partial text from previously generated tokens
+                        let partial = self.tokenizer
+                            .decode(&request.generated_tokens, false)
+                            .unwrap_or_default();
+                        generator.apply_logit_mask(&mut logits_vec, &partial);
+                    }
+                }
+
+                let request_logits = ndarray::Array1::from_vec(logits_vec);
 
                 let temperature = self
                     .request_states
@@ -553,7 +617,7 @@ impl<M: ServableModel> ServingEngine<M> {
                 }
                 drop(states);
 
-                let is_eos = token == eos_token;
+                let is_eos = eos_tokens.contains(&token);
                 let is_max_tokens = request.generated_tokens.len() + 1 >= request.max_tokens;
                 let is_final = is_eos || is_max_tokens;
 
@@ -739,8 +803,8 @@ mod tests {
             self.vocab_size
         }
 
-        fn eos_token_id(&self) -> u32 {
-            self.eos_token
+        fn eos_token_ids(&self) -> Vec<u32> {
+            vec![self.eos_token]
         }
     }
 
@@ -766,6 +830,9 @@ mod tests {
             head_dim: 64,
             max_seq_len: 128,
             request_timeout_secs: 60,
+            bos_token_id: None,
+            prepend_bos: false,
+            turboquant_config: None,
         };
 
         let model = MockModel {
@@ -795,6 +862,9 @@ mod tests {
             head_dim: 64,
             max_seq_len: 128,
             request_timeout_secs: 60,
+            bos_token_id: None,
+            prepend_bos: false,
+            turboquant_config: None,
         };
 
         let model = MockModel {
@@ -828,6 +898,9 @@ mod tests {
             head_dim: 64,
             max_seq_len: 128,
             request_timeout_secs: 60,
+            bos_token_id: None,
+            prepend_bos: false,
+            turboquant_config: None,
         };
 
         let model = MockModel {

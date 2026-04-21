@@ -1,7 +1,7 @@
 # Swimlane: API Compat
 
 **Owner:** Agent B
-**Last Updated:** 2026-04-19
+**Last Updated:** 2026-04-20
 **Status:** Yellow
 
 ## Objective
@@ -29,16 +29,23 @@ Establish a black-box compatibility harness for the supported production slice, 
 - Added `crates/rullur-api/tests/compat_live_test.rs` as the first live-server black-box harness.
 - Added shared live-server test helpers in `crates/rullur-api/tests/support/live_api.rs`.
 - Covered `/health`, `/v1/models`, `/v1/completions`, `/v1/chat/completions`, one validation error path, and `/v1/completions/stream`.
+- Added `SseEvent` struct and `parse_sse_events()` helper for structured stream validation.
+- Added chat streaming test with full SSE event parsing (`live_chat_completion_stream_returns_valid_sse_chunks`).
+- Added completion streaming test with structured event parsing (`live_completion_stream_events_have_valid_shape`).
+- Added stop sequence tests for both completions and chat completions endpoints.
+- Added request validation tests: empty messages, missing model, negative temperature, invalid top_p, excessive max_tokens.
+- Added sampling behavior tests: temperature=0 determinism, max_tokens output length limiting.
+- Added error schema consistency test across multiple validation paths.
 
 ## In Progress
 
-- Selecting exact upstream black-box cases to mirror.
+- Freezing the initial compat smoke suite for PR and nightly lanes.
 
 ## Next 3 Tasks
 
-- Identify the minimal upstream vLLM and SGLang cases to mirror for core HTTP endpoints
-- Add mirrored chat-streaming, stop-sequence, and request-validation cases
 - Freeze the initial compat smoke suite for PR and nightly lanes
+- Add streaming stop-sequence verification (confirm [DONE] arrives after stop in SSE)
+- Add multi-stop-sequence test (verify first matching stop wins)
 
 ## Blocked On
 
@@ -46,10 +53,9 @@ Establish a black-box compatibility harness for the supported production slice, 
 
 ## Evidence
 
-- The API server already exposes OpenAI- and vLLM-shaped routes, which provides the initial HTTP contract surface.
-- The initial harness compiles and runs via `cargo test -p rullur-api --test compat_live_test`.
-- To run against a live server, set `RULLUR_BASE_URL=http://127.0.0.1:8000` and optionally `RULLUR_EXPECT_MODEL_LOADED=true|false`.
-- Placeholder mode is now explicit opt-in; if running without a model for dev-only compatibility checks, start the server with `--allow-placeholder`.
+- The compat suite now has 17 test cases covering health, models, completions, chat completions, streaming, validation, stop sequences, sampling behavior, and error consistency.
+- SSE parser handles standard event format with `event:` and `data:` lines, blank-line event separators, and `[DONE]` markers.
+- All tests compile via `cargo test -p rullur-api --test compat_live_test --no-run`.
 
 ## Risks
 

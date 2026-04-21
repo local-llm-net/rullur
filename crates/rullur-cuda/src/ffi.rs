@@ -71,6 +71,51 @@ extern "C" {
     );
 
     // ========================================================================
+    // KV Cache + Decode Attention
+    // ========================================================================
+
+    /// Append new K/V rows to the GPU-resident KV cache (FP32).
+    ///
+    /// `new_k` / `new_v` have layout `[batch, seq_len, kv_hidden]`.
+    /// The cache has layout `[batch, max_seq_len, kv_hidden]`.
+    /// New rows are written starting at position `cache_seq_len`.
+    pub fn launch_kv_cache_append_fp32(
+        new_k: *const c_float,
+        new_v: *const c_float,
+        key_cache: *mut c_float,
+        value_cache: *mut c_float,
+        batch_size: c_int,
+        seq_len: c_int,
+        cache_seq_len: c_int,
+        kv_hidden: c_int,
+        max_seq_len: c_int,
+        stream: CudaStreamT,
+    );
+
+    /// Launch decode-mode flattened attention with KV cache (FP32, GQA).
+    ///
+    /// Q:  `[batch, q_seq_len, num_q_heads * head_dim]`
+    /// K_cache / V_cache: `[batch, max_seq_len, num_kv_heads * head_dim]`
+    /// O:  `[batch, q_seq_len, num_q_heads * head_dim]`
+    ///
+    /// `kv_seq_len` is the number of valid rows in the cache (after append).
+    pub fn launch_flattened_attention_decode_gqa_fp32(
+        q: *const c_float,
+        k_cache: *const c_float,
+        v_cache: *const c_float,
+        o: *mut c_float,
+        batch_size: c_int,
+        q_seq_len: c_int,
+        kv_seq_len: c_int,
+        num_q_heads: c_int,
+        num_kv_heads: c_int,
+        head_dim: c_int,
+        causal: bool,
+        max_seq_len: c_int,
+        stream: CudaStreamT,
+    );
+
+    // ========================================================================
     // Fused Kernels
     // ========================================================================
 
@@ -444,6 +489,34 @@ extern "C" {
         ldc: c_int,
     ) -> c_int;
 
+    /// Extended GEMM with explicit data types (supports FP16, BF16, mixed precision).
+    /// Requires cuBLAS 9.0+.
+    pub fn cublasGemmEx(
+        handle: CublasHandleT,
+        transa: c_int,
+        transb: c_int,
+        m: c_int,
+        n: c_int,
+        k: c_int,
+        alpha: *const c_void,
+        A: *const c_void,
+        Atype: c_int,
+        lda: c_int,
+        B: *const c_void,
+        Btype: c_int,
+        ldb: c_int,
+        beta: *const c_void,
+        C: *mut c_void,
+        Ctype: c_int,
+        ldc: c_int,
+        computeType: c_int,
+        algo: c_int,
+    ) -> c_int;
+
+    /// Set the math mode for a cuBLAS handle.
+    /// CUBLAS_TENSOR_OP_MATH enables tensor core usage where possible.
+    pub fn cublasSetMathMode(handle: CublasHandleT, mode: c_int) -> c_int;
+
     pub fn launch_embedding_lookup_u32_f32(
         token_ids: *const u32,
         embedding_table: *const c_float,
@@ -484,3 +557,16 @@ pub const CUDA_MEMCPY_DEVICE_TO_DEVICE: c_int = 3;
 pub const CUBLAS_STATUS_SUCCESS: c_int = 0;
 pub const CUBLAS_OP_N: c_int = 0;
 pub const CUBLAS_OP_T: c_int = 1;
+
+// cuBLAS data types (cudaDataType_t values)
+pub const CUDA_R_16F: c_int = 2;    // half (IEEE 754 FP16)
+pub const CUDA_R_16BF: c_int = 14;  // bfloat16
+pub const CUDA_R_32F: c_int = 0;    // float (IEEE 754 FP32)
+
+// cuBLAS math modes (cublasMath_t values)
+pub const CUBLAS_DEFAULT_MATH: c_int = 0;
+pub const CUBLAS_TENSOR_OP_MATH: c_int = 1;
+
+// cuBLAS GEMM algorithms (cublasGemmAlgo_t values)
+pub const CUBLAS_GEMM_DEFAULT: c_int = -1;
+pub const CUBLAS_GEMM_DEFAULT_TENSOR_OP: c_int = 99;

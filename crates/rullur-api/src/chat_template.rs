@@ -18,6 +18,8 @@ use crate::models::ChatMessage;
 pub enum ChatTemplateType {
     /// LLaMA-2 chat format
     Llama2,
+    /// LLaMA-3/3.1 chat format
+    Llama3,
     /// Mistral Instruct format
     Mistral,
     /// Vicuna format
@@ -37,7 +39,9 @@ impl ChatTemplateType {
     pub fn from_model_name(name: &str) -> Option<Self> {
         let name_lower = name.to_lowercase();
 
-        if name_lower.contains("llama-2") || name_lower.contains("llama2") {
+        if name_lower.contains("llama-3") || name_lower.contains("llama3") || name_lower.contains("llama-3.1") {
+            Some(Self::Llama3)
+        } else if name_lower.contains("llama-2") || name_lower.contains("llama2") {
             Some(Self::Llama2)
         } else if name_lower.contains("mistral") {
             Some(Self::Mistral)
@@ -79,6 +83,7 @@ impl ChatTemplate {
     pub fn new(template_type: ChatTemplateType) -> Self {
         let (bos_token, eos_token) = match template_type {
             ChatTemplateType::Llama2 => ("<s>".to_string(), "</s>".to_string()),
+            ChatTemplateType::Llama3 => ("<|begin_of_text|>".to_string(), "<|eot_id|>".to_string()),
             ChatTemplateType::Mistral => ("<s>".to_string(), "</s>".to_string()),
             ChatTemplateType::Vicuna => ("".to_string(), "</s>".to_string()),
             ChatTemplateType::Alpaca => ("".to_string(), "".to_string()),
@@ -98,6 +103,11 @@ impl ChatTemplate {
     /// Create LLaMA-2 chat template
     pub fn llama2() -> Self {
         Self::new(ChatTemplateType::Llama2)
+    }
+
+    /// Create LLaMA-3/3.1 chat template
+    pub fn llama3() -> Self {
+        Self::new(ChatTemplateType::Llama3)
     }
 
     /// Create Mistral chat template
@@ -156,6 +166,7 @@ impl ChatTemplate {
 
         match self.template_type {
             ChatTemplateType::Llama2 => self.apply_llama2(messages),
+            ChatTemplateType::Llama3 => self.apply_llama3(messages),
             ChatTemplateType::Mistral => self.apply_mistral(messages),
             ChatTemplateType::Vicuna => self.apply_vicuna(messages),
             ChatTemplateType::Alpaca => self.apply_alpaca(messages),
@@ -225,6 +236,27 @@ impl ChatTemplate {
                 prompt.push_str(&chat_messages[i + 1].content);
                 prompt.push_str(&self.eos_token);
             }
+        }
+
+        Ok(prompt)
+    }
+
+    /// LLaMA-3/3.1 template: <|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n{system}<|eot_id|><|start_header_id|>user<|end_header_id|>\n\n{user}<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n
+    fn apply_llama3(&self, messages: &[ChatMessage]) -> ApiResult<String> {
+        let mut prompt = String::new();
+        prompt.push_str("<|begin_of_text|>");
+
+        for msg in messages {
+            prompt.push_str("<|start_header_id|>");
+            prompt.push_str(&msg.role);
+            prompt.push_str("<|end_header_id|>\n\n");
+            prompt.push_str(&msg.content);
+            prompt.push_str("<|eot_id|>");
+        }
+
+        // If last message is from user, add assistant header
+        if !messages.is_empty() && messages.last().unwrap().role != "assistant" {
+            prompt.push_str("<|start_header_id|>assistant<|end_header_id|>\n\n");
         }
 
         Ok(prompt)

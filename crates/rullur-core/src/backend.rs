@@ -43,6 +43,30 @@ pub trait Backend: Send + Sync {
 
     /// Get free memory
     fn free_memory(&self) -> usize;
+
+    /// Initialize GPU-resident KV cache for autoregressive generation.
+    ///
+    /// Backends that support KV cache (e.g., CUDA) should allocate
+    /// per-layer GPU buffers. Other backends may ignore this call.
+    ///
+    /// # Arguments
+    /// * `num_layers` - Number of transformer layers
+    /// * `batch_size` - Maximum batch size
+    /// * `max_seq_len` - Maximum sequence length
+    /// * `num_kv_heads` - Number of KV attention heads
+    /// * `head_dim` - Dimension per head
+    ///
+    /// Default implementation is a no-op.
+    fn init_kv_cache(
+        &self,
+        _num_layers: usize,
+        _batch_size: usize,
+        _max_seq_len: usize,
+        _num_kv_heads: usize,
+        _head_dim: usize,
+    ) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Backend type identifier

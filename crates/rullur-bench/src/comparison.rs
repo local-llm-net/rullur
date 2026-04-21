@@ -17,6 +17,16 @@ pub enum BaselineSystem {
     Custom(String),
 }
 
+/// Source of baseline data — distinguishes measured from estimated.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum BaselineSource {
+    /// Values measured from a real benchmark run with cited hardware/config.
+    Measured { citation: String },
+    /// Values estimated from published data or back-of-envelope calculation.
+    /// Not suitable for production claims; use only as a directional reference.
+    Estimated,
+}
+
 impl std::fmt::Display for BaselineSystem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -37,6 +47,10 @@ pub struct BaselineData {
     pub system: BaselineSystem,
     pub config: BenchmarkConfig,
     pub result: BenchmarkResult,
+    /// Whether this baseline was measured or estimated.
+    /// Estimated baselines are directional references only, NOT suitable for
+    /// production performance claims.
+    pub source: BaselineSource,
 }
 
 /// Collection of baseline measurements
@@ -88,7 +102,10 @@ impl BaselineRegistry {
                     && baseline.config.output_length == candidate.config.output_length
                     && baseline.config.batch_size == candidate.config.batch_size
             })
-            .map(|baseline| BenchmarkComparison::new(&baseline.result, candidate))
+            .map(|baseline| {
+                let estimated = matches!(baseline.source, BaselineSource::Estimated);
+                BenchmarkComparison::with_baseline_source(&baseline.result, candidate, estimated)
+            })
             .collect()
     }
 
@@ -125,6 +142,7 @@ impl BaselineRegistry {
                 system: BaselineSystem::ModularMAX,
                 config,
                 result,
+                source: BaselineSource::Estimated,
             },
         );
 
@@ -155,6 +173,7 @@ impl BaselineRegistry {
                 system: BaselineSystem::ModularMAX,
                 config: config_70b,
                 result: result_70b,
+                source: BaselineSource::Estimated,
             },
         );
     }
@@ -191,6 +210,7 @@ impl BaselineRegistry {
                 system: BaselineSystem::VLLM,
                 config,
                 result,
+                source: BaselineSource::Estimated,
             },
         );
 
@@ -221,6 +241,7 @@ impl BaselineRegistry {
                 system: BaselineSystem::VLLM,
                 config: config_70b,
                 result: result_70b,
+                source: BaselineSource::Estimated,
             },
         );
     }
@@ -266,6 +287,9 @@ pub fn print_comparison_report(comparisons: &[BenchmarkComparison]) {
     for comp in comparisons {
         println!("─────────────────────────────────────────────────────────");
         println!("Baseline:  {}", comp.baseline_name);
+        if comp.baseline_estimated {
+            println!("  WARNING: Baseline is ESTIMATED — not suitable for production claims");
+        }
         println!("Candidate: {}", comp.candidate_name);
         println!();
 

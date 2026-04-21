@@ -1,0 +1,47 @@
+name: Nightly Lane
+
+on:
+  schedule:
+    - cron: "0 0 * * *" # daily at 00:00 UTC
+  workflow_dispatch:
+
+jobs:
+  nightly-gpu:
+    name: Full validation (GPU)
+    runs-on: [self-hosted, gpu]
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting
+        run: cargo fmt --check --all
+
+      - name: Run Clippy
+        run: cargo clippy --workspace -- -D warnings
+
+      - name: Check workspace compilation
+        run: cargo check --workspace
+
+      - name: Run full workspace tests (including CUDA)
+        run: cargo test --workspace --features cuda
+
+      - name: Run compat live test against live CUDA server
+        run: cargo test -p rullur-api --test compat_live_test
+
+      - name: Run serving benchmark
+        run: cargo run -p rullur-bench -- serving-benchmark --output results.json
+
+      # TODO: Compare results.json against stored baseline and fail if >5%
+      # regression on any metric. Baseline comparison step to be implemented
+      # once baseline storage mechanism is established.
+      - name: Benchmark regression check (placeholder)
+        run: |
+          echo "Benchmark results recorded in results.json"
+          echo "TODO: implement baseline comparison with 5% regression threshold"

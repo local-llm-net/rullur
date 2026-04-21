@@ -14,6 +14,7 @@ rullur-decomposer = { path = "../rullur-decomposer" }
 rullur-cpu = { path = "../rullur-cpu" }
 rullur-micro-ops = { path = "../rullur-micro-ops" }
 rullur-cuda = { path = "../rullur-cuda", optional = true }
+rullur-rocm = { path = "../rullur-rocm", optional = true }
 rullur-metal = { path = "../rullur-metal", optional = true }
 rullur-format = { path = "../rullur-format" }
 
@@ -22,6 +23,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 ndarray = { workspace = true }
+regex = "1.10"
 axum = { workspace = true, features = ["ws", "macros"] }
 tower = { workspace = true }
 tower-http = { workspace = true, features = ["cors", "trace"] }
@@ -48,7 +50,7 @@ jemallocator = { version = "0.5", optional = true }
 [features]
 default = ["jemalloc"]
 cuda = ["rullur-cuda", "rullur-cuda/cuda", "rullur-executor/cuda"]
-rocm = ["rullur-executor/rocm"]
+rocm = ["rullur-rocm", "rullur-rocm/rocm", "rullur-executor/rocm"]
 metal = ["rullur-metal", "rullur-executor/metal"]
 # High-performance memory allocators
 mimalloc = ["dep:mimalloc"]

@@ -38,6 +38,15 @@ pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
     })
 }
 
+/// Readiness check handler - distinguishes "server up" from "model loaded and ready"
+pub async fn health_ready(State(state): State<AppState>) -> Json<HealthResponse> {
+    Json(HealthResponse {
+        status: if state.engine.has_model() { "ready".to_string() } else { "not_ready".to_string() },
+        version: crate::API_VERSION.to_string(),
+        model_loaded: state.engine.has_model(),
+    })
+}
+
 /// Metrics handler
 pub async fn metrics(State(state): State<AppState>) -> Json<MetricsResponse> {
     let stats = state.engine.get_stats();
@@ -61,7 +70,7 @@ pub async fn metrics(State(state): State<AppState>) -> Json<MetricsResponse> {
         num_requests_failed: stats.requests_failed,
         avg_generation_time,
         avg_tokens_per_second,
-        gpu_cache_usage: 0.0,
+        gpu_cache_usage: state.engine.gpu_cache_usage(),
     })
 }
 
@@ -123,6 +132,10 @@ pub async fn create_completion(
     // Validate request
     request.validate().map_err(|e| ApiError::InvalidRequest(e.to_string()))?;
 
+    // Build constraint from request fields
+    let vocab = state.engine.vocabulary();
+    let constraint = request.build_constraint(&vocab);
+
     // Extract prompt
     let prompt = match request.prompt {
         PromptInput::Single(p) => p,
@@ -148,6 +161,7 @@ pub async fn create_completion(
         stop: request.stop,
         ignore_eos: false,
         logprobs: None,
+        constraint,
     };
 
     // Generate
@@ -192,6 +206,10 @@ pub async fn create_chat_completion(
     // Validate request (includes empty messages check)
     request.validate().map_err(|e| ApiError::InvalidRequest(e.to_string()))?;
 
+    // Build constraint from request fields
+    let vocab = state.engine.vocabulary();
+    let constraint = request.build_constraint(&vocab);
+
     // Convert to sampling params
     let sampling_params = SamplingParams {
         max_tokens: request.max_tokens,
@@ -204,6 +222,7 @@ pub async fn create_chat_completion(
         stop: request.stop,
         ignore_eos: false,
         logprobs: None,
+        constraint,
     };
 
     // Generate
@@ -267,6 +286,10 @@ pub async fn create_completion_stream(
 ) -> ApiResult<Sse<Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>>>> {
     request.validate().ok();
 
+    // Build constraint from request fields
+    let vocab = state.engine.vocabulary();
+    let constraint = request.build_constraint(&vocab);
+
     let prompt = match request.prompt {
         PromptInput::Single(p) => p,
         PromptInput::Multiple(prompts) => prompts.into_iter().next().unwrap_or_default(),
@@ -287,6 +310,7 @@ pub async fn create_completion_stream(
         stop: request.stop.clone(),
         ignore_eos: false,
         logprobs: None,
+        constraint,
     };
 
     match state.engine.generate_stream(prompt, sampling).await {
@@ -334,6 +358,10 @@ pub async fn create_chat_completion_stream(
     let request_id = format!("chatcmpl-{}", Uuid::new_v4());
     let created = current_timestamp();
 
+    // Build constraint from request fields
+    let vocab = state.engine.vocabulary();
+    let constraint = request.build_constraint(&vocab);
+
     let sampling = SamplingParams {
         max_tokens: request.max_tokens,
         temperature: request.temperature,
@@ -345,6 +373,7 @@ pub async fn create_chat_completion_stream(
         stop: request.stop.clone(),
         ignore_eos: false,
         logprobs: None,
+        constraint,
     };
 
     let chat_prompt = match crate::chat_template::ChatTemplate::from_model(&model) {

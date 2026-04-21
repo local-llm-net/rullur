@@ -33,6 +33,11 @@ pub mod ffi;
 pub mod hip_context;
 pub mod new_ops;
 
+#[cfg(feature = "rocm")]
+pub mod buffer;
+#[cfg(feature = "rocm")]
+pub mod backend;
+
 // Hardware-specific accelerations
 pub mod matrix_cores;
 
@@ -48,6 +53,12 @@ pub use new_ops::{
     AwqDequantizeHip, AwqGemmHip, Conv1dHip, Conv2dHip, GeluHip, HipOpError, HipOpResult,
     PatchEmbedHip, PerceiverCrossAttentionHip,
 };
+
+// Backend exports
+#[cfg(feature = "rocm")]
+pub use backend::{RocmBackend, RocmError, check_hip_error};
+#[cfg(feature = "rocm")]
+pub use buffer::HipBuffer;
 
 // When rocm is disabled, still export error types
 #[cfg(not(feature = "rocm"))]

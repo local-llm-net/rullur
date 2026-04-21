@@ -91,6 +91,7 @@ fn test_chunked_prefill_integration() {
         num_heads: 4,
         head_dim: 64,
         dtype: DataType::F32,
+        turboquant_config: None,
     };
     let kv_cache = Arc::new(PagedKVCache::new(cache_config, block_allocator.clone()).unwrap());
 
@@ -396,6 +397,7 @@ async fn test_e2e_multifeature_integration() {
         num_heads: 4,
         head_dim: 64,
         dtype: DataType::F32,
+        turboquant_config: None,
     };
     let e2e_allocator = Arc::new(BlockAllocator::new(16, num_blocks));
     let kv_cache = Arc::new(PagedKVCache::new(cache_config, e2e_allocator.clone()).unwrap());

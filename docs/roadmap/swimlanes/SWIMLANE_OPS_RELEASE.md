@@ -1,7 +1,7 @@
 # Swimlane: Ops and Release
 
 **Owner:** Agent G
-**Last Updated:** 2026-04-19
+**Last Updated:** 2026-04-20
 **Status:** Yellow
 
 ## Objective
@@ -25,16 +25,19 @@ Create the release, CI, observability, and deployment gates required to call the
 ## Completed This Period
 
 - Created the swimlane and defined the release-hardening scope.
+- Created `docs/roadmap/swimlanes/CI_TOPOLOGY.md` defining PR, nightly, and release CI lanes with runner requirements and gating rules.
+- Created `docs/roadmap/swimlanes/RELEASE_CHECKLIST.md` with step-by-step validation for all 7 release gate criteria.
+- Created `docs/roadmap/swimlanes/METRICS_REQUIREMENTS.md` defining required server metrics, health/readiness probes, benchmark output schema, and Prometheus integration.
 
 ## In Progress
 
-- Defining the minimum release gate for the first production slice.
+- Implementing the CI configuration files (GitHub Actions workflows).
 
 ## Next 3 Tasks
 
-- Define PR, nightly, and release CI responsibilities
-- Define the required metrics, probes, and release artifacts
-- Define the release checklist for the single-node CUDA slice
+- Create `.github/workflows/pr.yml` for the PR lane
+- Create `.github/workflows/nightly.yml` for the nightly lane (requires self-hosted GPU runners)
+- Create `.github/workflows/release.yml` for the release lane
 
 ## Blocked On
 
@@ -42,7 +45,9 @@ Create the release, CI, observability, and deployment gates required to call the
 
 ## Evidence
 
-- Security and server-related components exist in the codebase, but release criteria and CI lane boundaries are not yet the source of truth.
+- CI topology document defines three lanes: PR (15min, no GPU), Nightly (60min, both GPU lanes), Release (120min, both GPU lanes).
+- Release checklist covers all 7 gate criteria from the production plan.
+- Metrics requirements define TTFT, TPOT, throughput, error rate, GPU memory, and cache hit ratio as required metrics.
 
 ## Risks
 
@@ -52,3 +57,5 @@ Create the release, CI, observability, and deployment gates required to call the
 ## Decisions
 
 - Release hardening begins before feature-complete parity work.
+- PR lane must not require GPU hardware — most contributors don't have CUDA GPUs.
+- Both GPU lanes are required from day 1 for nightly and release.

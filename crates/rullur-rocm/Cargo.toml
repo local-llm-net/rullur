@@ -5,6 +5,9 @@ edition = "2021"
 
 [dependencies]
 rullur-core = { path = "../rullur-core" }
+rullur-micro-ops = { path = "../rullur-micro-ops" }
+rullur-cpu = { path = "../rullur-cpu" }
+thiserror = { workspace = true }
 libc = "0.2"
 parking_lot = "0.12"
 

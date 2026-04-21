@@ -1,5 +1,10 @@
 //! Structured Generation: Constrained Decoding
 //!
+//! **Deprecated**: This module is superseded by [`crate::structured_generation`], which
+//! provides the canonical `ConstraintType`, `StructuredGenerator`, `Vocabulary`, and
+//! `TokenMask` types. This module is kept only for backward compatibility and will be
+//! removed in a future release.
+//!
 //! Implements constrained generation for:
 //! - JSON schema validation
 //! - Regex patterns

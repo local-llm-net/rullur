@@ -1,7 +1,7 @@
 # Swimlane: Structured Output
 
 **Owner:** Agent F
-**Last Updated:** 2026-04-19
+**Last Updated:** 2026-04-20
 **Status:** Yellow
 
 ## Objective
@@ -24,17 +24,28 @@ Deliver one real, useful structured-output path for the production slice, inspir
 
 ## Completed This Period
 
-- Created the swimlane and narrowed the first structured-output milestone to a useful subset.
+- Analyzed both implementations: `structured_generation.rs` (518 lines, real implementations) vs `structured_gen.rs` (326 lines, mostly TODO stubs)
+- **Selected canonical implementation:** `structured_generation.rs` (Vocabulary-based API)
+- Added `Choice(Vec<String>)` constraint variant with working prefix-matching logic
+- Added `Grammar(String)` constraint variant (stub with TODO for v2)
+- Added `TokenMask` struct with `intersect()` for composable constraints
+- Added `get_token_mask()` method on `StructuredGenerator`
+- Added convenience wrappers: `JsonGenerator`, `RegexGenerator`, `ChoiceGenerator`
+- Extended `is_complete()` for Choice and Grammar constraint types
+- Updated `lib.rs` exports: `TokenMask`, `JsonGenerator`, `RegexGenerator`, `ChoiceGenerator`
+- Created analysis document at `docs/roadmap/swimlanes/STRUCTURED_GEN_ANALYSIS.md`
+- Code compiles clean (`cargo check -p rullur-executor` passes)
 
 ## In Progress
 
-- Identifying the canonical structured-generation path and its API integration points.
+- Deprecating `structured_gen.rs` for production use
+- Defining the v1 structured-output conformance set for serving
 
 ## Next 3 Tasks
 
-- Choose the canonical implementation and deprecate the duplicate path for production work
-- Define the minimum JSON subset and regex coverage for v1
-- Define the first serving-level structured-output conformance set
+- Wire `ConstraintType` into the API serving path (map `regex`/`json_schema` fields in API request models to `ConstraintType`)
+- Add `structured_gen.rs` deprecation notice and migrate `feature_parity_integration_test.rs`
+- Define and implement the first serving-level structured-output conformance set (regex + JSON subset)
 
 ## Blocked On
 
@@ -42,7 +53,10 @@ Deliver one real, useful structured-output path for the production slice, inspir
 
 ## Evidence
 
-- Structured-generation implementations exist in the codebase, but the production path must choose one and wire it into serving.
+- Full comparison at `docs/roadmap/swimlanes/STRUCTURED_GEN_ANALYSIS.md`
+- `structured_generation.rs` now has: Regex (real), JSON (real state analyzer), Choice (real), Grammar (stub), Custom (real callable)
+- `structured_gen.rs` has: JSON (TODO stub), Regex (TODO stub), Choice (working), Grammar (TODO stub), Custom (string identifier only)
+- API models already have `regex` and `json_schema` fields in `rullur-api/src/models.rs`
 
 ## Risks
 
@@ -51,4 +65,6 @@ Deliver one real, useful structured-output path for the production slice, inspir
 
 ## Decisions
 
-- Deliver a useful subset first, not broad structured-generation parity.
+- **Canonical implementation:** `structured_generation.rs` — real implementations, immutable API, `is_complete()`, bidirectional vocabulary
+- **v1 supported subset:** Regex, JSON, Choice, Custom (Grammar is stub for v2)
+- **Single-tool-call:** Modeled as JSON schema constraint, no dedicated type needed for v1

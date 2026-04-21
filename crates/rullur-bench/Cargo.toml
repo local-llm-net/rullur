@@ -38,6 +38,16 @@ statistical = "1.0"
 # For benchmarks
 ndarray = { workspace = true }
 
+# HTTP client for serving benchmarks against a live rullur server
+reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"], optional = true }
+tokio = { workspace = true, optional = true }
+futures = { version = "0.3", optional = true }
+
+[features]
+default = []
+# Enable real HTTP-based serving benchmarks (requires a running server)
+serving = ["dep:reqwest", "dep:tokio", "dep:futures"]
+
 [dev-dependencies]
 tempfile = "3.10"
 

@@ -247,6 +247,7 @@ impl ApiServer {
         let vllm_routes = Router::new()
             .route("/generate", post(generate))
             .route("/health", get(health))
+            .route("/health/ready", get(health_ready))
             .route("/metrics", get(metrics));
 
         // Combine all routes
@@ -332,6 +333,7 @@ impl ApiServer {
         info!("  vLLM-compatible:");
         info!("    POST /generate");
         info!("    GET  /health");
+        info!("    GET  /health/ready");
         info!("    GET  /metrics");
 
         let app = self.build_router();

@@ -43,6 +43,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[cfg(feature = "cuda")]
 use std::sync::Arc;
+#[cfg(feature = "cuda")]
+use half;
 
 pub mod ffi;
 
@@ -99,6 +101,12 @@ pub use flash_attention_v2::{FlashAttentionV2, FlashAttentionV2Config, FlashAtte
 // PagedAttention exports
 #[cfg(feature = "cuda")]
 pub use paged_attention::PagedAttention;
+
+// KV Cache exports
+#[cfg(feature = "cuda")]
+pub mod kv_cache;
+#[cfg(feature = "cuda")]
+pub use kv_cache::{CudaKVCache, CudaKVCacheLayer};
 
 // GPTQ exports
 #[cfg(feature = "cuda")]
@@ -162,6 +170,10 @@ pub struct CudaBackend {
     fallback_counts: RwLock<HashMap<String, u64>>,
     backend_type: BackendType,
     total_memory_bytes: usize,
+    /// GPU-resident KV cache for autoregressive serving.
+    kv_cache: RwLock<Option<CudaKVCache>>,
+    /// Tracks which attention layer we're currently processing (resets each forward pass).
+    attn_layer_counter: AtomicU64,
 }
 
 #[cfg(feature = "cuda")]
@@ -198,6 +210,24 @@ impl CudaBackend {
             }
         }
 
+        // Enable tensor core math mode for Ampere+ GPUs
+        // Must read sm_version from env since self isn't constructed yet
+        let backend_type = detect_backend_type();
+        let sm_ver = match backend_type {
+            BackendType::CudaAmpere => 80,
+            BackendType::CudaAda => 89,
+            BackendType::CudaHopper => 90,
+            BackendType::CudaBlackwell => 100,
+            _ => 0,
+        };
+        if sm_ver >= 80 {
+            unsafe {
+                ffi::cublasSetMathMode(cublas_handle, ffi::CUBLAS_TENSOR_OP_MATH);
+            }
+            // Note: We intentionally don't check the return value here.
+            // If it fails (e.g., on older hardware), we fall back to default math.
+        }
+
         Ok(Self {
             device_id,
             stream,
@@ -209,6 +239,8 @@ impl CudaBackend {
             fallback_counts: RwLock::new(HashMap::new()),
             backend_type: detect_backend_type(),
             total_memory_bytes: detect_total_memory_bytes(),
+            kv_cache: RwLock::new(None),
+            attn_layer_counter: AtomicU64::new(0),
         })
     }
 
@@ -272,6 +304,69 @@ impl CudaBackend {
 
     pub fn fallback_counts(&self) -> HashMap<String, u64> {
         self.fallback_counts.read().clone()
+    }
+
+    /// Get the GPU compute capability as a numeric SM version (e.g., 80 for SM80).
+    /// Used to gate features like BF16 GEMM which require SM80+.
+    fn sm_version(&self) -> i32 {
+        match self.backend_type {
+            BackendType::CudaAmpere => 80,
+            BackendType::CudaAda => 89,
+            BackendType::CudaHopper => 90,
+            BackendType::CudaBlackwell => 100,
+            _ => 0,
+        }
+    }
+
+    /// Create a GPU-resident KV cache for autoregressive generation.
+    ///
+    /// Once created, the FlashAttention handler will automatically append K/V
+    /// to the cache and use the decode kernel for autoregressive steps.
+    pub fn create_kv_cache(
+        &self,
+        num_layers: usize,
+        batch_size: usize,
+        max_seq_len: usize,
+        num_kv_heads: usize,
+        head_dim: usize,
+    ) -> CudaResult<()> {
+        let cache = CudaKVCache::new(num_layers, batch_size, max_seq_len, num_kv_heads, head_dim)?;
+        *self.kv_cache.write() = Some(cache);
+        self.attn_layer_counter.store(0, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Clear the KV cache for a new sequence.
+    ///
+    /// Resets all layer seq_lens to 0 and the attention layer counter.
+    pub fn clear_kv_cache(&self) {
+        if let Some(ref mut cache) = *self.kv_cache.write() {
+            cache.clear();
+        }
+        self.attn_layer_counter.store(0, Ordering::SeqCst);
+    }
+
+    /// Check if a KV cache is active.
+    pub fn has_kv_cache(&self) -> bool {
+        self.kv_cache.read().is_some()
+    }
+
+    /// Get the current sequence length in the KV cache for a given layer.
+    pub fn kv_cache_seq_len(&self, layer_idx: usize) -> usize {
+        self.kv_cache
+            .read()
+            .as_ref()
+            .map(|c| c.seq_len(layer_idx))
+            .unwrap_or(0)
+    }
+
+    /// Get the total GPU memory consumed by the KV cache, in bytes.
+    pub fn kv_cache_memory_bytes(&self) -> usize {
+        self.kv_cache
+            .read()
+            .as_ref()
+            .map(|c| c.memory_bytes())
+            .unwrap_or(0)
     }
 
     fn record_fallback(&self, op_name: &str) {
@@ -463,12 +558,7 @@ impl CudaBackend {
         let b_shape = self.buffer_shape(b_buffer)?;
         let out_shape = self.buffer_shape(out_buffer)?;
 
-        if a_shape.dtype != DataType::F32 || b_shape.dtype != DataType::F32 || out_shape.dtype != DataType::F32 {
-            return Err(RullurError::UnsupportedOp(
-                "CUDA native Gemm currently supports F32 only".to_string(),
-            ));
-        }
-
+        // Common dimension validation (independent of dtype)
         let (a_rows, a_cols) = flatten_to_matrix_dims(&a_shape)?;
         let (b_rows, b_cols) = flatten_to_matrix_dims(&b_shape)?;
         let (out_rows, out_cols) = flatten_to_matrix_dims(&out_shape)?;
@@ -492,47 +582,214 @@ impl CudaBackend {
             )));
         }
 
-        let a_ptr = self.buffer_ptr(a_buffer)? as *const f32;
-        let b_ptr = self.buffer_ptr(b_buffer)? as *const f32;
-        let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
-
-        let cublas_trans_a = if trans_b {
-            ffi::CUBLAS_OP_T
-        } else {
-            ffi::CUBLAS_OP_N
-        };
-        let cublas_trans_b = if trans_a {
-            ffi::CUBLAS_OP_T
-        } else {
-            ffi::CUBLAS_OP_N
-        };
-
+        // cuBLAS uses column-major layout; we swap trans_a/trans_b
+        // and map row-major B/A to column-major A/B conventions
+        let cublas_trans_a = if trans_b { ffi::CUBLAS_OP_T } else { ffi::CUBLAS_OP_N };
+        let cublas_trans_b = if trans_a { ffi::CUBLAS_OP_T } else { ffi::CUBLAS_OP_N };
         let lda = if trans_b { k } else { n } as i32;
         let ldb = if trans_a { m } else { k } as i32;
         let ldc = n as i32;
 
-        unsafe {
-            let status = ffi::cublasSgemm_v2(
-                self.cublas_handle,
-                cublas_trans_a,
-                cublas_trans_b,
-                n as i32,
-                m as i32,
-                k as i32,
-                &alpha as *const f32,
-                b_ptr,
-                lda,
-                a_ptr,
-                ldb,
-                &beta as *const f32,
-                out_ptr,
-                ldc,
-            );
+        // Dispatch based on dtype combination
+        match (a_shape.dtype, b_shape.dtype, out_shape.dtype) {
+            // --- F32 x F32 -> F32 (existing path) ---
+            (DataType::F32, DataType::F32, DataType::F32) => {
+                let a_ptr = self.buffer_ptr(a_buffer)? as *const f32;
+                let b_ptr = self.buffer_ptr(b_buffer)? as *const f32;
+                let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
 
-            if status != ffi::CUBLAS_STATUS_SUCCESS {
-                return Err(RullurError::Cuda(format!(
-                    "cuBLAS GEMM failed with status {}",
-                    status
+                unsafe {
+                    let status = ffi::cublasSgemm_v2(
+                        self.cublas_handle,
+                        cublas_trans_a,
+                        cublas_trans_b,
+                        n as i32,
+                        m as i32,
+                        k as i32,
+                        &alpha as *const f32,
+                        b_ptr,
+                        lda,
+                        a_ptr,
+                        ldb,
+                        &beta as *const f32,
+                        out_ptr,
+                        ldc,
+                    );
+
+                    if status != ffi::CUBLAS_STATUS_SUCCESS {
+                        return Err(RullurError::Cuda(format!(
+                            "cuBLAS SGEMM failed with status {}",
+                            status
+                        )));
+                    }
+                }
+            }
+
+            // --- F16 x F16 -> F16 (cublasHgemm) ---
+            (DataType::F16, DataType::F16, DataType::F16) => {
+                let a_ptr = self.buffer_ptr(a_buffer)? as *const std::ffi::c_void;
+                let b_ptr = self.buffer_ptr(b_buffer)? as *const std::ffi::c_void;
+                let out_ptr = self.buffer_ptr(out_buffer)? as *mut std::ffi::c_void;
+
+                // cublasHgemm takes alpha/beta as __half pointers
+                let alpha_f16 = half::f16::from_f32(alpha);
+                let beta_f16 = half::f16::from_f32(beta);
+
+                unsafe {
+                    let status = ffi::cublasHgemm(
+                        self.cublas_handle,
+                        cublas_trans_a,
+                        cublas_trans_b,
+                        n as i32,
+                        m as i32,
+                        k as i32,
+                        &alpha_f16 as *const half::f16 as *const std::ffi::c_void,
+                        b_ptr,
+                        lda,
+                        a_ptr,
+                        ldb,
+                        &beta_f16 as *const half::f16 as *const std::ffi::c_void,
+                        out_ptr,
+                        ldc,
+                    );
+
+                    if status != ffi::CUBLAS_STATUS_SUCCESS {
+                        return Err(RullurError::Cuda(format!(
+                            "cuBLAS HGEMM failed with status {}",
+                            status
+                        )));
+                    }
+                }
+            }
+
+            // --- F16 x F16 -> F32 (mixed precision via cublasGemmEx) ---
+            (DataType::F16, DataType::F16, DataType::F32) => {
+                let a_ptr = self.buffer_ptr(a_buffer)? as *const std::ffi::c_void;
+                let b_ptr = self.buffer_ptr(b_buffer)? as *const std::ffi::c_void;
+                let out_ptr = self.buffer_ptr(out_buffer)? as *mut std::ffi::c_void;
+
+                unsafe {
+                    let status = ffi::cublasGemmEx(
+                        self.cublas_handle,
+                        cublas_trans_a,
+                        cublas_trans_b,
+                        n as i32,
+                        m as i32,
+                        k as i32,
+                        &alpha as *const f32 as *const std::ffi::c_void,
+                        b_ptr,
+                        ffi::CUDA_R_16F,
+                        lda,
+                        a_ptr,
+                        ffi::CUDA_R_16F,
+                        ldb,
+                        &beta as *const f32 as *const std::ffi::c_void,
+                        out_ptr,
+                        ffi::CUDA_R_32F,
+                        ldc,
+                        ffi::CUDA_R_32F, // FP32 accumulation for numerical stability
+                        ffi::CUBLAS_GEMM_DEFAULT_TENSOR_OP,
+                    );
+
+                    if status != ffi::CUBLAS_STATUS_SUCCESS {
+                        return Err(RullurError::Cuda(format!(
+                            "cuBLAS GEMM Ex (F16->F32) failed with status {}",
+                            status
+                        )));
+                    }
+                }
+            }
+
+            // --- BF16 x BF16 -> BF16 (cublasGemmEx, SM80+) ---
+            (DataType::BF16, DataType::BF16, DataType::BF16) => {
+                if self.sm_version() < 80 {
+                    return Err(RullurError::UnsupportedOp(
+                        "CUDA BF16 Gemm requires compute capability 8.0+ (Ampere)".to_string(),
+                    ));
+                }
+                let a_ptr = self.buffer_ptr(a_buffer)? as *const std::ffi::c_void;
+                let b_ptr = self.buffer_ptr(b_buffer)? as *const std::ffi::c_void;
+                let out_ptr = self.buffer_ptr(out_buffer)? as *mut std::ffi::c_void;
+
+                unsafe {
+                    let status = ffi::cublasGemmEx(
+                        self.cublas_handle,
+                        cublas_trans_a,
+                        cublas_trans_b,
+                        n as i32,
+                        m as i32,
+                        k as i32,
+                        &alpha as *const f32 as *const std::ffi::c_void,
+                        b_ptr,
+                        ffi::CUDA_R_16BF,
+                        lda,
+                        a_ptr,
+                        ffi::CUDA_R_16BF,
+                        ldb,
+                        &beta as *const f32 as *const std::ffi::c_void,
+                        out_ptr,
+                        ffi::CUDA_R_16BF,
+                        ldc,
+                        ffi::CUDA_R_32F, // FP32 accumulation for numerical stability
+                        ffi::CUBLAS_GEMM_DEFAULT_TENSOR_OP,
+                    );
+
+                    if status != ffi::CUBLAS_STATUS_SUCCESS {
+                        return Err(RullurError::Cuda(format!(
+                            "cuBLAS GEMM Ex (BF16) failed with status {}",
+                            status
+                        )));
+                    }
+                }
+            }
+
+            // --- BF16 x BF16 -> F32 (mixed precision via cublasGemmEx, SM80+) ---
+            (DataType::BF16, DataType::BF16, DataType::F32) => {
+                if self.sm_version() < 80 {
+                    return Err(RullurError::UnsupportedOp(
+                        "CUDA BF16 Gemm requires compute capability 8.0+ (Ampere)".to_string(),
+                    ));
+                }
+                let a_ptr = self.buffer_ptr(a_buffer)? as *const std::ffi::c_void;
+                let b_ptr = self.buffer_ptr(b_buffer)? as *const std::ffi::c_void;
+                let out_ptr = self.buffer_ptr(out_buffer)? as *mut std::ffi::c_void;
+
+                unsafe {
+                    let status = ffi::cublasGemmEx(
+                        self.cublas_handle,
+                        cublas_trans_a,
+                        cublas_trans_b,
+                        n as i32,
+                        m as i32,
+                        k as i32,
+                        &alpha as *const f32 as *const std::ffi::c_void,
+                        b_ptr,
+                        ffi::CUDA_R_16BF,
+                        lda,
+                        a_ptr,
+                        ffi::CUDA_R_16BF,
+                        ldb,
+                        &beta as *const f32 as *const std::ffi::c_void,
+                        out_ptr,
+                        ffi::CUDA_R_32F,
+                        ldc,
+                        ffi::CUDA_R_32F, // FP32 accumulation for numerical stability
+                        ffi::CUBLAS_GEMM_DEFAULT_TENSOR_OP,
+                    );
+
+                    if status != ffi::CUBLAS_STATUS_SUCCESS {
+                        return Err(RullurError::Cuda(format!(
+                            "cuBLAS GEMM Ex (BF16->F32) failed with status {}",
+                            status
+                        )));
+                    }
+                }
+            }
+
+            _ => {
+                return Err(RullurError::UnsupportedOp(format!(
+                    "CUDA native Gemm unsupported dtype combination: A={:?}, B={:?}, C={:?}",
+                    a_shape.dtype, b_shape.dtype, out_shape.dtype
                 )));
             }
         }
@@ -805,21 +1062,115 @@ impl CudaBackend {
         let v_ptr = self.buffer_ptr(v_buffer)? as *const f32;
         let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
 
-        unsafe {
-            ffi::launch_flattened_attention_gqa_fp32(
-                q_ptr,
-                k_ptr,
-                v_ptr,
-                out_ptr,
-                q_batch as i32,
-                q_seq_len as i32,
-                kv_seq_len as i32,
-                num_heads as i32,
-                num_kv_heads as i32,
-                head_dim as i32,
-                causal,
-                self.stream,
-            );
+        let kv_hidden = num_kv_heads * head_dim;
+
+        // Check if KV cache is active for autoregressive serving
+        let use_kv_cache = self.has_kv_cache();
+
+        if use_kv_cache {
+            // Determine which attention layer we're processing
+            let layer_idx = {
+                let num_layers = self.kv_cache.read().as_ref().unwrap().layers.len();
+                let counter = self.attn_layer_counter.load(Ordering::SeqCst);
+                let idx = if counter as usize >= num_layers { 0 } else { counter as usize };
+                self.attn_layer_counter.store(idx as u64 + 1, Ordering::SeqCst);
+                idx
+            };
+
+            // Read current cache state
+            let (cache_seq_len_before, max_seq_len) = {
+                let cache_guard = self.kv_cache.read();
+                let cache = cache_guard.as_ref().unwrap();
+                (cache.seq_len(layer_idx), cache.max_seq_len)
+            };
+
+            let total_kv_seq_len = cache_seq_len_before + q_seq_len;
+            let is_decode = cache_seq_len_before > 0 && q_seq_len == 1;
+
+            // Append K/V to cache (write lock)
+            {
+                let mut cache_guard = self.kv_cache.write();
+                let cache = cache_guard.as_mut().unwrap();
+                let layer = &mut cache.layers[layer_idx];
+
+                unsafe {
+                    ffi::launch_kv_cache_append_fp32(
+                        k_ptr,
+                        v_ptr,
+                        layer.key_cache.as_ptr() as *mut f32,
+                        layer.value_cache.as_ptr() as *mut f32,
+                        q_batch as i32,
+                        q_seq_len as i32,
+                        cache_seq_len_before as i32,
+                        kv_hidden as i32,
+                        max_seq_len as i32,
+                        self.stream,
+                    );
+                }
+
+                layer.seq_lens[0] = total_kv_seq_len;
+            }
+
+            if is_decode {
+                // Decode mode: Q is [1, 1, q_hidden], K/V come from GPU cache
+                let cache_guard = self.kv_cache.read();
+                let cache = cache_guard.as_ref().unwrap();
+                let layer = &cache.layers[layer_idx];
+
+                unsafe {
+                    ffi::launch_flattened_attention_decode_gqa_fp32(
+                        q_ptr,
+                        layer.key_cache.as_ptr() as *const f32,
+                        layer.value_cache.as_ptr() as *const f32,
+                        out_ptr,
+                        q_batch as i32,
+                        q_seq_len as i32,
+                        total_kv_seq_len as i32,
+                        num_heads as i32,
+                        num_kv_heads as i32,
+                        head_dim as i32,
+                        causal,
+                        cache.max_seq_len as i32,
+                        self.stream,
+                    );
+                }
+            } else {
+                // Prefill mode: use standard kernel, K/V already appended to cache
+                unsafe {
+                    ffi::launch_flattened_attention_gqa_fp32(
+                        q_ptr,
+                        k_ptr,
+                        v_ptr,
+                        out_ptr,
+                        q_batch as i32,
+                        q_seq_len as i32,
+                        kv_seq_len as i32,
+                        num_heads as i32,
+                        num_kv_heads as i32,
+                        head_dim as i32,
+                        causal,
+                        self.stream,
+                    );
+                }
+            }
+        } else {
+            // No KV cache: standard prefill-only path
+            unsafe {
+                ffi::launch_flattened_attention_gqa_fp32(
+                    q_ptr,
+                    k_ptr,
+                    v_ptr,
+                    out_ptr,
+                    q_batch as i32,
+                    q_seq_len as i32,
+                    kv_seq_len as i32,
+                    num_heads as i32,
+                    num_kv_heads as i32,
+                    head_dim as i32,
+                    causal,
+                    self.stream,
+                );
+            }
         }
 
         check_cuda_error().map_err(cuda_to_rullur_error)
@@ -1159,6 +1510,18 @@ impl Backend for CudaBackend {
 
     fn free_memory(&self) -> usize {
         self.total_memory_bytes.saturating_sub(self.allocated_bytes())
+    }
+
+    fn init_kv_cache(
+        &self,
+        num_layers: usize,
+        batch_size: usize,
+        max_seq_len: usize,
+        num_kv_heads: usize,
+        head_dim: usize,
+    ) -> RullurResult<()> {
+        self.create_kv_cache(num_layers, batch_size, max_seq_len, num_kv_heads, head_dim)
+            .map_err(|e| RullurError::Backend(format!("Failed to create CUDA KV cache: {}", e)))
     }
 }
 
