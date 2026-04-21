@@ -7,9 +7,17 @@ use crate::engine::{BackendSelection, InferenceEngine};
 use crate::errors::{ApiError, ApiResult};
 use rullur_core::{Backend, DataType, TensorId, TensorShape};
 use rullur_cpu::CpuBackend;
-use rullur_decomposer::{ComputeGraph, GraphBuilder, LlamaModel, LlamaModelWeights};
+use rullur_decomposer::{
+    ComputeGraph, GraphBuilder,
+    LlamaModel, LlamaModelWeights,
+    MistralModel, QwenModel, GemmaModel, PhiModel, MixtralModel, DeepSeekModel,
+};
 use rullur_executor::InferenceSession;
-use rullur_model_loader::{ModelMetadata, ModelWeights, ModelArchitecture};
+use rullur_model_loader::{
+    ModelMetadata, ModelWeights, ModelArchitecture,
+    MistralWeightNames, QwenWeightNames, GemmaWeightNames, PhiWeightNames,
+    MixtralWeightNames, DeepSeekWeightNames,
+};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -659,9 +667,111 @@ impl ModelLoader {
 
                 Ok((graph, weight_tensor_ids))
             }
+            ModelArchitecture::Mistral => {
+                let mut builder = GraphBuilder::new();
+                let model = MistralModel::new(metadata.clone());
+                let weight_ids = model.allocate_weights(&mut builder);
+                let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
+                let input_token = builder.alloc_tensor(input_shape);
+                let logits = model
+                    .decompose_model(&mut builder, input_token, &weight_ids, 1, 1)
+                    .map_err(|e| ApiError::Internal(format!("Failed to build graph: {}", e)))?;
+                builder.mark_inputs(vec![input_token]);
+                builder.mark_outputs(vec![logits]);
+                let weight_tensor_ids = model.get_weight_tensor_ids(&weight_ids);
+                let graph = builder
+                    .build()
+                    .map_err(|e| ApiError::Internal(format!("Failed to finalize graph: {}", e)))?;
+                Ok((graph, weight_tensor_ids))
+            }
+            ModelArchitecture::Qwen => {
+                let mut builder = GraphBuilder::new();
+                let model = QwenModel::new(metadata.clone(), false);
+                let weight_ids = model.allocate_weights(&mut builder);
+                let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
+                let input_token = builder.alloc_tensor(input_shape);
+                let logits = model
+                    .decompose_model(&mut builder, input_token, &weight_ids, 1, 1)
+                    .map_err(|e| ApiError::Internal(format!("Failed to build graph: {}", e)))?;
+                builder.mark_inputs(vec![input_token]);
+                builder.mark_outputs(vec![logits]);
+                let weight_tensor_ids = model.get_weight_tensor_ids(&weight_ids);
+                let graph = builder
+                    .build()
+                    .map_err(|e| ApiError::Internal(format!("Failed to finalize graph: {}", e)))?;
+                Ok((graph, weight_tensor_ids))
+            }
+            ModelArchitecture::Gemma => {
+                let mut builder = GraphBuilder::new();
+                let model = GemmaModel::new(metadata.clone());
+                let weight_ids = model.allocate_weights(&mut builder, metadata.tie_word_embeddings);
+                let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
+                let input_token = builder.alloc_tensor(input_shape);
+                let logits = model
+                    .decompose_model(&mut builder, input_token, &weight_ids, 1, 1)
+                    .map_err(|e| ApiError::Internal(format!("Failed to build graph: {}", e)))?;
+                builder.mark_inputs(vec![input_token]);
+                builder.mark_outputs(vec![logits]);
+                let weight_tensor_ids = model.get_weight_tensor_ids(&weight_ids);
+                let graph = builder
+                    .build()
+                    .map_err(|e| ApiError::Internal(format!("Failed to finalize graph: {}", e)))?;
+                Ok((graph, weight_tensor_ids))
+            }
+            ModelArchitecture::Phi => {
+                let mut builder = GraphBuilder::new();
+                let model = PhiModel::new(metadata.clone());
+                let weight_ids = model.allocate_weights(&mut builder);
+                let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
+                let input_token = builder.alloc_tensor(input_shape);
+                let logits = model
+                    .decompose_model(&mut builder, input_token, &weight_ids, 1, 1)
+                    .map_err(|e| ApiError::Internal(format!("Failed to build graph: {}", e)))?;
+                builder.mark_inputs(vec![input_token]);
+                builder.mark_outputs(vec![logits]);
+                let weight_tensor_ids = model.get_weight_tensor_ids(&weight_ids);
+                let graph = builder
+                    .build()
+                    .map_err(|e| ApiError::Internal(format!("Failed to finalize graph: {}", e)))?;
+                Ok((graph, weight_tensor_ids))
+            }
+            ModelArchitecture::Mixtral => {
+                let mut builder = GraphBuilder::new();
+                let model = MixtralModel::new(metadata.clone());
+                let weight_ids = model.allocate_weights(&mut builder);
+                let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
+                let input_token = builder.alloc_tensor(input_shape);
+                let logits = model
+                    .decompose_model(&mut builder, input_token, &weight_ids, 1, 1)
+                    .map_err(|e| ApiError::Internal(format!("Failed to build graph: {}", e)))?;
+                builder.mark_inputs(vec![input_token]);
+                builder.mark_outputs(vec![logits]);
+                let weight_tensor_ids = model.get_weight_tensor_ids(&weight_ids);
+                let graph = builder
+                    .build()
+                    .map_err(|e| ApiError::Internal(format!("Failed to finalize graph: {}", e)))?;
+                Ok((graph, weight_tensor_ids))
+            }
+            ModelArchitecture::DeepSeekV2 | ModelArchitecture::DeepSeekV3 => {
+                let mut builder = GraphBuilder::new();
+                let model = DeepSeekModel::new(metadata.clone());
+                let weight_ids = model.allocate_weights(&mut builder);
+                let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
+                let input_token = builder.alloc_tensor(input_shape);
+                let logits = model
+                    .decompose_model(&mut builder, input_token, &weight_ids, 1, 1)
+                    .map_err(|e| ApiError::Internal(format!("Failed to build graph: {}", e)))?;
+                builder.mark_inputs(vec![input_token]);
+                builder.mark_outputs(vec![logits]);
+                let weight_tensor_ids = model.get_weight_tensor_ids(&weight_ids);
+                let graph = builder
+                    .build()
+                    .map_err(|e| ApiError::Internal(format!("Failed to finalize graph: {}", e)))?;
+                Ok((graph, weight_tensor_ids))
+            }
             other => Err(ApiError::Internal(format!(
                 "Graph building not yet implemented for architecture {:?}. \
-                 Currently supported: Llama, Llama3, CodeLlama, Yi",
+                 Currently supported: Llama, Llama3, CodeLlama, Yi, Mistral, Qwen, Gemma, Phi, Mixtral, DeepSeekV2/V3",
                 other
             ))),
         }
@@ -682,6 +792,34 @@ impl ModelLoader {
             | ModelArchitecture::CodeLlama
             | ModelArchitecture::Yi => {
                 let weight_names = LlamaWeightNames::new(metadata.num_layers, metadata.tie_word_embeddings);
+                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+            }
+            ModelArchitecture::Mistral => {
+                let weight_names = MistralWeightNames::new(metadata.num_layers);
+                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+            }
+            ModelArchitecture::Qwen => {
+                let weight_names = QwenWeightNames::new(metadata.num_layers, false);
+                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+            }
+            ModelArchitecture::Gemma => {
+                let weight_names = GemmaWeightNames::new(metadata.num_layers, metadata.tie_word_embeddings);
+                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+            }
+            ModelArchitecture::Phi => {
+                let weight_names = PhiWeightNames::new(metadata.num_layers);
+                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+            }
+            ModelArchitecture::Mixtral => {
+                let num_experts = metadata.num_experts.unwrap_or(8);
+                let weight_names = MixtralWeightNames::new(metadata.num_layers, num_experts);
+                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+            }
+            ModelArchitecture::DeepSeekV2 | ModelArchitecture::DeepSeekV3 => {
+                let num_experts = metadata.num_experts.unwrap_or(64);
+                let num_shared = metadata.num_shared_experts.unwrap_or(2);
+                let first_moe = metadata.first_moe_layer.unwrap_or(1);
+                let weight_names = DeepSeekWeightNames::new(metadata.num_layers, num_experts, num_shared, first_moe);
                 weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
             }
             other => {

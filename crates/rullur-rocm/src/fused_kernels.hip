@@ -401,4 +401,202 @@ void launch_layernorm_fp32(
     );
 }
 
+// ============================================================================
+// RMSNorm (Unweighted — gamma applied separately)
+// ============================================================================
+
+__global__ void rmsnorm_unweighted_kernel_fp32(
+    const float* __restrict__ input,
+    float* __restrict__ output,
+    const int M,
+    const int N,
+    const float eps
+) {
+    const int row = blockIdx.x;
+
+    if (row >= M) return;
+
+    __shared__ float shared_sum;
+    if (threadIdx.x == 0) {
+        shared_sum = 0.0f;
+    }
+
+    __syncthreads();
+
+    float sum_sq = 0.0f;
+    for (int i = threadIdx.x; i < N; i += blockDim.x) {
+        const float val = input[row * N + i];
+        sum_sq += val * val;
+    }
+
+    for (int offset = WARP_SIZE / 2; offset > 0; offset /= 2) {
+        sum_sq += __shfl_down(sum_sq, offset);
+    }
+
+    if (threadIdx.x % WARP_SIZE == 0) {
+        atomicAdd(&shared_sum, sum_sq);
+    }
+
+    __syncthreads();
+
+    const float rms = sqrtf(shared_sum / N + eps);
+
+    for (int i = threadIdx.x; i < N; i += blockDim.x) {
+        const int idx = row * N + i;
+        output[idx] = input[idx] / rms;
+    }
+}
+
+// ============================================================================
+// Embedding Lookup
+// ============================================================================
+
+__global__ void embedding_lookup_kernel_u32_f32(
+    const uint32_t* __restrict__ token_ids,
+    const float* __restrict__ embedding_table,
+    float* __restrict__ output,
+    const int num_tokens,
+    const int vocab_size,
+    const int hidden_size
+) {
+    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    const int total = num_tokens * hidden_size;
+
+    if (idx < total) {
+        const int token_idx = idx / hidden_size;
+        const int dim_idx = idx % hidden_size;
+        const uint32_t token_id = token_ids[token_idx];
+        // Clamp out-of-bounds token IDs
+        const int safe_id = (token_id < (uint32_t)vocab_size) ? (int)token_id : 0;
+        output[idx] = embedding_table[safe_id * hidden_size + dim_idx];
+    }
+}
+
+// ============================================================================
+// Elementwise Binary (Add / Mul)
+// ============================================================================
+
+__device__ inline float silu(float x) {
+    return x / (1.0f + expf(-x));
+}
+
+__global__ void elementwise_binary_kernel_fp32(
+    const float* __restrict__ a,
+    const float* __restrict__ b,
+    float* __restrict__ output,
+    const int a_rows,
+    const int b_rows,
+    const int cols,
+    const int op_type
+) {
+    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    const int total = (a_rows > b_rows ? a_rows : b_rows) * cols;
+
+    if (idx < total) {
+        const int row = idx / cols;
+        const int col = idx % cols;
+        const float av = a[(row % a_rows) * cols + col];
+        const float bv = b[(row % b_rows) * cols + col];
+        if (op_type == 0) {
+            output[idx] = av + bv;
+        } else {
+            output[idx] = av * bv;
+        }
+    }
+}
+
+// ============================================================================
+// SwiGLU
+// ============================================================================
+
+__global__ void swiglu_kernel_fp32(
+    const float* __restrict__ gate,
+    const float* __restrict__ up,
+    float* __restrict__ output,
+    const int rows,
+    const int cols
+) {
+    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    const int total = rows * cols;
+
+    if (idx < total) {
+        const float g = gate[idx];
+        const float u = up[idx];
+        output[idx] = silu(g) * u;
+    }
+}
+
+// ============================================================================
+// C API wrappers for new kernels
+// ============================================================================
+
+void launch_rmsnorm_unweighted_fp32(
+    const float* input,
+    float* output,
+    int M, int N,
+    float eps,
+    hipStream_t stream
+) {
+    hipLaunchKernelGGL(
+        rmsnorm_unweighted_kernel_fp32,
+        dim3(M), dim3(BLOCK_SIZE), 0, stream,
+        input, output, M, N, eps
+    );
+}
+
+void launch_embedding_lookup_u32_f32(
+    const uint32_t* token_ids,
+    const float* embedding_table,
+    float* output,
+    int num_tokens,
+    int vocab_size,
+    int hidden_size,
+    hipStream_t stream
+) {
+    const int total = num_tokens * hidden_size;
+    const int blocks = (total + BLOCK_SIZE - 1) / BLOCK_SIZE;
+    hipLaunchKernelGGL(
+        embedding_lookup_kernel_u32_f32,
+        dim3(blocks), dim3(BLOCK_SIZE), 0, stream,
+        token_ids, embedding_table, output, num_tokens, vocab_size, hidden_size
+    );
+}
+
+void launch_elementwise_binary_fp32(
+    const float* a,
+    const float* b,
+    float* output,
+    int a_rows,
+    int b_rows,
+    int cols,
+    int op_type,
+    hipStream_t stream
+) {
+    const int total = (a_rows > b_rows ? a_rows : b_rows) * cols;
+    const int blocks = (total + BLOCK_SIZE - 1) / BLOCK_SIZE;
+    hipLaunchKernelGGL(
+        elementwise_binary_kernel_fp32,
+        dim3(blocks), dim3(BLOCK_SIZE), 0, stream,
+        a, b, output, a_rows, b_rows, cols, op_type
+    );
+}
+
+void launch_swiglu_fp32(
+    const float* gate,
+    const float* up,
+    float* output,
+    int rows,
+    int cols,
+    hipStream_t stream
+) {
+    const int total = rows * cols;
+    const int blocks = (total + BLOCK_SIZE - 1) / BLOCK_SIZE;
+    hipLaunchKernelGGL(
+        swiglu_kernel_fp32,
+        dim3(blocks), dim3(BLOCK_SIZE), 0, stream,
+        gate, up, output, rows, cols
+    );
+}
+
 } // extern "C"
+

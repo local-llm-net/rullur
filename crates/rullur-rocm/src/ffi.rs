@@ -103,6 +103,45 @@ extern "C" {
         eps: c_float,
         stream: HipStream,
     );
+
+    pub fn launch_rmsnorm_unweighted_fp32(
+        input: *const c_float,
+        output: *mut c_float,
+        m: c_int,
+        n: c_int,
+        eps: c_float,
+        stream: HipStream,
+    );
+
+    pub fn launch_embedding_lookup_u32_f32(
+        token_ids: *const u32,
+        embedding_table: *const c_float,
+        output: *mut c_float,
+        num_tokens: c_int,
+        vocab_size: c_int,
+        hidden_size: c_int,
+        stream: HipStream,
+    );
+
+    pub fn launch_elementwise_binary_fp32(
+        a: *const c_float,
+        b: *const c_float,
+        output: *mut c_float,
+        a_rows: c_int,
+        b_rows: c_int,
+        cols: c_int,
+        op_type: c_int,
+        stream: HipStream,
+    );
+
+    pub fn launch_swiglu_fp32(
+        gate: *const c_float,
+        up: *const c_float,
+        output: *mut c_float,
+        rows: c_int,
+        cols: c_int,
+        stream: HipStream,
+    );
 }
 
 // ============================================================================
@@ -280,6 +319,7 @@ extern "C" {
     pub fn hipDeviceReset() -> HipError;
     pub fn hipGetLastError() -> HipError;
     pub fn hipGetErrorString(error: HipError) -> *const i8;
+    pub fn hipMemGetInfo(free: *mut usize, total: *mut usize) -> HipError;
 }
 
 // Memory copy kinds

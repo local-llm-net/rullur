@@ -476,6 +476,44 @@ impl CudaBackend {
             MicroOpType::Swiglu => {
                 self.execute_swiglu_native(op, buffers).map(|_| true)
             }
+            MicroOpType::Geglu => {
+                self.execute_geglu_native(op, buffers).map(|_| true)
+            }
+            MicroOpType::LayerNorm { eps, hidden_size } => {
+                self.execute_layernorm_native(op, buffers, eps, hidden_size)
+                    .map(|_| true)
+            }
+            MicroOpType::PartialRoPE {
+                theta,
+                max_seq_len,
+                rotary_dim,
+                num_q_heads,
+                num_kv_heads,
+                head_dim,
+                start_pos,
+                ..
+            } => self
+                .execute_partial_rope_native(
+                    op, buffers, theta, max_seq_len, rotary_dim,
+                    num_q_heads, num_kv_heads, head_dim, start_pos,
+                )
+                .map(|_| true),
+            MicroOpType::ALiBi { num_heads, max_seq_len } => {
+                self.execute_alibi_native(op, buffers, num_heads, max_seq_len)
+                    .map(|_| true)
+            }
+            MicroOpType::MoeRouting { num_experts, top_k, .. } => {
+                self.execute_moe_routing_native(op, buffers, num_experts, top_k)
+                    .map(|_| true)
+            }
+            MicroOpType::MoeCombine { num_experts, top_k } => {
+                self.execute_moe_combine_native(op, buffers, num_experts, top_k)
+                    .map(|_| true)
+            }
+            MicroOpType::DeepSeekMoeRouting { num_experts, top_k, .. } => {
+                self.execute_deepseek_moe_routing_native(op, buffers, num_experts, top_k)
+                    .map(|_| true)
+            }
             _ => Ok(false),
         };
 
@@ -1268,6 +1306,485 @@ impl CudaBackend {
                 out_ptr,
                 rows as i32,
                 cols as i32,
+                self.stream,
+            );
+        }
+        check_cuda_error().map_err(cuda_to_rullur_error)
+    }
+
+    fn execute_geglu_native(
+        &self,
+        op: &MicroOp,
+        buffers: &BufferMap,
+    ) -> RullurResult<()> {
+        let gate_buffer = buffers[&op.inputs[0]];
+        let up_buffer = buffers[&op.inputs[1]];
+        let out_buffer = buffers[&op.outputs[0]];
+
+        let gate_shape = self.buffer_shape(gate_buffer)?;
+        let up_shape = self.buffer_shape(up_buffer)?;
+        let out_shape = self.buffer_shape(out_buffer)?;
+
+        if gate_shape.dtype != DataType::F32 || up_shape.dtype != DataType::F32 || out_shape.dtype != DataType::F32 {
+            return Err(RullurError::UnsupportedOp(
+                "CUDA native Geglu currently supports F32 only".to_string(),
+            ));
+        }
+
+        let (rows, cols) = flatten_to_matrix_dims(&gate_shape)?;
+        let up_dims = flatten_to_matrix_dims(&up_shape)?;
+        let out_dims = flatten_to_matrix_dims(&out_shape)?;
+        if up_dims != (rows, cols) || out_dims != (rows, cols) {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA Geglu shape mismatch: gate={:?}, up={:?}, out={:?}",
+                gate_shape.dims, up_shape.dims, out_shape.dims
+            )));
+        }
+
+        let gate_ptr = self.buffer_ptr(gate_buffer)? as *const f32;
+        let up_ptr = self.buffer_ptr(up_buffer)? as *const f32;
+        let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
+
+        unsafe {
+            ffi::launch_geglu_fp32(
+                gate_ptr,
+                up_ptr,
+                out_ptr,
+                rows as i32,
+                cols as i32,
+                self.stream,
+            );
+        }
+        check_cuda_error().map_err(cuda_to_rullur_error)
+    }
+
+    fn execute_layernorm_native(
+        &self,
+        op: &MicroOp,
+        buffers: &BufferMap,
+        eps: f32,
+        hidden_size: usize,
+    ) -> RullurResult<()> {
+        let input_buffer = buffers[&op.inputs[0]];
+        let weight_buffer = buffers[&op.inputs[1]];
+        let bias_buffer = buffers[&op.inputs[2]];
+        let out_buffer = buffers[&op.outputs[0]];
+
+        let input_shape = self.buffer_shape(input_buffer)?;
+        let weight_shape = self.buffer_shape(weight_buffer)?;
+        let bias_shape = self.buffer_shape(bias_buffer)?;
+        let out_shape = self.buffer_shape(out_buffer)?;
+
+        if input_shape.dtype != DataType::F32
+            || weight_shape.dtype != DataType::F32
+            || bias_shape.dtype != DataType::F32
+            || out_shape.dtype != DataType::F32
+        {
+            return Err(RullurError::UnsupportedOp(
+                "CUDA native LayerNorm currently supports F32 only".to_string(),
+            ));
+        }
+
+        let total_elements = input_shape.num_elements();
+        let batch_size = total_elements / hidden_size;
+        let seq_len = 1; // Flatten non-hidden dims
+
+        if weight_shape.num_elements() != hidden_size || bias_shape.num_elements() != hidden_size {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA LayerNorm weight/bias size mismatch: expected hidden_size={}, got weight={} bias={}",
+                hidden_size,
+                weight_shape.num_elements(),
+                bias_shape.num_elements()
+            )));
+        }
+
+        if out_shape.num_elements() != total_elements {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA LayerNorm output size mismatch: expected {}, got {}",
+                total_elements,
+                out_shape.num_elements()
+            )));
+        }
+
+        let input_ptr = self.buffer_ptr(input_buffer)? as *const f32;
+        let weight_ptr = self.buffer_ptr(weight_buffer)? as *const f32;
+        let bias_ptr = self.buffer_ptr(bias_buffer)? as *const f32;
+        let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
+
+        unsafe {
+            ffi::launch_layernorm_fp32(
+                input_ptr,
+                weight_ptr,
+                bias_ptr,
+                out_ptr,
+                batch_size as i32,
+                seq_len as i32,
+                hidden_size as i32,
+                eps,
+                self.stream,
+            );
+        }
+        check_cuda_error().map_err(cuda_to_rullur_error)
+    }
+
+    fn execute_partial_rope_native(
+        &self,
+        op: &MicroOp,
+        buffers: &BufferMap,
+        theta: f32,
+        max_seq_len: usize,
+        rotary_dim: usize,
+        num_q_heads: usize,
+        num_kv_heads: usize,
+        head_dim: usize,
+        start_pos: usize,
+    ) -> RullurResult<()> {
+        let q_in_buffer = buffers[&op.inputs[0]];
+        let k_in_buffer = buffers[&op.inputs[1]];
+        let q_out_buffer = buffers[&op.outputs[0]];
+        let k_out_buffer = buffers[&op.outputs[1]];
+
+        let q_in_shape = self.buffer_shape(q_in_buffer)?;
+        let k_in_shape = self.buffer_shape(k_in_buffer)?;
+        let q_out_shape = self.buffer_shape(q_out_buffer)?;
+        let k_out_shape = self.buffer_shape(k_out_buffer)?;
+
+        if q_in_shape.dtype != DataType::F32
+            || k_in_shape.dtype != DataType::F32
+            || q_out_shape.dtype != DataType::F32
+            || k_out_shape.dtype != DataType::F32
+        {
+            return Err(RullurError::UnsupportedOp(
+                "CUDA native PartialRoPE currently supports F32 only".to_string(),
+            ));
+        }
+
+        let (q_batch, q_seq, q_hidden) = tensor_batch_seq_hidden(&q_in_shape)?;
+        let (k_batch, k_seq, k_hidden) = tensor_batch_seq_hidden(&k_in_shape)?;
+
+        if q_batch != k_batch || q_seq != k_seq {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA PartialRoPE requires matching Q/K batch and seq dims: q={:?}, k={:?}",
+                q_in_shape.dims, k_in_shape.dims
+            )));
+        }
+
+        if q_hidden != num_q_heads * head_dim || k_hidden != num_kv_heads * head_dim {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA PartialRoPE hidden mismatch: q_hidden={}, expected {}; k_hidden={}, expected {}",
+                q_hidden,
+                num_q_heads * head_dim,
+                k_hidden,
+                num_kv_heads * head_dim
+            )));
+        }
+
+        if start_pos + q_seq > max_seq_len {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA PartialRoPE start_pos {} with seq_len {} exceeds max_seq_len {}",
+                start_pos, q_seq, max_seq_len
+            )));
+        }
+
+        // Precompute partial RoPE cache for the needed sequence positions
+        let cache_elements = q_seq * (rotary_dim / 2);
+        let cos_cache = unsafe {
+            let mut ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+            ffi::cudaMalloc(&mut ptr, cache_elements * std::mem::size_of::<f32>());
+            ptr as *mut f32
+        };
+        let sin_cache = unsafe {
+            let mut ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+            ffi::cudaMalloc(&mut ptr, cache_elements * std::mem::size_of::<f32>());
+            ptr as *mut f32
+        };
+
+        unsafe {
+            ffi::precompute_partial_rope_cache_fp32_launch(
+                cos_cache,
+                sin_cache,
+                q_seq as i32,
+                rotary_dim as i32,
+                theta,
+                self.stream,
+            );
+        }
+
+        let q_in_ptr = self.buffer_ptr(q_in_buffer)? as *const f32;
+        let k_in_ptr = self.buffer_ptr(k_in_buffer)? as *const f32;
+        let q_out_ptr = self.buffer_ptr(q_out_buffer)? as *mut f32;
+        let k_out_ptr = self.buffer_ptr(k_out_buffer)? as *mut f32;
+
+        unsafe {
+            ffi::launch_partial_rope_fp32(
+                q_in_ptr,
+                q_out_ptr,
+                cos_cache,
+                sin_cache,
+                q_batch as i32,
+                q_seq as i32,
+                num_q_heads as i32,
+                head_dim as i32,
+                rotary_dim as i32,
+                self.stream,
+            );
+
+            ffi::launch_partial_rope_fp32(
+                k_in_ptr,
+                k_out_ptr,
+                cos_cache,
+                sin_cache,
+                k_batch as i32,
+                k_seq as i32,
+                num_kv_heads as i32,
+                head_dim as i32,
+                rotary_dim as i32,
+                self.stream,
+            );
+
+            ffi::cudaFree(cos_cache as *mut std::ffi::c_void);
+            ffi::cudaFree(sin_cache as *mut std::ffi::c_void);
+        }
+        check_cuda_error().map_err(cuda_to_rullur_error)
+    }
+
+    fn execute_alibi_native(
+        &self,
+        op: &MicroOp,
+        buffers: &BufferMap,
+        num_heads: usize,
+        max_seq_len: usize,
+    ) -> RullurResult<()> {
+        let out_buffer = buffers[&op.outputs[0]];
+        let out_shape = self.buffer_shape(out_buffer)?;
+
+        if out_shape.dtype != DataType::F32 {
+            return Err(RullurError::UnsupportedOp(
+                "CUDA native ALiBi currently supports F32 only".to_string(),
+            ));
+        }
+
+        let expected_elements = num_heads * max_seq_len * max_seq_len;
+        if out_shape.num_elements() != expected_elements {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA ALiBi output size mismatch: expected {} (num_heads {} x seq_len {} x seq_len {}), got {}",
+                expected_elements,
+                num_heads,
+                max_seq_len,
+                max_seq_len,
+                out_shape.num_elements()
+            )));
+        }
+
+        // Precompute slopes on GPU
+        let slopes = unsafe {
+            let mut ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+            ffi::cudaMalloc(&mut ptr, num_heads * std::mem::size_of::<f32>());
+            ptr as *mut f32
+        };
+
+        unsafe {
+            ffi::launch_alibi_precompute_slopes_fp32(
+                slopes,
+                num_heads as i32,
+                self.stream,
+            );
+        }
+
+        let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
+
+        unsafe {
+            ffi::launch_alibi_bias_fp32(
+                out_ptr,
+                slopes,
+                num_heads as i32,
+                max_seq_len as i32,
+                self.stream,
+            );
+            ffi::cudaFree(slopes as *mut std::ffi::c_void);
+        }
+        check_cuda_error().map_err(cuda_to_rullur_error)
+    }
+
+    fn execute_moe_routing_native(
+        &self,
+        op: &MicroOp,
+        buffers: &BufferMap,
+        num_experts: usize,
+        top_k: usize,
+    ) -> RullurResult<()> {
+        let gate_buffer = buffers[&op.inputs[0]];
+        let idx_buffer = buffers[&op.outputs[0]];
+        let weight_buffer = buffers[&op.outputs[1]];
+
+        let gate_shape = self.buffer_shape(gate_buffer)?;
+        let idx_shape = self.buffer_shape(idx_buffer)?;
+        let weight_shape = self.buffer_shape(weight_buffer)?;
+
+        if gate_shape.dtype != DataType::F32 {
+            return Err(RullurError::UnsupportedOp(
+                "CUDA native MoE routing currently supports F32 only".to_string(),
+            ));
+        }
+
+        let (num_tokens, gate_experts) = flatten_to_matrix_dims(&gate_shape)?;
+        if gate_experts != num_experts {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA MoE routing gate shape mismatch: expected num_experts={}, got {}",
+                num_experts, gate_experts
+            )));
+        }
+
+        if idx_shape.num_elements() != num_tokens * top_k {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA MoE routing indices shape mismatch: expected {}, got {:?}",
+                num_tokens * top_k, idx_shape.dims
+            )));
+        }
+
+        if weight_shape.num_elements() != num_tokens * top_k {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA MoE routing weights shape mismatch: expected {}, got {:?}",
+                num_tokens * top_k, weight_shape.dims
+            )));
+        }
+
+        let gate_ptr = self.buffer_ptr(gate_buffer)? as *const f32;
+        let idx_ptr = self.buffer_ptr(idx_buffer)? as *mut i32;
+        let weight_ptr = self.buffer_ptr(weight_buffer)? as *mut f32;
+
+        unsafe {
+            ffi::launch_moe_routing_fp32(
+                gate_ptr,
+                idx_ptr,
+                weight_ptr,
+                num_tokens as i32,
+                num_experts as i32,
+                top_k as i32,
+                self.stream,
+            );
+        }
+        check_cuda_error().map_err(cuda_to_rullur_error)
+    }
+
+    fn execute_moe_combine_native(
+        &self,
+        op: &MicroOp,
+        buffers: &BufferMap,
+        num_experts: usize,
+        top_k: usize,
+    ) -> RullurResult<()> {
+        let outputs_buffer = buffers[&op.inputs[0]];
+        let weights_buffer = buffers[&op.inputs[1]];
+        let out_buffer = buffers[&op.outputs[0]];
+
+        let outputs_shape = self.buffer_shape(outputs_buffer)?;
+        let weights_shape = self.buffer_shape(weights_buffer)?;
+        let out_shape = self.buffer_shape(out_buffer)?;
+
+        if outputs_shape.dtype != DataType::F32 || weights_shape.dtype != DataType::F32 {
+            return Err(RullurError::UnsupportedOp(
+                "CUDA native MoE combine currently supports F32 only".to_string(),
+            ));
+        }
+
+        let outputs_elements = outputs_shape.num_elements();
+        let weights_elements = weights_shape.num_elements();
+        let out_elements = out_shape.num_elements();
+
+        if outputs_elements % top_k != 0 {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA MoE combine outputs shape not divisible by top_k: {} % {} != 0",
+                outputs_elements, top_k
+            )));
+        }
+
+        let hidden_size = outputs_elements / top_k;
+        let num_tokens = weights_elements / top_k;
+
+        if out_elements != num_tokens * hidden_size {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA MoE combine output shape mismatch: expected {} ({} x {}), got {}",
+                num_tokens * hidden_size,
+                num_tokens,
+                hidden_size,
+                out_elements
+            )));
+        }
+
+        let outputs_ptr = self.buffer_ptr(outputs_buffer)? as *const f32;
+        let weights_ptr = self.buffer_ptr(weights_buffer)? as *const f32;
+        let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
+
+        unsafe {
+            ffi::launch_moe_combine_fp32(
+                outputs_ptr,
+                weights_ptr,
+                out_ptr,
+                num_tokens as i32,
+                top_k as i32,
+                hidden_size as i32,
+                self.stream,
+            );
+        }
+        check_cuda_error().map_err(cuda_to_rullur_error)
+    }
+
+    fn execute_deepseek_moe_routing_native(
+        &self,
+        op: &MicroOp,
+        buffers: &BufferMap,
+        num_experts: usize,
+        top_k: usize,
+    ) -> RullurResult<()> {
+        let gate_buffer = buffers[&op.inputs[0]];
+        let idx_buffer = buffers[&op.outputs[0]];
+        let weight_buffer = buffers[&op.outputs[1]];
+
+        let gate_shape = self.buffer_shape(gate_buffer)?;
+        let idx_shape = self.buffer_shape(idx_buffer)?;
+        let weight_shape = self.buffer_shape(weight_buffer)?;
+
+        if gate_shape.dtype != DataType::F32 {
+            return Err(RullurError::UnsupportedOp(
+                "CUDA native DeepSeek MoE routing currently supports F32 only".to_string(),
+            ));
+        }
+
+        let (num_tokens, gate_experts) = flatten_to_matrix_dims(&gate_shape)?;
+        if gate_experts != num_experts {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA DeepSeek MoE routing gate shape mismatch: expected num_experts={}, got {}",
+                num_experts, gate_experts
+            )));
+        }
+
+        if idx_shape.num_elements() != num_tokens * top_k {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA DeepSeek MoE routing indices shape mismatch: expected {}, got {:?}",
+                num_tokens * top_k, idx_shape.dims
+            )));
+        }
+
+        if weight_shape.num_elements() != num_tokens * top_k {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA DeepSeek MoE routing weights shape mismatch: expected {}, got {:?}",
+                num_tokens * top_k, weight_shape.dims
+            )));
+        }
+
+        let gate_ptr = self.buffer_ptr(gate_buffer)? as *const f32;
+        let idx_ptr = self.buffer_ptr(idx_buffer)? as *mut i32;
+        let weight_ptr = self.buffer_ptr(weight_buffer)? as *mut f32;
+
+        unsafe {
+            ffi::launch_deepseek_moe_routing_fp32(
+                gate_ptr,
+                idx_ptr,
+                weight_ptr,
+                num_tokens as i32,
+                num_experts as i32,
+                top_k as i32,
                 self.stream,
             );
         }

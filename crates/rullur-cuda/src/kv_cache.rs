@@ -58,8 +58,8 @@ impl CudaKVCache {
 
         let mut layers = Vec::with_capacity(num_layers);
         for _ in 0..num_layers {
-            let key_cache = CudaBuffer::<f32>::new(layer_bytes / std::mem::size_of::<f32>())?;
-            let value_cache = CudaBuffer::<f32>::new(layer_bytes / std::mem::size_of::<f32>())?;
+            let mut key_cache = CudaBuffer::<f32>::new(layer_bytes / std::mem::size_of::<f32>())?;
+            let mut value_cache = CudaBuffer::<f32>::new(layer_bytes / std::mem::size_of::<f32>())?;
 
             // Zero-initialise
             let zeros = vec![0.0f32; layer_bytes / std::mem::size_of::<f32>()];
@@ -161,7 +161,7 @@ impl CudaKVCache {
             k_dst as *mut std::ffi::c_void,
             k_ptr as *const std::ffi::c_void,
             bytes_to_copy,
-            crate::ffi::cudaMemcpyDeviceToDevice,
+            crate::ffi::CUDA_MEMCPY_DEVICE_TO_DEVICE,
             std::ptr::null_mut(), // default stream
         );
 
@@ -171,7 +171,7 @@ impl CudaKVCache {
             v_dst as *mut std::ffi::c_void,
             v_ptr as *const std::ffi::c_void,
             bytes_to_copy,
-            crate::ffi::cudaMemcpyDeviceToDevice,
+            crate::ffi::CUDA_MEMCPY_DEVICE_TO_DEVICE,
             std::ptr::null_mut(),
         );
 

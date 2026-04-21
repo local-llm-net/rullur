@@ -546,6 +546,141 @@ extern "C" {
         cols: c_int,
         stream: CudaStreamT,
     );
+
+    pub fn launch_geglu_fp32(
+        gate: *const c_float,
+        up: *const c_float,
+        output: *mut c_float,
+        rows: c_int,
+        cols: c_int,
+        stream: CudaStreamT,
+    );
+
+    // ========================================================================
+    // Partial RoPE
+    // ========================================================================
+    pub fn precompute_partial_rope_cache_fp32_launch(
+        cos_cache: *mut c_float,
+        sin_cache: *mut c_float,
+        max_seq_len: c_int,
+        rotary_dim: c_int,
+        base: c_float,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_partial_rope_fp32(
+        input: *const c_float,
+        output: *mut c_float,
+        cos_cache: *const c_float,
+        sin_cache: *const c_float,
+        batch_size: c_int,
+        seq_len: c_int,
+        num_heads: c_int,
+        head_dim: c_int,
+        rotary_dim: c_int,
+        stream: CudaStreamT,
+    );
+
+    // ========================================================================
+    // ALiBi
+    // ========================================================================
+    pub fn launch_alibi_bias_fp32(
+        bias: *mut c_float,
+        slopes: *const c_float,
+        num_heads: c_int,
+        seq_len: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_alibi_precompute_slopes_fp32(
+        slopes: *mut c_float,
+        num_heads: c_int,
+        stream: CudaStreamT,
+    );
+
+    // ========================================================================
+    // MoE
+    // ========================================================================
+    pub fn launch_moe_routing_fp32(
+        gate_logits: *const c_float,
+        expert_indices: *mut c_int,
+        expert_weights: *mut c_float,
+        num_tokens: c_int,
+        num_experts: c_int,
+        top_k: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_moe_combine_fp32(
+        expert_outputs: *const c_float,
+        expert_weights: *const c_float,
+        combined: *mut c_float,
+        num_tokens: c_int,
+        top_k: c_int,
+        hidden_size: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_deepseek_moe_routing_fp32(
+        gate_logits: *const c_float,
+        routed_indices: *mut c_int,
+        routed_weights: *mut c_float,
+        num_tokens: c_int,
+        num_routed_experts: c_int,
+        top_k: c_int,
+        stream: CudaStreamT,
+    );
+
+    // ========================================================================
+    // TurboQuant
+    // ========================================================================
+    pub fn launch_turboquant_quantize_fp32(
+        input: *const c_float,
+        rotation: *const c_float,
+        codebook: *const c_float,
+        indices: *mut u8,
+        norms: *mut c_float,
+        num_vectors: c_int,
+        dim: c_int,
+        codebook_size: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_turboquant_dequantize_fp32(
+        indices: *const u8,
+        rotation: *const c_float,
+        codebook: *const c_float,
+        norms: *const c_float,
+        output: *mut c_float,
+        num_vectors: c_int,
+        dim: c_int,
+        codebook_size: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_turboquant_attention_qk_fp32(
+        query: *const c_float,
+        k_indices: *const u8,
+        k_norms: *const c_float,
+        codebook: *const c_float,
+        scores: *mut c_float,
+        num_q: c_int,
+        seq_len: c_int,
+        dim: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_turboquant_attention_v_fp32(
+        attn_weights: *const c_float,
+        v_indices: *const u8,
+        v_norms: *const c_float,
+        codebook: *const c_float,
+        output: *mut c_float,
+        num_q: c_int,
+        seq_len: c_int,
+        dim: c_int,
+        stream: CudaStreamT,
+    );
 }
 
 // CUDA constants

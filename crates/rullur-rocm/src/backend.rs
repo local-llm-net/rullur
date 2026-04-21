@@ -445,85 +445,449 @@ impl RocmBackend {
 
     fn execute_rmsnorm_native(
         &self,
-        _op: &MicroOp,
-        _buffers: &BufferMap,
-        _eps: f32,
-        _hidden_size: usize,
+        op: &MicroOp,
+        buffers: &BufferMap,
+        eps: f32,
+        hidden_size: usize,
     ) -> RullurResult<()> {
-        // TODO: Implement native RMSNorm dispatch using launch_rmsnorm_fp32
-        Err(RullurError::UnsupportedOp(
-            "ROCm native RmsNorm not yet implemented".to_string(),
-        ))
+        let input_buffer = buffers[&op.inputs[0]];
+        let out_buffer = buffers[&op.outputs[0]];
+
+        let input_shape = self.buffer_shape(input_buffer)?;
+        let out_shape = self.buffer_shape(out_buffer)?;
+
+        if input_shape.dtype != DataType::F32 || out_shape.dtype != DataType::F32 {
+            return Err(RullurError::UnsupportedOp(
+                "ROCm native RmsNorm currently supports F32 only".to_string(),
+            ));
+        }
+
+        if input_shape.dims != out_shape.dims {
+            return Err(RullurError::UnsupportedOp(format!(
+                "ROCm RmsNorm requires matching input/output shapes: input={:?}, out={:?}",
+                input_shape.dims, out_shape.dims
+            )));
+        }
+
+        let (batch_size, seq_len, inferred_hidden) = tensor_batch_seq_hidden(&input_shape)?;
+        if inferred_hidden != hidden_size {
+            return Err(RullurError::UnsupportedOp(format!(
+                "ROCm RmsNorm hidden size mismatch: op={}, tensor={} for shape {:?}",
+                hidden_size, inferred_hidden, input_shape.dims
+            )));
+        }
+
+        let input_ptr = self.buffer_ptr(input_buffer)? as *const f32;
+        let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
+
+        unsafe {
+            ffi::launch_rmsnorm_unweighted_fp32(
+                input_ptr,
+                out_ptr,
+                (batch_size * seq_len) as i32,
+                hidden_size as i32,
+                eps,
+                self.stream,
+            );
+        }
+
+        check_hip_error().map_err(|e| RullurError::Backend(e.to_string()))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn execute_rope_native(
         &self,
-        _op: &MicroOp,
-        _buffers: &BufferMap,
-        _theta: f32,
-        _max_seq_len: usize,
-        _rotary_dim: usize,
-        _num_q_heads: usize,
-        _num_kv_heads: usize,
-        _head_dim: usize,
-        _start_pos: usize,
+        op: &MicroOp,
+        buffers: &BufferMap,
+        theta: f32,
+        max_seq_len: usize,
+        rotary_dim: usize,
+        num_q_heads: usize,
+        num_kv_heads: usize,
+        head_dim: usize,
+        start_pos: usize,
     ) -> RullurResult<()> {
-        // TODO: Implement native RoPE dispatch
-        Err(RullurError::UnsupportedOp(
-            "ROCm native RoPE not yet implemented".to_string(),
-        ))
+        if rotary_dim != head_dim {
+            return Err(RullurError::UnsupportedOp(
+                "ROCm native RoPE currently supports rotary_dim == head_dim only".to_string(),
+            ));
+        }
+
+        let q_in_buffer = buffers[&op.inputs[0]];
+        let k_in_buffer = buffers[&op.inputs[1]];
+        let q_out_buffer = buffers[&op.outputs[0]];
+        let k_out_buffer = buffers[&op.outputs[1]];
+
+        let q_in_shape = self.buffer_shape(q_in_buffer)?;
+        let k_in_shape = self.buffer_shape(k_in_buffer)?;
+        let q_out_shape = self.buffer_shape(q_out_buffer)?;
+        let k_out_shape = self.buffer_shape(k_out_buffer)?;
+
+        if q_in_shape.dtype != DataType::F32
+            || k_in_shape.dtype != DataType::F32
+            || q_out_shape.dtype != DataType::F32
+            || k_out_shape.dtype != DataType::F32
+        {
+            return Err(RullurError::UnsupportedOp(
+                "ROCm native RoPE currently supports F32 only".to_string(),
+            ));
+        }
+
+        if q_in_shape.dims != q_out_shape.dims || k_in_shape.dims != k_out_shape.dims {
+            return Err(RullurError::UnsupportedOp(format!(
+                "ROCm RoPE requires matching input/output shapes: q_in={:?}, q_out={:?}, k_in={:?}, k_out={:?}",
+                q_in_shape.dims, q_out_shape.dims, k_in_shape.dims, k_out_shape.dims
+            )));
+        }
+
+        let (q_batch, q_seq, q_hidden) = tensor_batch_seq_hidden(&q_in_shape)?;
+        let (k_batch, k_seq, k_hidden) = tensor_batch_seq_hidden(&k_in_shape)?;
+
+        if q_batch != k_batch || q_seq != k_seq {
+            return Err(RullurError::UnsupportedOp(format!(
+                "ROCm RoPE requires matching Q/K batch and seq dims: q={:?}, k={:?}",
+                q_in_shape.dims, k_in_shape.dims
+            )));
+        }
+
+        if q_hidden != num_q_heads * head_dim || k_hidden != num_kv_heads * head_dim {
+            return Err(RullurError::UnsupportedOp(format!(
+                "ROCm RoPE hidden mismatch: q_hidden={}, expected {}; k_hidden={}, expected {}",
+                q_hidden, num_q_heads * head_dim, k_hidden, num_kv_heads * head_dim
+            )));
+        }
+
+        if start_pos + q_seq > max_seq_len {
+            return Err(RullurError::UnsupportedOp(format!(
+                "ROCm RoPE start_pos {} with seq_len {} exceeds max_seq_len {}",
+                start_pos, q_seq, max_seq_len
+            )));
+        }
+
+        // Precompute cos/sin cache on device
+        let cos_cache_size = max_seq_len * (head_dim / 2);
+        let sin_cache_size = cos_cache_size;
+        let mut cos_cache = HipBuffer::<f32>::new(cos_cache_size)
+            .map_err(|e| RullurError::Backend(e.to_string()))?;
+        let mut sin_cache = HipBuffer::<f32>::new(sin_cache_size)
+            .map_err(|e| RullurError::Backend(e.to_string()))?;
+
+        unsafe {
+            ffi::launch_build_rope_cache_fp32(
+                cos_cache.as_mut_ptr(),
+                sin_cache.as_mut_ptr(),
+                max_seq_len as i32,
+                head_dim as i32,
+                theta,
+                self.stream,
+            );
+        }
+        check_hip_error().map_err(|e| RullurError::Backend(e.to_string()))?;
+
+        let q_in_ptr = self.buffer_ptr(q_in_buffer)? as *const f32;
+        let k_in_ptr = self.buffer_ptr(k_in_buffer)? as *const f32;
+        let q_out_ptr = self.buffer_ptr(q_out_buffer)? as *mut f32;
+        let k_out_ptr = self.buffer_ptr(k_out_buffer)? as *mut f32;
+        let cache_offset = start_pos * (head_dim / 2);
+
+        unsafe {
+            ffi::launch_rope_forward_fp32(
+                q_in_ptr,
+                q_out_ptr,
+                cos_cache.as_ptr().add(cache_offset),
+                sin_cache.as_ptr().add(cache_offset),
+                q_batch as i32,
+                q_seq as i32,
+                num_q_heads as i32,
+                head_dim as i32,
+                self.stream,
+            );
+
+            ffi::launch_rope_forward_fp32(
+                k_in_ptr,
+                k_out_ptr,
+                cos_cache.as_ptr().add(cache_offset),
+                sin_cache.as_ptr().add(cache_offset),
+                k_batch as i32,
+                k_seq as i32,
+                num_kv_heads as i32,
+                head_dim as i32,
+                self.stream,
+            );
+        }
+
+        check_hip_error().map_err(|e| RullurError::Backend(e.to_string()))
     }
 
     fn execute_flash_attention_native(
         &self,
-        _op: &MicroOp,
-        _buffers: &BufferMap,
-        _num_heads: usize,
-        _head_dim: usize,
-        _seq_len: usize,
-        _causal: bool,
-        _num_kv_heads: usize,
+        op: &MicroOp,
+        buffers: &BufferMap,
+        num_heads: usize,
+        head_dim: usize,
+        seq_len: usize,
+        causal: bool,
+        num_kv_heads: usize,
     ) -> RullurResult<()> {
-        // TODO: Implement native FlashAttention dispatch
-        Err(RullurError::UnsupportedOp(
-            "ROCm native FlashAttention not yet implemented".to_string(),
-        ))
+        if num_heads == 0 || num_kv_heads == 0 || num_heads % num_kv_heads != 0 {
+            return Err(RullurError::UnsupportedOp(format!(
+                "ROCm FlashAttention requires num_heads divisible by num_kv_heads: {} vs {}",
+                num_heads, num_kv_heads
+            )));
+        }
+
+        let q_buffer = buffers[&op.inputs[0]];
+        let k_buffer = buffers[&op.inputs[1]];
+        let v_buffer = buffers[&op.inputs[2]];
+        let out_buffer = buffers[&op.outputs[0]];
+
+        let q_shape = self.buffer_shape(q_buffer)?;
+        let k_shape = self.buffer_shape(k_buffer)?;
+        let v_shape = self.buffer_shape(v_buffer)?;
+        let out_shape = self.buffer_shape(out_buffer)?;
+
+        if q_shape.dtype != DataType::F32
+            || k_shape.dtype != DataType::F32
+            || v_shape.dtype != DataType::F32
+            || out_shape.dtype != DataType::F32
+        {
+            return Err(RullurError::UnsupportedOp(
+                "ROCm native FlashAttention currently supports F32 only".to_string(),
+            ));
+        }
+
+        if q_shape.dims != out_shape.dims || k_shape.dims != v_shape.dims {
+            return Err(RullurError::UnsupportedOp(format!(
+                "ROCm FlashAttention requires matching q/out and k/v shapes: q={:?}, out={:?}, k={:?}, v={:?}",
+                q_shape.dims, out_shape.dims, k_shape.dims, v_shape.dims
+            )));
+        }
+
+        let (q_batch, q_seq_len, q_hidden) = tensor_batch_seq_hidden(&q_shape)?;
+        let (k_batch, kv_seq_len, k_hidden) = tensor_batch_seq_hidden(&k_shape)?;
+        let (v_batch, v_seq_len, v_hidden) = tensor_batch_seq_hidden(&v_shape)?;
+        let (out_batch, out_seq_len, out_hidden) = tensor_batch_seq_hidden(&out_shape)?;
+
+        if q_batch != k_batch || q_batch != v_batch || q_batch != out_batch {
+            return Err(RullurError::UnsupportedOp(format!(
+                "ROCm FlashAttention batch mismatch: q={:?}, k={:?}, v={:?}, out={:?}",
+                q_shape.dims, k_shape.dims, v_shape.dims, out_shape.dims
+            )));
+        }
+
+        if kv_seq_len != v_seq_len || q_seq_len != out_seq_len {
+            return Err(RullurError::UnsupportedOp(format!(
+                "ROCm FlashAttention sequence mismatch: q_seq={}, out_seq={}, kv_seq={}, v_seq={}",
+                q_seq_len, out_seq_len, kv_seq_len, v_seq_len
+            )));
+        }
+
+        if q_hidden != num_heads * head_dim || out_hidden != num_heads * head_dim {
+            return Err(RullurError::UnsupportedOp(format!(
+                "ROCm FlashAttention Q/output hidden mismatch: q_hidden={}, out_hidden={}, expected {}",
+                q_hidden, out_hidden, num_heads * head_dim
+            )));
+        }
+
+        if k_hidden != num_kv_heads * head_dim || v_hidden != num_kv_heads * head_dim {
+            return Err(RullurError::UnsupportedOp(format!(
+                "ROCm FlashAttention K/V hidden mismatch: k_hidden={}, v_hidden={}, expected {}",
+                k_hidden, v_hidden, num_kv_heads * head_dim
+            )));
+        }
+
+        if seq_len != kv_seq_len {
+            return Err(RullurError::UnsupportedOp(format!(
+                "ROCm FlashAttention expected op seq_len {} to match K/V seq_len {}",
+                seq_len, kv_seq_len
+            )));
+        }
+
+        if causal && kv_seq_len < q_seq_len {
+            return Err(RullurError::UnsupportedOp(format!(
+                "ROCm FlashAttention causal mode requires kv_seq_len >= q_seq_len, got {} < {}",
+                kv_seq_len, q_seq_len
+            )));
+        }
+
+        let q_ptr = self.buffer_ptr(q_buffer)? as *const f32;
+        let k_ptr = self.buffer_ptr(k_buffer)? as *const f32;
+        let v_ptr = self.buffer_ptr(v_buffer)? as *const f32;
+        let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
+        let scale = 1.0f32 / (head_dim as f32).sqrt();
+
+        unsafe {
+            ffi::launch_flash_attention_fp32(
+                q_ptr,
+                k_ptr,
+                v_ptr,
+                out_ptr,
+                q_batch as i32,
+                num_heads as i32,
+                q_seq_len as i32,
+                head_dim as i32,
+                scale,
+                causal,
+                self.stream,
+            );
+        }
+
+        check_hip_error().map_err(|e| RullurError::Backend(e.to_string()))
     }
 
     fn execute_embedding_lookup_native(
         &self,
-        _op: &MicroOp,
-        _buffers: &BufferMap,
-        _vocab_size: usize,
-        _hidden_size: usize,
+        op: &MicroOp,
+        buffers: &BufferMap,
+        vocab_size: usize,
+        hidden_size: usize,
     ) -> RullurResult<()> {
-        // TODO: Implement native EmbeddingLookup dispatch
-        Err(RullurError::UnsupportedOp(
-            "ROCm native EmbeddingLookup not yet implemented".to_string(),
-        ))
+        let token_buffer = buffers[&op.inputs[0]];
+        let table_buffer = buffers[&op.inputs[1]];
+        let out_buffer = buffers[&op.outputs[0]];
+
+        let token_shape = self.buffer_shape(token_buffer)?;
+        let table_shape = self.buffer_shape(table_buffer)?;
+        let out_shape = self.buffer_shape(out_buffer)?;
+
+        if token_shape.dtype != DataType::U32 || table_shape.dtype != DataType::F32 || out_shape.dtype != DataType::F32 {
+            return Err(RullurError::UnsupportedOp(
+                "ROCm native EmbeddingLookup currently supports U32 token IDs and F32 embeddings only".to_string(),
+            ));
+        }
+
+        let num_tokens = token_shape.num_elements();
+        if table_shape.num_elements() != vocab_size * hidden_size {
+            return Err(RullurError::Backend(format!(
+                "Embedding table shape {:?} does not match vocab_size={} hidden_size={}",
+                table_shape.dims, vocab_size, hidden_size
+            )));
+        }
+        if out_shape.num_elements() != num_tokens * hidden_size {
+            return Err(RullurError::Backend(format!(
+                "Embedding output shape {:?} does not match num_tokens={} hidden_size={}",
+                out_shape.dims, num_tokens, hidden_size
+            )));
+        }
+
+        let token_ptr = self.buffer_ptr(token_buffer)? as *const u32;
+        let table_ptr = self.buffer_ptr(table_buffer)? as *const f32;
+        let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
+
+        unsafe {
+            ffi::launch_embedding_lookup_u32_f32(
+                token_ptr,
+                table_ptr,
+                out_ptr,
+                num_tokens as i32,
+                vocab_size as i32,
+                hidden_size as i32,
+                self.stream,
+            );
+        }
+        check_hip_error().map_err(|e| RullurError::Backend(e.to_string()))
     }
 
     fn execute_elementwise_binary_native(
         &self,
-        _op: &MicroOp,
-        _buffers: &BufferMap,
-        _binary_op: BinaryOp,
+        op: &MicroOp,
+        buffers: &BufferMap,
+        binary_op: BinaryOp,
     ) -> RullurResult<()> {
-        // TODO: Implement native ElementwiseBinary dispatch
-        Err(RullurError::UnsupportedOp(
-            "ROCm native ElementwiseBinary not yet implemented".to_string(),
-        ))
+        let a_buffer = buffers[&op.inputs[0]];
+        let b_buffer = buffers[&op.inputs[1]];
+        let out_buffer = buffers[&op.outputs[0]];
+
+        let a_shape = self.buffer_shape(a_buffer)?;
+        let b_shape = self.buffer_shape(b_buffer)?;
+        let out_shape = self.buffer_shape(out_buffer)?;
+
+        if a_shape.dtype != DataType::F32 || b_shape.dtype != DataType::F32 || out_shape.dtype != DataType::F32 {
+            return Err(RullurError::UnsupportedOp(
+                "ROCm native ElementwiseBinary currently supports F32 only".to_string(),
+            ));
+        }
+
+        let (a_rows, a_cols) = flatten_to_matrix_dims(&a_shape)?;
+        let (b_rows, b_cols) = flatten_to_matrix_dims(&b_shape)?;
+        let (out_rows, out_cols) = flatten_to_matrix_dims(&out_shape)?;
+
+        if a_cols != b_cols || out_cols != a_cols || out_rows != a_rows.max(b_rows) {
+            return Err(RullurError::UnsupportedOp(format!(
+                "Unsupported ROCm elementwise shapes: a={:?}, b={:?}, out={:?}",
+                a_shape.dims, b_shape.dims, out_shape.dims
+            )));
+        }
+
+        let op_code = match binary_op {
+            BinaryOp::Add => 0,
+            BinaryOp::Mul => 1,
+            _ => unreachable!(),
+        };
+
+        let a_ptr = self.buffer_ptr(a_buffer)? as *const f32;
+        let b_ptr = self.buffer_ptr(b_buffer)? as *const f32;
+        let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
+
+        unsafe {
+            ffi::launch_elementwise_binary_fp32(
+                a_ptr,
+                b_ptr,
+                out_ptr,
+                a_rows as i32,
+                b_rows as i32,
+                a_cols as i32,
+                op_code,
+                self.stream,
+            );
+        }
+        check_hip_error().map_err(|e| RullurError::Backend(e.to_string()))
     }
 
     fn execute_swiglu_native(
         &self,
-        _op: &MicroOp,
-        _buffers: &BufferMap,
+        op: &MicroOp,
+        buffers: &BufferMap,
     ) -> RullurResult<()> {
-        // TODO: Implement native Swiglu dispatch
-        Err(RullurError::UnsupportedOp(
-            "ROCm native Swiglu not yet implemented".to_string(),
-        ))
+        let gate_buffer = buffers[&op.inputs[0]];
+        let up_buffer = buffers[&op.inputs[1]];
+        let out_buffer = buffers[&op.outputs[0]];
+
+        let gate_shape = self.buffer_shape(gate_buffer)?;
+        let up_shape = self.buffer_shape(up_buffer)?;
+        let out_shape = self.buffer_shape(out_buffer)?;
+
+        if gate_shape.dtype != DataType::F32 || up_shape.dtype != DataType::F32 || out_shape.dtype != DataType::F32 {
+            return Err(RullurError::UnsupportedOp(
+                "ROCm native Swiglu currently supports F32 only".to_string(),
+            ));
+        }
+
+        let (rows, cols) = flatten_to_matrix_dims(&gate_shape)?;
+        let up_dims = flatten_to_matrix_dims(&up_shape)?;
+        let out_dims = flatten_to_matrix_dims(&out_shape)?;
+        if up_dims != (rows, cols) || out_dims != (rows, cols) {
+            return Err(RullurError::UnsupportedOp(format!(
+                "ROCm Swiglu shape mismatch: gate={:?}, up={:?}, out={:?}",
+                gate_shape.dims, up_shape.dims, out_shape.dims
+            )));
+        }
+
+        let gate_ptr = self.buffer_ptr(gate_buffer)? as *const f32;
+        let up_ptr = self.buffer_ptr(up_buffer)? as *const f32;
+        let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
+
+        unsafe {
+            ffi::launch_swiglu_fp32(
+                gate_ptr,
+                up_ptr,
+                out_ptr,
+                rows as i32,
+                cols as i32,
+                self.stream,
+            );
+        }
+        check_hip_error().map_err(|e| RullurError::Backend(e.to_string()))
     }
 }
 
@@ -677,6 +1041,19 @@ impl Backend for RocmBackend {
     fn free_memory(&self) -> usize {
         self.total_memory_bytes.saturating_sub(self.allocated_bytes())
     }
+
+    fn init_kv_cache(
+        &self,
+        _num_layers: usize,
+        _batch_size: usize,
+        _max_seq_len: usize,
+        _num_kv_heads: usize,
+        _head_dim: usize,
+    ) -> RullurResult<()> {
+        // ROCm GPU-resident KV cache is not yet implemented.
+        // For now, the CPU-side PagedKVCache handles KV storage.
+        Ok(())
+    }
 }
 
 #[cfg(feature = "rocm")]
@@ -716,8 +1093,40 @@ fn detect_backend_type() -> BackendType {
 }
 
 fn detect_total_memory_bytes() -> usize {
-    // TODO: Query actual HIP device memory
-    80 * 1024 * 1024 * 1024 // Assume 80GB for MI300X
+    #[cfg(feature = "rocm")]
+    unsafe {
+        let mut free = 0usize;
+        let mut total = 0usize;
+        if ffi::hipMemGetInfo(&mut free, &mut total) == ffi::HipError::Success {
+            return total;
+        }
+    }
+    // Fallback: assume 80GB for MI300X
+    80 * 1024 * 1024 * 1024
+}
+
+fn flatten_to_matrix_dims(shape: &TensorShape) -> RullurResult<(usize, usize)> {
+    match shape.dims.as_slice() {
+        [cols] => Ok((1, *cols)),
+        [rows, cols] => Ok((*rows, *cols)),
+        [batch, seq, hidden] => Ok((batch * seq, *hidden)),
+        dims => Err(RullurError::UnsupportedOp(format!(
+            "Expected 1D, 2D, or 3D tensor shape for ROCm native op, got {:?}",
+            dims
+        ))),
+    }
+}
+
+fn tensor_batch_seq_hidden(shape: &TensorShape) -> RullurResult<(usize, usize, usize)> {
+    match shape.dims.as_slice() {
+        [hidden] => Ok((1, 1, *hidden)),
+        [seq, hidden] => Ok((1, *seq, *hidden)),
+        [batch, seq, hidden] => Ok((*batch, *seq, *hidden)),
+        dims => Err(RullurError::UnsupportedOp(format!(
+            "Expected 1D, 2D, or 3D tensor shape for ROCm native op, got {:?}",
+            dims
+        ))),
+    }
 }
 
 fn micro_op_type_name(op_type: &MicroOpType) -> String {

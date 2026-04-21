@@ -322,6 +322,22 @@ __global__ void swiglu_fp32_kernel(
     }
 }
 
+__global__ void geglu_fp32_kernel(
+    const float* __restrict__ gate,
+    const float* __restrict__ up,
+    float* __restrict__ output,
+    const int rows,
+    const int cols
+) {
+    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    const int total = rows * cols;
+
+    if (idx < total) {
+        const float g = gate[idx];
+        output[idx] = gelu(g) * up[idx];
+    }
+}
+
 /**
  * LayerNorm kernel using Welford's algorithm
  *
@@ -687,6 +703,27 @@ void launch_swiglu_fp32(
     const int blocks = (total + BLOCK_SIZE - 1) / BLOCK_SIZE;
 
     swiglu_fp32_kernel<<<blocks, BLOCK_SIZE, 0, stream>>>(
+        gate,
+        up,
+        output,
+        rows,
+        cols
+    );
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void launch_geglu_fp32(
+    const float* gate,
+    const float* up,
+    float* output,
+    int rows,
+    int cols,
+    cudaStream_t stream
+) {
+    const int total = rows * cols;
+    const int blocks = (total + BLOCK_SIZE - 1) / BLOCK_SIZE;
+
+    geglu_fp32_kernel<<<blocks, BLOCK_SIZE, 0, stream>>>(
         gate,
         up,
         output,
