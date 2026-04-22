@@ -11,12 +11,20 @@ use rullur_decomposer::{
     ComputeGraph, GraphBuilder,
     LlamaModel, LlamaModelWeights,
     MistralModel, QwenModel, GemmaModel, PhiModel, MixtralModel, DeepSeekModel,
+    E5MistralModel, GteQwenModel,
+    FalconModel, BloomModel, GptNeoXModel,
+    CommandRModel, StableLMModel, DbrxModel,
+    BgeModel,
 };
 use rullur_executor::InferenceSession;
 use rullur_model_loader::{
     ModelMetadata, ModelWeights, ModelArchitecture,
     MistralWeightNames, QwenWeightNames, GemmaWeightNames, PhiWeightNames,
     MixtralWeightNames, DeepSeekWeightNames,
+    E5MistralWeightNames, GteQwenWeightNames,
+    FalconWeightNames, BloomWeightNames, GptNeoXWeightNames,
+    CommandRWeightNames, StableLMWeightNames, DbrxWeightNames,
+    BgeWeightNames,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -112,6 +120,9 @@ pub struct ModelConfig {
     pub runtime: RuntimeConfig,
     pub server: ServerConfig,
     pub generation: GenerationConfig,
+    /// Optional path to a draft model for speculative decoding
+    #[serde(default)]
+    pub draft_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -136,10 +147,25 @@ pub struct CustomModelParams {
     pub rms_norm_eps: f32,
 }
 
+/// Quantization format for model weights
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum QuantizationFormat {
+    #[default]
+    None,
+    Awq,
+    Gptq,
+    Fp8,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WeightsConfig {
     pub path: String,
     pub format: String,
+
+    /// Quantization format (awq, gptq, fp8, or none)
+    #[serde(default)]
+    pub quantization: QuantizationFormat,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -354,12 +380,30 @@ impl ModelLoader {
         tracing::info!("Loading weights into session...");
         self.load_weights_into_session(&session, &model_weights, &weight_tensor_ids)?;
 
+        // Step 6b: Load draft model for speculative decoding (optional)
+        let draft_session = if let Some(ref draft_path) = self.config.draft_model {
+            tracing::info!("Loading draft model from: {}", draft_path);
+            match Self::load_draft_session(draft_path, backend_type).await {
+                Ok(ds) => {
+                    tracing::info!("✓ Draft model loaded for speculative decoding");
+                    Some(ds)
+                }
+                Err(e) => {
+                    tracing::warn!("Failed to load draft model: {}. Continuing without speculative decoding.", e);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         // Step 7: Create inference engine with session
         tracing::info!("Creating inference engine...");
-        let engine = InferenceEngine::with_session(
+        let engine = InferenceEngine::with_draft_session(
             self.config.model.name.clone(),
             &self.config.tokenizer.path,
             session,
+            draft_session,
             self.config.runtime.max_seq_len,
             metadata.eos_token_id,
         )?;
@@ -368,9 +412,105 @@ impl ModelLoader {
         Ok(engine)
     }
 
+    /// Load a draft model from a directory and return its inference session.
+    ///
+    /// The draft model should be in HuggingFace format (config.json + safetensors).
+    async fn load_draft_session(
+        draft_path: &str,
+        backend_type: BackendSelection,
+    ) -> ApiResult<Arc<InferenceSession>> {
+        let dir = PathBuf::from(draft_path);
+        if !dir.is_dir() {
+            return Err(ApiError::Internal(format!(
+                "Draft model path is not a directory: {}", draft_path
+            )));
+        }
+
+        let config_path = dir.join("config.json");
+        if !config_path.exists() {
+            return Err(ApiError::Internal(format!(
+                "Draft model config.json not found in {:?}", dir
+            )));
+        }
+
+        let config_content = fs::read_to_string(&config_path)
+            .map_err(|e| ApiError::Internal(format!("Failed to read draft config.json: {}", e)))?;
+
+        let config_value: serde_json::Value = serde_json::from_str(&config_content)
+            .map_err(|e| ApiError::Internal(format!("Failed to parse draft config.json: {}", e)))?;
+
+        let metadata = ModelMetadata::from_hf_config(&config_value)
+            .map_err(|e| ApiError::Internal(format!("Failed to parse draft model config: {}", e)))?;
+
+        tracing::info!(
+            "Draft model: {:?} architecture, {} layers, {} hidden size",
+            metadata.architecture, metadata.num_layers, metadata.hidden_size
+        );
+
+        let weights = ModelWeights::from_safetensors_dir(&dir, metadata.clone()
+        )
+            .map_err(|e| ApiError::Internal(format!("Failed to load draft model weights: {}", e)))?;
+
+        let backend = create_backend_from_type(backend_type)?;
+        let (graph, weight_tensor_ids) = Self::build_graph_for_metadata(&metadata)?;
+
+        let session = Arc::new(
+            InferenceSession::new(backend, graph)
+                .map_err(|e| ApiError::Internal(format!("Failed to create draft session: {}", e)))?
+        );
+
+        Self::load_weights_for_metadata(&session, &weights, &weight_tensor_ids, &metadata)?;
+
+        Ok(session)
+    }
+
+    /// Detect quantization format from model path and config
+    fn detect_quantization(&self) -> QuantizationFormat {
+        // If explicitly set in config, use it
+        if self.config.weights.quantization != QuantizationFormat::None {
+            return self.config.weights.quantization.clone();
+        }
+
+        // Auto-detect from path
+        let path = &self.config.weights.path;
+        let path_lower = path.to_lowercase();
+
+        if path_lower.contains("awq") || path_lower.ends_with(".awq") {
+            QuantizationFormat::Awq
+        } else if path_lower.contains("gptq") || path_lower.ends_with(".gptq") {
+            QuantizationFormat::Gptq
+        } else if path_lower.contains("fp8") {
+            QuantizationFormat::Fp8
+        } else {
+            // Check for quant_config.json alongside the weights
+            let quant_config_path = std::path::Path::new(path)
+                .parent()
+                .map(|p| p.join("quant_config.json"));
+            if let Some(p) = quant_config_path {
+                if p.exists() {
+                    if let Ok(contents) = std::fs::read_to_string(&p) {
+                        if contents.to_lowercase().contains("awq") {
+                            return QuantizationFormat::Awq;
+                        } else if contents.to_lowercase().contains("gptq") {
+                            return QuantizationFormat::Gptq;
+                        } else if contents.to_lowercase().contains("fp8") {
+                            return QuantizationFormat::Fp8;
+                        }
+                    }
+                }
+            }
+            QuantizationFormat::None
+        }
+    }
+
     /// Load model weights from disk
     fn load_weights(&self, metadata: &ModelMetadata) -> ApiResult<ModelWeights> {
         let path = &self.config.weights.path;
+        let quant = self.detect_quantization();
+
+        if quant != QuantizationFormat::None {
+            tracing::info!("Detected quantization format: {:?}", quant);
+        }
 
         match self.config.weights.format.as_str() {
             "safetensors" => {
@@ -542,6 +682,7 @@ impl ModelLoader {
         dir: impl AsRef<Path>,
         backend_type: BackendSelection,
         max_seq_len: Option<usize>,
+        draft_model_path: Option<&str>,
     ) -> ApiResult<InferenceEngine> {
         let dir = dir.as_ref();
 
@@ -612,6 +753,22 @@ impl ModelLoader {
         tracing::info!("Loading weights into session...");
         Self::load_weights_for_metadata(&session, &weights, &weight_tensor_ids, &metadata)?;
 
+        // Step 7b: Load draft model for speculative decoding (optional)
+        let draft_session = if let Some(draft_path) = draft_model_path {
+            match Self::load_draft_session(draft_path, backend_type).await {
+                Ok(ds) => {
+                    tracing::info!("✓ Draft model loaded for speculative decoding");
+                    Some(ds)
+                }
+                Err(e) => {
+                    tracing::warn!("Failed to load draft model: {}. Continuing without speculative decoding.", e);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         // Step 8: Create inference engine
         tracing::info!("Creating inference engine...");
         let model_name = config_value.get("model_type")
@@ -619,12 +776,13 @@ impl ModelLoader {
             .unwrap_or("unknown")
             .to_string();
 
-        let engine = InferenceEngine::with_session(
+        let engine = InferenceEngine::with_draft_session(
             model_name,
             tokenizer_path.to_str().ok_or_else(|| {
                 ApiError::Internal("Invalid tokenizer path".to_string())
             })?,
             session,
+            draft_session,
             effective_max_seq_len,
             metadata.eos_token_id,
         )?;
@@ -769,9 +927,163 @@ impl ModelLoader {
                     .map_err(|e| ApiError::Internal(format!("Failed to finalize graph: {}", e)))?;
                 Ok((graph, weight_tensor_ids))
             }
+            ModelArchitecture::Falcon => {
+                let mut builder = GraphBuilder::new();
+                let new_decoder_arch = metadata.num_layers >= 60; // Falcon-40B/180B
+                let model = FalconModel::new(metadata.clone(), new_decoder_arch);
+                let weight_ids = model.allocate_weights(&mut builder);
+                let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
+                let input_token = builder.alloc_tensor(input_shape);
+                let logits = model
+                    .decompose_model(&mut builder, input_token, &weight_ids, 1, 1)
+                    .map_err(|e| ApiError::Internal(format!("Failed to build graph: {}", e)))?;
+                builder.mark_inputs(vec![input_token]);
+                builder.mark_outputs(vec![logits]);
+                let weight_tensor_ids = model.get_weight_tensor_ids(&weight_ids);
+                let graph = builder
+                    .build()
+                    .map_err(|e| ApiError::Internal(format!("Failed to finalize graph: {}", e)))?;
+                Ok((graph, weight_tensor_ids))
+            }
+            ModelArchitecture::Bloom => {
+                let mut builder = GraphBuilder::new();
+                let model = BloomModel::new(metadata.clone());
+                let weight_ids = model.allocate_weights(&mut builder);
+                let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
+                let input_token = builder.alloc_tensor(input_shape);
+                let logits = model
+                    .decompose_model(&mut builder, input_token, &weight_ids, 1, 1)
+                    .map_err(|e| ApiError::Internal(format!("Failed to build graph: {}", e)))?;
+                builder.mark_inputs(vec![input_token]);
+                builder.mark_outputs(vec![logits]);
+                let weight_tensor_ids = model.get_weight_tensor_ids(&weight_ids);
+                let graph = builder
+                    .build()
+                    .map_err(|e| ApiError::Internal(format!("Failed to finalize graph: {}", e)))?;
+                Ok((graph, weight_tensor_ids))
+            }
+            ModelArchitecture::GptNeoX => {
+                let mut builder = GraphBuilder::new();
+                let model = GptNeoXModel::new(metadata.clone(), 0.25);
+                let weight_ids = model.allocate_weights(&mut builder);
+                let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
+                let input_token = builder.alloc_tensor(input_shape);
+                let logits = model
+                    .decompose_model(&mut builder, input_token, &weight_ids, 1, 1)
+                    .map_err(|e| ApiError::Internal(format!("Failed to build graph: {}", e)))?;
+                builder.mark_inputs(vec![input_token]);
+                builder.mark_outputs(vec![logits]);
+                let weight_tensor_ids = model.get_weight_tensor_ids(&weight_ids);
+                let graph = builder
+                    .build()
+                    .map_err(|e| ApiError::Internal(format!("Failed to finalize graph: {}", e)))?;
+                Ok((graph, weight_tensor_ids))
+            }
+            ModelArchitecture::E5Mistral => {
+                let mut builder = GraphBuilder::new();
+                let model = E5MistralModel::new(metadata.clone());
+                let weight_ids = model.allocate_weights(&mut builder);
+                let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
+                let input_token = builder.alloc_tensor(input_shape);
+                let embeddings = model
+                    .decompose_model(&mut builder, input_token, &weight_ids, 1, 1)
+                    .map_err(|e| ApiError::Internal(format!("Failed to build graph: {}", e)))?;
+                builder.mark_inputs(vec![input_token]);
+                builder.mark_outputs(vec![embeddings]);
+                let weight_tensor_ids = model.get_weight_tensor_ids(&weight_ids);
+                let graph = builder
+                    .build()
+                    .map_err(|e| ApiError::Internal(format!("Failed to finalize graph: {}", e)))?;
+                Ok((graph, weight_tensor_ids))
+            }
+            ModelArchitecture::GteQwen => {
+                let mut builder = GraphBuilder::new();
+                let model = GteQwenModel::new(metadata.clone());
+                let weight_ids = model.allocate_weights(&mut builder);
+                let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
+                let input_token = builder.alloc_tensor(input_shape);
+                let embeddings = model
+                    .decompose_model(&mut builder, input_token, &weight_ids, 1, 1)
+                    .map_err(|e| ApiError::Internal(format!("Failed to build graph: {}", e)))?;
+                builder.mark_inputs(vec![input_token]);
+                builder.mark_outputs(vec![embeddings]);
+                let weight_tensor_ids = model.get_weight_tensor_ids(&weight_ids);
+                let graph = builder
+                    .build()
+                    .map_err(|e| ApiError::Internal(format!("Failed to finalize graph: {}", e)))?;
+                Ok((graph, weight_tensor_ids))
+            }
+            ModelArchitecture::CommandR => {
+                let mut builder = GraphBuilder::new();
+                let model = CommandRModel::new(metadata.clone());
+                let weight_ids = model.allocate_weights(&mut builder);
+                let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
+                let input_token = builder.alloc_tensor(input_shape);
+                let logits = model
+                    .decompose_model(&mut builder, input_token, &weight_ids, 1, 1)
+                    .map_err(|e| ApiError::Internal(format!("Failed to build graph: {}", e)))?;
+                builder.mark_inputs(vec![input_token]);
+                builder.mark_outputs(vec![logits]);
+                let weight_tensor_ids = model.get_weight_tensor_ids(&weight_ids);
+                let graph = builder
+                    .build()
+                    .map_err(|e| ApiError::Internal(format!("Failed to finalize graph: {}", e)))?;
+                Ok((graph, weight_tensor_ids))
+            }
+            ModelArchitecture::StableLM => {
+                let mut builder = GraphBuilder::new();
+                let model = StableLMModel::new(metadata.clone(), 0.25);
+                let weight_ids = model.allocate_weights(&mut builder);
+                let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
+                let input_token = builder.alloc_tensor(input_shape);
+                let logits = model
+                    .decompose_model(&mut builder, input_token, &weight_ids, 1, 1)
+                    .map_err(|e| ApiError::Internal(format!("Failed to build graph: {}", e)))?;
+                builder.mark_inputs(vec![input_token]);
+                builder.mark_outputs(vec![logits]);
+                let weight_tensor_ids = model.get_weight_tensor_ids(&weight_ids);
+                let graph = builder
+                    .build()
+                    .map_err(|e| ApiError::Internal(format!("Failed to finalize graph: {}", e)))?;
+                Ok((graph, weight_tensor_ids))
+            }
+            ModelArchitecture::Dbrx => {
+                let mut builder = GraphBuilder::new();
+                let model = DbrxModel::new(metadata.clone());
+                let weight_ids = model.allocate_weights(&mut builder);
+                let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
+                let input_token = builder.alloc_tensor(input_shape);
+                let logits = model
+                    .decompose_model(&mut builder, input_token, &weight_ids, 1, 1)
+                    .map_err(|e| ApiError::Internal(format!("Failed to build graph: {}", e)))?;
+                builder.mark_inputs(vec![input_token]);
+                builder.mark_outputs(vec![logits]);
+                let weight_tensor_ids = model.get_weight_tensor_ids(&weight_ids);
+                let graph = builder
+                    .build()
+                    .map_err(|e| ApiError::Internal(format!("Failed to finalize graph: {}", e)))?;
+                Ok((graph, weight_tensor_ids))
+            }
+            ModelArchitecture::Bge => {
+                let mut builder = GraphBuilder::new();
+                let model = BgeModel::new(metadata.clone());
+                let weight_ids = model.allocate_weights(&mut builder);
+                let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
+                let input_token = builder.alloc_tensor(input_shape);
+                let embeddings = model
+                    .decompose_model(&mut builder, input_token, &weight_ids, 1, 1)
+                    .map_err(|e| ApiError::Internal(format!("Failed to build graph: {}", e)))?;
+                builder.mark_inputs(vec![input_token]);
+                builder.mark_outputs(vec![embeddings]);
+                let weight_tensor_ids = model.get_weight_tensor_ids(&weight_ids);
+                let graph = builder
+                    .build()
+                    .map_err(|e| ApiError::Internal(format!("Failed to finalize graph: {}", e)))?;
+                Ok((graph, weight_tensor_ids))
+            }
             other => Err(ApiError::Internal(format!(
                 "Graph building not yet implemented for architecture {:?}. \
-                 Currently supported: Llama, Llama3, CodeLlama, Yi, Mistral, Qwen, Gemma, Phi, Mixtral, DeepSeekV2/V3",
+                 Currently supported: Llama, Llama3, CodeLlama, Yi, Mistral, Qwen, Gemma, Phi, Mixtral, DeepSeekV2/V3, E5Mistral, GteQwen, Falcon, Bloom, GptNeoX, CommandR, StableLM, Dbrx, Bge",
                 other
             ))),
         }
@@ -820,6 +1132,45 @@ impl ModelLoader {
                 let num_shared = metadata.num_shared_experts.unwrap_or(2);
                 let first_moe = metadata.first_moe_layer.unwrap_or(1);
                 let weight_names = DeepSeekWeightNames::new(metadata.num_layers, num_experts, num_shared, first_moe);
+                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+            }
+            ModelArchitecture::E5Mistral => {
+                let weight_names = E5MistralWeightNames::new(metadata.num_layers);
+                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+            }
+            ModelArchitecture::GteQwen => {
+                let weight_names = GteQwenWeightNames::new(metadata.num_layers, false);
+                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+            }
+            ModelArchitecture::Falcon => {
+                let new_decoder_arch = metadata.num_layers >= 60;
+                let weight_names = FalconWeightNames::new(metadata.num_layers, new_decoder_arch);
+                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+            }
+            ModelArchitecture::Bloom => {
+                let weight_names = BloomWeightNames::new(metadata.num_layers);
+                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+            }
+            ModelArchitecture::GptNeoX => {
+                let weight_names = GptNeoXWeightNames::new(metadata.num_layers);
+                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+            }
+            ModelArchitecture::CommandR => {
+                let sliding_window_pattern = metadata.sliding_window.unwrap_or(4096);
+                let weight_names = CommandRWeightNames::new(metadata.num_layers, sliding_window_pattern);
+                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+            }
+            ModelArchitecture::StableLM => {
+                let weight_names = StableLMWeightNames::new(metadata.num_layers);
+                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+            }
+            ModelArchitecture::Dbrx => {
+                let num_experts = metadata.num_experts.unwrap_or(16);
+                let weight_names = DbrxWeightNames::new(metadata.num_layers, num_experts);
+                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+            }
+            ModelArchitecture::Bge => {
+                let weight_names = BgeWeightNames::new(metadata.num_layers);
                 weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
             }
             other => {
@@ -964,6 +1315,7 @@ mod tests {
             weights: WeightsConfig {
                 path: "test.safetensors".to_string(),
                 format: "safetensors".to_string(),
+                quantization: QuantizationFormat::None,
             },
             tokenizer: TokenizerConfig {
                 path: "tokenizer.json".to_string(),
@@ -1007,6 +1359,7 @@ mod tests {
             weights: WeightsConfig {
                 path: "test.safetensors".to_string(),
                 format: "safetensors".to_string(),
+                quantization: QuantizationFormat::None,
             },
             tokenizer: TokenizerConfig {
                 path: "tokenizer.json".to_string(),

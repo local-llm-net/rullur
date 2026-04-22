@@ -5,11 +5,12 @@
 
 use crate::errors::{ApiError, ApiResult};
 use crate::models::{GenerateOutput, SamplingParams};
-use rullur_core::{Backend, BackendType};
+use rullur_core::{Backend, BackendType, DataType};
 use rullur_cpu::CpuBackend;
 use rullur_executor::{
     InferenceSession, PagedKVCache, ServingConfig,
     ServingEngine, ServableModel,
+    SpeculativeGenerator, SpeculativeConfig, SamplingStrategy,
 };
 use rullur_executor::serving_engine::StopReason as ServingStopReason;
 use ndarray::Array2;
@@ -750,6 +751,18 @@ pub struct InferenceEngine {
 
     /// Background step loop handle
     step_loop_handle: Option<tokio::task::JoinHandle<()>>,
+
+    /// Shutdown flag for the step loop
+    shutdown_flag: Arc<std::sync::atomic::AtomicBool>,
+
+    /// Raw inference session (used for embeddings and direct inference)
+    session: Option<Arc<InferenceSession>>,
+
+    /// Optional draft model session for speculative decoding
+    draft_session: Option<Arc<InferenceSession>>,
+
+    /// Speculative generator (initialized when draft model is available)
+    speculative: Option<parking_lot::Mutex<SpeculativeGenerator>>,
 }
 
 /// Internal generation request
@@ -758,6 +771,7 @@ struct GenerationRequest {
     max_tokens: usize,
     temperature: f32,
     top_p: f32,
+    logprobs: usize,
     /// Optional constraint for structured generation (regex, JSON schema, etc.)
     constraint: Option<rullur_executor::ConstraintType>,
     result_tx: tokio::sync::oneshot::Sender<GenerationResult>,
@@ -769,6 +783,7 @@ struct GenerationRequest {
 struct GenerationResult {
     tokens: Vec<u32>,
     finish_reason: String,
+    logprobs: Vec<f32>,
 }
 
 /// Tracks a pending request in the step loop
@@ -776,6 +791,7 @@ struct PendingRequest {
     result_tx: tokio::sync::oneshot::Sender<GenerationResult>,
     stream_tx: Option<mpsc::Sender<ExecutorStreamEvent>>,
     position: usize,
+    logprobs: Vec<f32>,
 }
 
 impl InferenceEngine {
@@ -829,6 +845,10 @@ impl InferenceEngine {
             serving_engine: None,
             request_tx: None,
             step_loop_handle: None,
+            shutdown_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            session: None,
+            draft_session: None,
+            speculative: None,
         })
     }
 
@@ -837,6 +857,18 @@ impl InferenceEngine {
         model_name: String,
         tokenizer_path: &str,
         session: Arc<InferenceSession>,
+        max_seq_len: usize,
+        eos_token_id_override: Option<u32>,
+    ) -> ApiResult<Self> {
+        Self::with_draft_session(model_name, tokenizer_path, session, None, max_seq_len, eos_token_id_override)
+    }
+
+    /// Create engine with target and optional draft inference session
+    pub fn with_draft_session(
+        model_name: String,
+        tokenizer_path: &str,
+        session: Arc<InferenceSession>,
+        draft_session: Option<Arc<InferenceSession>>,
         max_seq_len: usize,
         eos_token_id_override: Option<u32>,
     ) -> ApiResult<Self> {
@@ -897,6 +929,9 @@ impl InferenceEngine {
             bos_token_id,
             prepend_bos: bos_token_id.is_some(),
             turboquant_config: None,
+            chunk_size: 512,
+            dtype: DataType::F32,
+            draft_model_path: None,
         };
 
         let model = SessionBackedModel {
@@ -919,11 +954,29 @@ impl InferenceEngine {
         );
 
         let (request_tx, request_rx) = mpsc::unbounded_channel::<GenerationRequest>();
+        let shutdown_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let shutdown_flag_clone = shutdown_flag.clone();
 
         // Start the background step loop
         let engine_clone = serving_engine.clone();
         let step_handle = tokio::spawn(async move {
-            Self::run_step_loop(engine_clone, request_rx).await;
+            Self::run_step_loop(engine_clone, request_rx, shutdown_flag_clone).await;
+        });
+
+        // Initialize speculative generator if draft model is available
+        let speculative = draft_session.as_ref().map(|draft| {
+            let spec_config = SpeculativeConfig {
+                n_speculate: 4,
+                draft_session: Some(draft.clone()),
+                min_acceptance_rate: 0.4,
+                adaptive: true,
+                vocab_size,
+            };
+            parking_lot::Mutex::new(SpeculativeGenerator::new(
+                session.clone(),
+                spec_config,
+                max_seq_len,
+            ))
         });
 
         Ok(Self {
@@ -940,6 +993,10 @@ impl InferenceEngine {
             serving_engine: Some(serving_engine),
             request_tx: Some(request_tx),
             step_loop_handle: Some(step_handle),
+            shutdown_flag,
+            session: Some(session),
+            draft_session,
+            speculative,
         })
     }
 
@@ -947,6 +1004,7 @@ impl InferenceEngine {
     async fn run_step_loop(
         engine: Arc<ServingEngine<SessionBackedModel>>,
         mut request_rx: mpsc::UnboundedReceiver<GenerationRequest>,
+        shutdown_flag: Arc<std::sync::atomic::AtomicBool>,
     ) {
         use rullur_executor::GenerationParams;
 
@@ -955,6 +1013,30 @@ impl InferenceEngine {
             Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new()));
 
         loop {
+            // Check for shutdown
+            if shutdown_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                tracing::info!("Step loop shutting down, draining {} remaining requests", pending.lock().len());
+                // Drain remaining completed requests
+                for output in engine.get_completed() {
+                    let rid = output.request_id.0;
+                    if let Some(pending_req) = pending.lock().remove(&rid) {
+                        let finish_reason = match output.stop_reason {
+                            ServingStopReason::MaxTokens => "length".to_string(),
+                            ServingStopReason::EndOfSequence => "stop".to_string(),
+                            ServingStopReason::StopSequence => "stop".to_string(),
+                            ServingStopReason::Cancelled => "cancel".to_string(),
+                            ServingStopReason::Timeout => "timeout".to_string(),
+                        };
+                        let _ = pending_req.result_tx.send(GenerationResult {
+                            tokens: output.tokens,
+                            finish_reason,
+                            logprobs: pending_req.logprobs,
+                        });
+                    }
+                }
+                break;
+            }
+
             // Drain incoming requests
             while let Ok(mut req) = request_rx.try_recv() {
                 let params = GenerationParams {
@@ -965,6 +1047,7 @@ impl InferenceEngine {
                     stop_sequences: Vec::new(),
                     stream: req.stream_tx.is_some(),
                     constraint: req.constraint.take(),
+                    logprobs: req.logprobs,
                 };
 
                 let stream_tx = req.stream_tx.take();
@@ -976,6 +1059,7 @@ impl InferenceEngine {
                                 result_tx: req.result_tx,
                                 stream_tx,
                                 position: 0,
+                                logprobs: Vec::new(),
                             },
                         );
                     }
@@ -984,6 +1068,7 @@ impl InferenceEngine {
                         let _ = req.result_tx.send(GenerationResult {
                             tokens: Vec::new(),
                             finish_reason: "error".to_string(),
+                            logprobs: Vec::new(),
                         });
                     }
                 }
@@ -996,13 +1081,16 @@ impl InferenceEngine {
                         let rid = stream_token.request_id.0;
                         let mut pending_guard = pending.lock();
                         if let Some(pending_req) = pending_guard.get_mut(&rid) {
+                            if let Some(lp) = stream_token.logprob {
+                                pending_req.logprobs.push(lp);
+                            }
                             if let Some(ref stx) = pending_req.stream_tx {
                                 let _ = stx.try_send(ExecutorStreamEvent {
                                     token_id: stream_token.token,
                                     text: String::new(),
                                     position: pending_req.position,
                                     is_final: stream_token.is_final,
-                                    logprob: None,
+                                    logprob: stream_token.logprob,
                                 });
                             }
                             pending_req.position += 1;
@@ -1030,6 +1118,7 @@ impl InferenceEngine {
                     let _ = pending_req.result_tx.send(GenerationResult {
                         tokens: output.tokens,
                         finish_reason,
+                        logprobs: pending_req.logprobs.clone(),
                     });
                 }
             }
@@ -1179,6 +1268,61 @@ impl InferenceEngine {
             return Ok((vec![output], prompt_len, elapsed));
         }
 
+        // Try speculative decoding for single non-streaming requests when draft model is available
+        if let Some(ref spec) = self.speculative {
+            if params.n == 1 && params.constraint.is_none() {
+                let strategy = if params.temperature <= 0.01 || params.top_p >= 1.0 {
+                    SamplingStrategy::Greedy
+                } else {
+                    SamplingStrategy::TopP {
+                        p: params.top_p,
+                        temperature: params.temperature,
+                    }
+                };
+
+                let stop_tokens: Vec<u32> = {
+                    let mut stops = vec![self.eos_token_id];
+                    stops.extend(&self.additional_eos_token_ids);
+                    stops
+                };
+
+                let mut generator = spec.lock();
+                match generator.generate(&prompt_tokens,
+                    params.max_tokens,
+                    &strategy,
+                    &stop_tokens,
+                ) {
+                    Ok(all_tokens) => {
+                        let generated_tokens = &all_tokens[prompt_len..];
+                        let decoded = self.tokenizer
+                            .decode(generated_tokens, false)
+                            .unwrap_or_default();
+
+                        let elapsed = start.elapsed().as_secs_f64();
+                        {
+                            let mut stats = self.stats.write();
+                            stats.num_running = stats.num_running.saturating_sub(1);
+                            stats.requests_completed += 1;
+                            stats.total_generation_time += elapsed;
+                            stats.total_tokens_generated += generated_tokens.len() as u64;
+                            stats.prompt_tokens_processed += prompt_len as u64;
+                        }
+
+                        let output = GenerateOutput {
+                            text: decoded,
+                            tokens: generated_tokens.to_vec(),
+                            finish_reason: Some("stop".to_string()),
+                            logprobs: None,
+                        };
+                        return Ok((vec![output], prompt_len, elapsed));
+                    }
+                    Err(e) => {
+                        tracing::warn!("Speculative decoding failed, falling back to serving engine: {}", e);
+                    }
+                }
+            }
+        }
+
         // Submit request to serving engine via channel
         let (tx, rx) = tokio::sync::oneshot::channel();
 
@@ -1187,6 +1331,7 @@ impl InferenceEngine {
             max_tokens: params.max_tokens,
             temperature: params.temperature,
             top_p: params.top_p,
+            logprobs: params.logprobs.unwrap_or(0),
             constraint: params.constraint,
             result_tx: tx,
             stream_tx: None,
@@ -1216,7 +1361,7 @@ impl InferenceEngine {
             text: decoded,
             tokens: response.tokens,
             finish_reason: Some(response.finish_reason),
-            logprobs: None,
+            logprobs: if response.logprobs.is_empty() { None } else { Some(response.logprobs) },
         };
 
         {
@@ -1287,6 +1432,7 @@ impl InferenceEngine {
             max_tokens: params.max_tokens,
             temperature: params.temperature,
             top_p: params.top_p,
+            logprobs: params.logprobs.unwrap_or(0),
             constraint: params.constraint,
             result_tx,
             stream_tx: Some(stream_tx),
@@ -1324,7 +1470,7 @@ impl InferenceEngine {
         &self,
         messages: Vec<crate::models::ChatMessage>,
         params: SamplingParams,
-    ) -> ApiResult<(String, usize, usize)> {
+    ) -> ApiResult<(String, usize, usize, Vec<f32>)> {
         let template = crate::chat_template::ChatTemplate::from_model(&self.model_name)
             .unwrap_or_else(|_| {
                 tracing::warn!("Could not auto-detect chat template, using LLaMA-2 format as fallback");
@@ -1343,8 +1489,12 @@ impl InferenceEngine {
             .first()
             .map(|o| o.tokens.len())
             .unwrap_or(0);
+        let logprobs = outputs
+            .first()
+            .and_then(|o| o.logprobs.clone())
+            .unwrap_or_default();
 
-        Ok((completion_text, prompt_tokens, completion_tokens))
+        Ok((completion_text, prompt_tokens, completion_tokens, logprobs))
     }
 
     /// Get current statistics
@@ -1394,9 +1544,81 @@ impl InferenceEngine {
             .map_err(|e| ApiError::TokenizationError(e.to_string()))
     }
 
+    /// Compute embeddings for a list of input texts.
+    ///
+    /// Runs the model forward pass for each text and returns the embedding vectors.
+    /// Processes texts one at a time (batching can be added later).
+    pub fn embed(&self, texts: &[&str]) -> ApiResult<Vec<Vec<f32>>> {
+        let session = self
+            .session
+            .as_ref()
+            .ok_or_else(|| ApiError::Internal("No model session available for embeddings".to_string()))?;
+
+        let mut embeddings = Vec::with_capacity(texts.len());
+
+        for text in texts {
+            let tokens = self.tokenize(text)?;
+            let seq_len = tokens.len();
+            if seq_len == 0 {
+                // Return zero embedding for empty input
+                let output_size = session
+                    .graph()
+                    .tensor_shapes
+                    .get(&session.output_ids()[0])
+                    .ok_or_else(|| ApiError::Internal("No output tensor shape".to_string()))?
+                    .size_bytes();
+                let dim = output_size / std::mem::size_of::<f32>();
+                embeddings.push(vec![0.0f32; dim]);
+                continue;
+            }
+
+            // Resize buffers for the actual sequence length
+            let snapshot = session
+                .prepare_for_prefill(seq_len)
+                .map_err(|e| ApiError::Internal(format!("prepare_for_prefill failed: {}", e)))?;
+
+            // Set input tokens
+            let input_bytes: Vec<u8> = tokens.iter().flat_map(|&id| id.to_le_bytes()).collect();
+            session
+                .set_input(0, &input_bytes)
+                .map_err(|e| ApiError::Internal(format!("Failed to set input: {}", e)))?;
+
+            // Run inference
+            session
+                .run()
+                .map_err(|e| ApiError::Internal(format!("Embedding inference failed: {}", e)))?;
+
+            // Get output
+            let output_size = session
+                .graph()
+                .tensor_shapes
+                .get(&session.output_ids()[0])
+                .ok_or_else(|| ApiError::Internal("No output tensor shape".to_string()))?
+                .size_bytes();
+            let mut output_bytes = vec![0u8; output_size];
+            session
+                .get_output(0, &mut output_bytes)
+                .map_err(|e| ApiError::Internal(format!("Failed to get output: {}", e)))?;
+
+            let embedding: Vec<f32> = output_bytes
+                .chunks_exact(4)
+                .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                .collect();
+
+            embeddings.push(embedding);
+
+            // Restore decode shapes for next request
+            session
+                .restore_decode_shapes(snapshot)
+                .map_err(|e| ApiError::Internal(format!("restore_decode_shapes failed: {}", e)))?;
+        }
+
+        Ok(embeddings)
+    }
+
     /// Check if engine is loaded (not placeholder)
     pub fn is_loaded(&self) -> bool {
-        self.serving_engine.is_some()
+        self.serving_engine.is_some() || self.session.is_some()
     }
 
     pub fn tokenizer(&self) -> &tokenizers::Tokenizer {
@@ -1446,6 +1668,23 @@ impl InferenceEngine {
     /// Returns None if no session is available.
     pub fn create_serving_engine(&self) -> Option<Arc<ServingEngine<SessionBackedModel>>> {
         self.serving_engine.clone()
+    }
+
+    /// Gracefully shut down the inference engine.
+    ///
+    /// Signals the background step loop to stop and waits for it to finish.
+    pub async fn shutdown(&self) {
+        if let Some(ref handle) = self.step_loop_handle {
+            // Signal shutdown
+            self.shutdown_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            // Give the loop a moment to drain
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            // Abort if still running (last resort)
+            if !handle.is_finished() {
+                tracing::warn!("Step loop did not shut down gracefully, aborting");
+                handle.abort();
+            }
+        }
     }
 }
 

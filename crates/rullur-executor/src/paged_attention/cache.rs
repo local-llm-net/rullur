@@ -109,9 +109,12 @@ impl PagedKVCache {
         })
     }
 
-    /// Allocate cache for a new request
+    /// Allocate cache for a new request.
+    ///
+    /// Idempotent: if the request already has blocks (e.g. from prefix cache
+    /// hit), only the metadata is updated.
     pub fn allocate(&self, request_id: RequestId, num_tokens: usize) -> Result<()> {
-        // Allocate blocks
+        // Allocate blocks (idempotent — skips if already allocated)
         self.block_allocator.allocate(request_id, num_tokens)?;
 
         let use_turboquant = self.config.turboquant_config.is_some();
@@ -390,6 +393,16 @@ impl PagedKVCache {
             .lock()
             .get(&request_id)
             .map(|meta| meta.num_tokens)
+    }
+
+    /// Set the number of cached tokens for a request (used for prefix cache hits).
+    pub fn set_num_tokens(&self, request_id: RequestId, num_tokens: usize) -> Result<()> {
+        let mut metadata = self.request_metadata.lock();
+        let meta = metadata
+            .get_mut(&request_id)
+            .ok_or_else(|| RullurError::Backend(format!("Request {:?} not found", request_id)))?;
+        meta.num_tokens = num_tokens;
+        Ok(())
     }
 
     /// Free cache for a completed request

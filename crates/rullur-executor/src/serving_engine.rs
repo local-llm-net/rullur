@@ -74,6 +74,12 @@ pub struct ServingConfig {
     pub prepend_bos: bool,
     /// Optional TurboQuant config for KV cache compression
     pub turboquant_config: Option<TurboQuantConfig>,
+    /// Chunk size for chunked prefill (0 = disabled)
+    pub chunk_size: usize,
+    /// Data type for inference (F32, F16, BF16)
+    pub dtype: DataType,
+    /// Optional path to a draft model for speculative decoding
+    pub draft_model_path: Option<String>,
 }
 
 impl Default for ServingConfig {
@@ -92,6 +98,9 @@ impl Default for ServingConfig {
             bos_token_id: None,
             prepend_bos: false,
             turboquant_config: None,
+            chunk_size: 512,
+            dtype: DataType::F32,
+            draft_model_path: None,
         }
     }
 }
@@ -113,6 +122,8 @@ pub struct GenerationParams {
     pub stream: bool,
     /// Optional constraint for structured generation (regex, JSON schema, etc.)
     pub constraint: Option<ConstraintType>,
+    /// Number of top logprobs to return (0 = disabled)
+    pub logprobs: usize,
 }
 
 impl Default for GenerationParams {
@@ -125,8 +136,18 @@ impl Default for GenerationParams {
             stream: false,
             stop_sequences: Vec::new(),
             constraint: None,
+            logprobs: 0,
         }
     }
+}
+
+/// Compute log-softmax and return logprob of the sampled token.
+/// Uses the log-sum-exp trick for numerical stability.
+fn compute_logprob(logits: &[f32], token: u32) -> f32 {
+    let max_logit = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let sum_exp: f32 = logits.iter().map(|&l| (l - max_logit).exp()).sum();
+    let log_sum_exp = max_logit + sum_exp.ln();
+    logits[token as usize] - log_sum_exp
 }
 
 /// Output from a completed generation
@@ -172,6 +193,8 @@ pub struct StreamToken {
     pub token: u32,
     /// Whether this is the final token
     pub is_final: bool,
+    /// Log probability of the sampled token (if computed)
+    pub logprob: Option<f32>,
 }
 
 /// Internal request state for serving engine
@@ -238,7 +261,7 @@ impl<M: ServableModel> ServingEngine<M> {
             num_layers: config.num_layers,
             num_heads: config.num_kv_heads,
             head_dim: config.head_dim,
-            dtype: DataType::F32,
+            dtype: config.dtype,
             turboquant_config: config.turboquant_config.clone(),
         };
 
@@ -292,21 +315,46 @@ impl<M: ServableModel> ServingEngine<M> {
         let request_id = RequestId(self.next_request_id.fetch_add(1, Ordering::SeqCst));
 
         // Check radix cache for prefix matches
-        let (prefix_len, _matched_blocks) = self.radix_cache.insert_request(request_id, &tokens)?;
+        let (prefix_len, matched_blocks) = self.radix_cache.insert_request(request_id, &tokens)?;
 
         if prefix_len > 0 {
-            // Radix cache hit: reused prefix_len tokens from cache
+            // Radix cache hit: fork matched blocks to skip prefill
+            println!(
+                "Prefix cache hit for request {:?}: {} tokens ({} blocks)",
+                request_id,
+                prefix_len,
+                matched_blocks.len()
+            );
+            if !matched_blocks.is_empty() {
+                self.block_allocator
+                    .share_blocks(request_id, &matched_blocks)
+                    .ok();
+                let remaining = tokens.len() - prefix_len;
+                if remaining > 0 {
+                    self.block_allocator
+                        .append_tokens(request_id, remaining + params.max_tokens)
+                        .ok();
+                }
+            }
         }
 
-        let request = Request::new(
+        let mut request = Request::new(
             request_id,
-            tokens,
+            tokens.clone(),
             params.max_tokens,
             params.temperature,
             params.top_p,
         );
+        request.prefix_len = prefix_len;
 
         self.batcher.add_request(request)?;
+
+        // Set KV cache metadata for prefix-hit requests so append starts at the right offset
+        if prefix_len > 0 {
+            self.kv_cache
+                .set_num_tokens(request_id, prefix_len)
+                .ok();
+        }
 
         self.request_states.lock().insert(
             request_id,
@@ -371,9 +419,7 @@ impl<M: ServableModel> ServingEngine<M> {
         let mut stream_tokens = Vec::new();
         let eos_tokens = self.model.eos_token_ids();
 
-        // Process prefill requests: pass all prompt tokens in a single batched forward pass.
-        // The model's forward() method will use prepare_for_prefill() to resize tensors,
-        // run the full model at [1, seq_len], extract K/V for the cache, and restore shapes.
+        // Process prefill requests: chunked prefill + first-token generation on final chunk.
         for &idx in &prefill_indices {
             let request = &batch.requests[idx];
             let prompt_tokens = &request.prompt_tokens;
@@ -382,21 +428,161 @@ impl<M: ServableModel> ServingEngine<M> {
                 continue;
             }
 
+            let prefix_len = request.prefix_len;
+            let prefill_progress = request.prefill_progress;
+            let unprocessed = prompt_tokens.len().saturating_sub(prefix_len).saturating_sub(prefill_progress);
+
             let block_table = if let Some(bt) = self.block_allocator.get_block_table(request.id) {
                 bt.iter().map(|b| b.0).collect()
             } else {
                 Vec::new()
             };
 
-            // Batched prefill: pass all prompt tokens at once as [1, seq_len]
-            let seq_len = prompt_tokens.len();
+            // Special case: all prompt tokens are already cached via prefix cache hit.
+            // We still need to run the model to get the first output logit.
+            if unprocessed == 0 {
+                let last_token = *prompt_tokens.last().unwrap_or(&0);
+                let position = prompt_tokens.len().saturating_sub(1) as u32;
+                let input_array = Array2::from_shape_vec((1, 1), vec![last_token]).map_err(|e| {
+                    RullurError::Backend(format!("Failed to create cached-prefill input array: {}", e))
+                })?;
+                let position_array = Array2::from_shape_vec((1, 1), vec![position]).map_err(|e| {
+                    RullurError::Backend(format!(
+                        "Failed to create cached-prefill position array: {}",
+                        e
+                    ))
+                })?;
+                let total_seq_len = prompt_tokens.len();
+                let logits = self.model.forward(
+                    &input_array,
+                    &position_array,
+                    &self.kv_cache,
+                    &[block_table],
+                    &[total_seq_len],
+                    &[request.id],
+                )?;
+                // Fall through to sampling below using these logits
+                let last_row = logits.row(0).to_owned();
+                let mut logits_vec = last_row.to_vec();
+
+                // Apply logit masking for structured generation constraints
+                let constraint = self
+                    .request_states
+                    .lock()
+                    .get(&request.id)
+                    .and_then(|s| s.params.constraint.clone());
+
+                if let Some(ref constraint_type) = constraint {
+                    if !matches!(constraint_type, ConstraintType::None) {
+                        let vocab_size = self.model.vocab_size();
+                        let id_to_token: Vec<String> = (0..vocab_size)
+                            .map(|_| String::new())
+                            .collect();
+                        let vocab = Arc::new(Vocabulary::new(id_to_token));
+                        let generator = StructuredGenerator::new(constraint_type.clone(), vocab);
+                        generator.apply_logit_mask(&mut logits_vec, "");
+                    }
+                }
+
+                let last_row = ndarray::Array1::from_vec(logits_vec);
+
+                let temperature = self
+                    .request_states
+                    .lock()
+                    .get(&request.id)
+                    .map(|s| s.params.temperature)
+                    .unwrap_or(1.0);
+
+                let token = if temperature <= 0.0 {
+                    last_row
+                        .iter()
+                        .enumerate()
+                        .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap())
+                        .map(|(i, _)| i as u32)
+                        .unwrap_or(0)
+                } else {
+                    let strategy = SamplingStrategy::TopP {
+                        temperature,
+                        p: request.top_p,
+                    };
+                    sample_token(&last_row.to_vec(), &strategy)
+                        .map(|idx| idx as u32)
+                        .unwrap_or(0)
+                };
+
+                self.batcher.update_request(request.id, token)?;
+
+                let mut states = self.request_states.lock();
+                if let Some(state) = states.get_mut(&request.id) {
+                    if state.first_token_time.is_none() {
+                        state.first_token_time = Some(Instant::now());
+                    }
+                    state.num_generated += 1;
+                }
+                drop(states);
+
+                let is_eos = eos_tokens.contains(&token);
+                let is_max_tokens = request.generated_tokens.len() + 1 >= request.max_tokens;
+                let is_final = is_eos || is_max_tokens;
+
+                let logprob = self
+                    .request_states
+                    .lock()
+                    .get(&request.id)
+                    .and_then(|s| {
+                        if s.params.logprobs > 0 {
+                            Some(compute_logprob(&last_row.to_vec(), token))
+                        } else {
+                            None
+                        }
+                    });
+
+                stream_tokens.push(StreamToken {
+                    request_id: request.id,
+                    token,
+                    is_final,
+                    logprob,
+                });
+
+                if is_final {
+                    let generated_tokens = self
+                        .batcher
+                        .get_generated_tokens(request.id)
+                        .unwrap_or_default();
+                    self.complete_request_with_tokens(
+                        request.id,
+                        generated_tokens,
+                        if is_eos {
+                            StopReason::EndOfSequence
+                        } else {
+                            StopReason::MaxTokens
+                        },
+                    )?;
+                }
+                continue;
+            }
+
+            // Determine chunk size: full prompt if chunked prefill disabled, else capped
+            let chunk_size = if self.config.chunk_size == 0 {
+                unprocessed
+            } else {
+                unprocessed.min(self.config.chunk_size)
+            };
+            let is_final_chunk = chunk_size >= unprocessed;
+
+            // Slice the chunk tokens and compute their positions
+            let chunk_start = prefix_len + prefill_progress;
+            let chunk_end = chunk_start + chunk_size;
+            let chunk_tokens: Vec<u32> = prompt_tokens[chunk_start..chunk_end].to_vec();
+            let chunk_positions: Vec<u32> = (chunk_start..chunk_end).map(|p| p as u32).collect();
+
             let input_array =
-                Array2::from_shape_vec((1, seq_len), prompt_tokens.clone()).map_err(|e| {
+                Array2::from_shape_vec((1, chunk_tokens.len()), chunk_tokens).map_err(|e| {
                     RullurError::Backend(format!("Failed to create prefill input array: {}", e))
                 })?;
 
             let position_array =
-                Array2::from_shape_vec((1, seq_len), (0..seq_len as u32).collect::<Vec<u32>>())
+                Array2::from_shape_vec((1, chunk_positions.len()), chunk_positions)
                     .map_err(|e| {
                         RullurError::Backend(format!(
                             "Failed to create prefill position array: {}",
@@ -404,16 +590,25 @@ impl<M: ServableModel> ServingEngine<M> {
                         ))
                     })?;
 
+            // Total seq len for KV cache / attention bookkeeping
+            let total_seq_len = prefix_len + prefill_progress + chunk_size;
+
             let logits = self.model.forward(
                 &input_array,
                 &position_array,
                 &self.kv_cache,
                 &[block_table],
-                &[seq_len],
+                &[total_seq_len],
                 &[request.id],
             )?;
 
-            // Extract logits for sampling — forward() returns [1, vocab_size] with last token's logits
+            if !is_final_chunk {
+                // Intermediate chunk: just populate KV cache, no sampling yet
+                self.batcher.update_prefill_progress(request.id, chunk_size)?;
+                continue;
+            }
+
+            // Final chunk: sample the first generated token
             let last_row = logits.row(0).to_owned();
             let mut logits_vec = last_row.to_vec();
 
@@ -432,14 +627,12 @@ impl<M: ServableModel> ServingEngine<M> {
                         .collect();
                     let vocab = Arc::new(Vocabulary::new(id_to_token));
                     let generator = StructuredGenerator::new(constraint_type.clone(), vocab);
-                    // For prefill (first token), partial text is empty
                     generator.apply_logit_mask(&mut logits_vec, "");
                 }
             }
 
             let last_row = ndarray::Array1::from_vec(logits_vec);
 
-            // Sample the first generated token
             let temperature = self
                 .request_states
                 .lock()
@@ -482,10 +675,23 @@ impl<M: ServableModel> ServingEngine<M> {
             let is_max_tokens = request.generated_tokens.len() + 1 >= request.max_tokens;
             let is_final = is_eos || is_max_tokens;
 
+            let logprob = self
+                .request_states
+                .lock()
+                .get(&request.id)
+                .and_then(|s| {
+                    if s.params.logprobs > 0 {
+                        Some(compute_logprob(&last_row.to_vec(), token))
+                    } else {
+                        None
+                    }
+                });
+
             stream_tokens.push(StreamToken {
                 request_id: request.id,
                 token,
                 is_final,
+                logprob,
             });
 
             if is_final {
@@ -621,10 +827,23 @@ impl<M: ServableModel> ServingEngine<M> {
                 let is_max_tokens = request.generated_tokens.len() + 1 >= request.max_tokens;
                 let is_final = is_eos || is_max_tokens;
 
+                let logprob = self
+                    .request_states
+                    .lock()
+                    .get(&request.id)
+                    .and_then(|s| {
+                        if s.params.logprobs > 0 {
+                            Some(compute_logprob(&request_logits.to_vec(), token))
+                        } else {
+                            None
+                        }
+                    });
+
                 stream_tokens.push(StreamToken {
                     request_id: request.id,
                     token,
                     is_final,
+                    logprob,
                 });
 
                 if is_final {
@@ -833,6 +1052,8 @@ mod tests {
             bos_token_id: None,
             prepend_bos: false,
             turboquant_config: None,
+            chunk_size: 512,
+            dtype: DataType::F32,
         };
 
         let model = MockModel {
@@ -865,6 +1086,8 @@ mod tests {
             bos_token_id: None,
             prepend_bos: false,
             turboquant_config: None,
+            chunk_size: 512,
+            dtype: DataType::F32,
         };
 
         let model = MockModel {
@@ -901,6 +1124,8 @@ mod tests {
             bos_token_id: None,
             prepend_bos: false,
             turboquant_config: None,
+            chunk_size: 512,
+            dtype: DataType::F32,
         };
 
         let model = MockModel {

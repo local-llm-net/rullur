@@ -248,7 +248,7 @@ impl ApiServer {
             .route("/generate", post(generate))
             .route("/health", get(health))
             .route("/health/ready", get(health_ready))
-            .route("/metrics", get(metrics));
+            .route("/metrics", get(prometheus_metrics));
 
         // Combine all routes
         let mut app = Router::new()
@@ -337,9 +337,45 @@ impl ApiServer {
         info!("    GET  /metrics");
 
         let app = self.build_router();
+        let engine = self.engine.clone();
 
         let listener = tokio::net::TcpListener::bind(addr).await?;
-        axum::serve(listener, app).await?;
+        let server = axum::serve(listener, app);
+
+        // Graceful shutdown handler
+        let shutdown_signal = async move {
+            let ctrl_c = async {
+                tokio::signal::ctrl_c()
+                    .await
+                    .expect("failed to install Ctrl+C handler");
+            };
+
+            #[cfg(unix)]
+            let terminate = async {
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                    .expect("failed to install SIGTERM handler")
+                    .recv()
+                    .await;
+            };
+
+            #[cfg(not(unix))]
+            let terminate = std::future::pending::<()>();
+
+            tokio::select! {
+                _ = ctrl_c => {
+                    info!("Received Ctrl+C, initiating graceful shutdown");
+                }
+                _ = terminate => {
+                    info!("Received SIGTERM, initiating graceful shutdown");
+                }
+            }
+
+            // Shutdown the inference engine
+            engine.shutdown().await;
+            info!("Engine shut down complete");
+        };
+
+        server.with_graceful_shutdown(shutdown_signal).await?;
 
         Ok(())
     }

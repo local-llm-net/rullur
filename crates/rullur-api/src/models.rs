@@ -91,6 +91,14 @@ pub struct CompletionRequest {
     /// JSON schema constraint for structured generation
     #[serde(default)]
     pub json_schema: Option<serde_json::Value>,
+
+    /// Number of top logprobs to return per token (0 = disabled)
+    #[serde(default)]
+    pub logprobs: Option<usize>,
+
+    /// Stream options (e.g. include_usage)
+    #[serde(default)]
+    pub stream_options: Option<StreamOptions>,
 }
 
 /// Prompt input (can be string or list of strings)
@@ -271,6 +279,14 @@ pub struct ChatCompletionRequest {
     /// Controls how functions are called
     #[serde(default)]
     pub function_call: Option<crate::function_calling::FunctionCallMode>,
+
+    /// Number of top logprobs to return per token (0 = disabled)
+    #[serde(default)]
+    pub logprobs: Option<usize>,
+
+    /// Stream options (e.g. include_usage)
+    #[serde(default)]
+    pub stream_options: Option<StreamOptions>,
 }
 
 impl ChatCompletionRequest {
@@ -403,6 +419,7 @@ pub struct ChatCompletionResponse {
 pub struct ChatCompletionChoice {
     pub index: usize,
     pub message: ChatMessage,
+    pub logprobs: Option<serde_json::Value>,
     pub finish_reason: Option<String>,
 }
 
@@ -493,7 +510,7 @@ pub struct GenerateResponse {
     pub generation_time: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct GenerateOutput {
     pub text: String,
     pub tokens: Vec<u32>,
@@ -570,6 +587,14 @@ pub struct HealthResponse {
     pub status: String,
     pub version: String,
     pub model_loaded: bool,
+}
+
+/// Stream options for SSE streaming
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct StreamOptions {
+    /// Include usage statistics in the final stream chunk
+    #[serde(default)]
+    pub include_usage: bool,
 }
 
 /// Metrics response

@@ -507,6 +507,34 @@ pub enum MicroOpType {
         group_size: usize, // 128
     },
 
+    /// GPTQ INT4 dequantization
+    /// Input: quantized weights [out_features * in_features / 2] (INT4 packed)
+    ///        scales [out_features, in_features / group_size]
+    ///        zeros [out_features, in_features / group_size] (optional)
+    /// Output: dequantized weights [out_features, in_features] (FP32)
+    GptqDequantizeInt4 {
+        out_features: usize,
+        in_features: usize,
+        group_size: usize,
+        symmetric: bool,
+    },
+
+    /// GPTQ INT8 dequantization
+    GptqDequantizeInt8 {
+        out_features: usize,
+        in_features: usize,
+        group_size: usize,
+        symmetric: bool,
+    },
+
+    /// Fused GPTQ GEMM: Dequantize + GEMM in one kernel
+    GptqGemmInt4 {
+        in_features: usize,
+        out_features: usize,
+        group_size: usize,
+        symmetric: bool,
+    },
+
     // ==========================================
     // VISION ENCODER OPS
     // ==========================================

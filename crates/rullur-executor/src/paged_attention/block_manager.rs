@@ -74,6 +74,28 @@ impl BlockAllocator {
         self.num_blocks
     }
 
+    /// Share existing blocks with a new request (for prefix caching).
+    ///
+    /// Increments reference counts and stores the block table.
+    /// Additional blocks can be appended with `append_tokens`.
+    pub fn share_blocks(&self, request_id: RequestId, blocks: &[BlockId]) -> Result<()> {
+        let mut block_tables = self.block_tables.lock();
+        if block_tables.contains_key(&request_id) {
+            return Err(RullurError::Backend(format!(
+                "Request {:?} already has a block table",
+                request_id
+            )));
+        }
+
+        let mut ref_counts = self.ref_counts.lock();
+        for &block_id in blocks {
+            *ref_counts.entry(block_id).or_insert(0) += 1;
+        }
+
+        block_tables.insert(request_id, blocks.to_vec());
+        Ok(())
+    }
+
     /// Allocate blocks for a new request
     ///
     /// # Arguments
@@ -81,6 +103,14 @@ impl BlockAllocator {
     /// * `request_id` - Request identifier
     /// * `num_tokens` - Number of tokens to allocate
     pub fn allocate(&self, request_id: RequestId, num_tokens: usize) -> Result<()> {
+        // Skip if already allocated (idempotent)
+        {
+            let block_tables = self.block_tables.lock();
+            if block_tables.contains_key(&request_id) {
+                return Ok(());
+            }
+        }
+
         let num_blocks = (num_tokens + self.block_size - 1) / self.block_size;
 
         let mut free_blocks = self.free_blocks.lock();

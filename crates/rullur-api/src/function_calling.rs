@@ -23,8 +23,7 @@ pub struct FunctionDefinition {
 }
 
 /// Function call mode
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum FunctionCallMode {
     /// Automatically decide whether to call a function
     Auto,
@@ -41,6 +40,58 @@ pub enum FunctionCallMode {
 impl Default for FunctionCallMode {
     fn default() -> Self {
         FunctionCallMode::Auto
+    }
+}
+
+impl Serialize for FunctionCallMode {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            FunctionCallMode::Auto => serializer.serialize_str("auto"),
+            FunctionCallMode::None => serializer.serialize_str("none"),
+            FunctionCallMode::Specific { name } => {
+                use serde::ser::SerializeMap;
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("name", name)?;
+                map.end()
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for FunctionCallMode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        use serde::de::Error;
+        let value = JsonValue::deserialize(deserializer)?;
+        match value {
+            JsonValue::String(s) => match s.as_str() {
+                "auto" => Ok(FunctionCallMode::Auto),
+                "none" => Ok(FunctionCallMode::None),
+                _ => Err(D::Error::custom(format!(
+                    "invalid function_call mode: {}",
+                    s
+                ))),
+            },
+            JsonValue::Object(mut map) => {
+                if let Some(name) = map.remove("name") {
+                    if let Some(name) = name.as_str() {
+                        Ok(FunctionCallMode::Specific {
+                            name: name.to_string(),
+                        })
+                    } else {
+                        Err(D::Error::custom("name must be a string"))
+                    }
+                } else {
+                    Err(D::Error::custom("expected name field"))
+                }
+            }
+            _ => Err(D::Error::custom("invalid function_call mode")),
+        }
     }
 }
 

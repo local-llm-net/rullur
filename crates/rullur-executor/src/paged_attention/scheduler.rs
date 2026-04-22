@@ -33,6 +33,12 @@ pub struct Request {
     pub generated_tokens: Vec<u32>,
     pub num_prompt_tokens: usize,
     pub arrival_time: Instant,
+
+    /// Number of prefix tokens already cached (from radix cache hit)
+    pub prefix_len: usize,
+
+    /// Number of prompt tokens already processed in chunked prefill
+    pub prefill_progress: usize,
 }
 
 impl Request {
@@ -55,6 +61,8 @@ impl Request {
             generated_tokens: Vec::new(),
             num_prompt_tokens,
             arrival_time: Instant::now(),
+            prefix_len: 0,
+            prefill_progress: 0,
         }
     }
 
@@ -68,9 +76,9 @@ impl Request {
         self.generated_tokens.len() >= self.max_tokens
     }
 
-    /// Get current sequence length
+    /// Get current sequence length (including cached prefix)
     pub fn seq_len(&self) -> usize {
-        self.total_tokens()
+        self.prefix_len + self.prefill_progress + self.generated_tokens.len()
     }
 }
 
@@ -205,8 +213,9 @@ impl ContinuousBatcher {
                 break;
             }
 
-            // Check if we can allocate blocks
-            if !self.block_allocator.can_allocate(request.total_tokens()) {
+            // Check if we can allocate blocks (skip if already allocated via prefix cache)
+            let already_allocated = self.block_allocator.get_block_table(request.id).is_some();
+            if !already_allocated && !self.block_allocator.can_allocate(request.total_tokens()) {
                 break;
             }
 
@@ -214,7 +223,7 @@ impl ContinuousBatcher {
             let mut request = waiting.pop_front().unwrap();
             request.state = RequestState::Running;
 
-            // Allocate cache
+            // Allocate cache (idempotent — skips if already allocated)
             self.kv_cache
                 .allocate(request.id, request.total_tokens() + request.max_tokens)?;
 
@@ -280,6 +289,19 @@ impl ContinuousBatcher {
         if request.is_finished() {
             request.state = RequestState::Completed;
         }
+
+        Ok(())
+    }
+
+    /// Update prefill progress for chunked prefill
+    pub fn update_prefill_progress(&self, request_id: RequestId, processed: usize) -> Result<()> {
+        let mut running = self.running.lock();
+
+        let request = running
+            .get_mut(&request_id)
+            .ok_or_else(|| RullurError::Backend(format!("Request {:?} not found", request_id)))?;
+
+        request.prefill_progress += processed;
 
         Ok(())
     }
