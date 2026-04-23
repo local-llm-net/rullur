@@ -75,6 +75,10 @@ pub mod gemma2;
 pub mod gemma2_model;
 pub mod phi4;
 pub mod phi4_model;
+pub mod granite;
+pub mod granite_model;
+pub mod whisper;
+pub mod whisper_model;
 
 pub use graph::{ComputeGraph, GraphBuilder};
 pub use llama::LlamaDecomposer;
@@ -149,3 +153,8 @@ pub use gemma2::{Gemma2Decomposer, Gemma2LayerWeights};
 pub use gemma2_model::{Gemma2Model, Gemma2ModelWeights};
 pub use phi4::{Phi4Decomposer, Phi4LayerWeights};
 pub use phi4_model::{Phi4Model, Phi4ModelWeights};
+pub use granite::{GraniteDecomposer, GraniteLayerWeights};
+pub use granite_model::{GraniteModel, GraniteModelWeights};
+pub use whisper::{WhisperDecomposer, WhisperEncoderLayerWeights, WhisperDecoderLayerWeights};
+pub use whisper_model::{WhisperModel, WhisperModelWeights};
+

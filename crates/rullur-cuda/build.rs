@@ -21,6 +21,7 @@ fn main() {
     println!("cargo:rustc-link-search=native={}/lib64", cuda_path.display());
     println!("cargo:rustc-link-lib=cudart");
     println!("cargo:rustc-link-lib=cublas");
+    println!("cargo:rustc-link-lib=cublasLt");
 
     // Compile CUDA kernels
     compile_cuda_kernels(&cuda_path);
@@ -39,6 +40,12 @@ fn main() {
     println!("cargo:rerun-if-changed=src/tensor_cores.cu");
     println!("cargo:rerun-if-changed=src/paged_attention.cu");
     println!("cargo:rerun-if-changed=src/gptq_kernels.cu");
+    println!("cargo:rerun-if-changed=src/fp8_gemm.cu");
+    println!("cargo:rerun-if-changed=src/fp8_flash_attention.cu");
+    println!("cargo:rerun-if-changed=src/fp8_kernels.cu");
+    println!("cargo:rerun-if-changed=src/bf16_flash_attention.cu");
+    println!("cargo:rerun-if-changed=src/bf16_rmsnorm.cu");
+    println!("cargo:rerun-if-changed=src/bf16_rope.cu");
 }
 
 fn has_cuda() -> bool {
@@ -111,6 +118,12 @@ fn compile_cuda_kernels(cuda_path: &PathBuf) {
         "tensor_cores",
         "paged_attention",
         "gptq_kernels",
+        "fp8_gemm",
+        "fp8_flash_attention",
+        "fp8_kernels",
+        "bf16_flash_attention",
+        "bf16_rmsnorm",
+        "bf16_rope",
     ];
 
     let mut object_files = Vec::new();

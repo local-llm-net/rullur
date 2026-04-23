@@ -80,6 +80,8 @@ pub struct ServingConfig {
     pub dtype: DataType,
     /// Optional path to a draft model for speculative decoding
     pub draft_model_path: Option<String>,
+    /// Enable CUDA graph capture/replay for static-shape decode steps
+    pub use_cuda_graphs: bool,
 }
 
 impl Default for ServingConfig {
@@ -101,6 +103,7 @@ impl Default for ServingConfig {
             chunk_size: 512,
             dtype: DataType::F32,
             draft_model_path: None,
+            use_cuda_graphs: false,
         }
     }
 }
@@ -220,6 +223,23 @@ pub trait ServableModel: Send + Sync {
         seq_lens: &[usize],
         request_ids: &[RequestId],
     ) -> Result<Array2<f32>>;
+
+    /// Graph-optimized decode forward pass.
+    ///
+    /// Default implementation falls back to `forward`. CUDA-aware models
+    /// can override this to replay a captured CUDA graph for static-shape
+    /// decode steps (batch_size=N, seq_len=1).
+    fn forward_decode(
+        &self,
+        input_ids: &Array2<u32>,
+        positions: &Array2<u32>,
+        kv_cache: &PagedKVCache,
+        block_tables: &[Vec<usize>],
+        seq_lens: &[usize],
+        request_ids: &[RequestId],
+    ) -> Result<Array2<f32>> {
+        self.forward(input_ids, positions, kv_cache, block_tables, seq_lens, request_ids)
+    }
 
     fn vocab_size(&self) -> usize;
 
@@ -749,14 +769,27 @@ impl<M: ServableModel> ServingEngine<M> {
                 .map(|&idx| batch.requests[idx].id)
                 .collect();
 
-            let logits = self.model.forward(
-                &input_array,
-                &position_array,
-                &self.kv_cache,
-                &block_tables,
-                &seq_lens,
-                &request_ids,
-            )?;
+            // Use CUDA graph replay for static-shape decode steps when enabled.
+            // Decode requests always have seq_len=1, making them ideal for graph capture.
+            let logits = if self.config.use_cuda_graphs {
+                self.model.forward_decode(
+                    &input_array,
+                    &position_array,
+                    &self.kv_cache,
+                    &block_tables,
+                    &seq_lens,
+                    &request_ids,
+                )?
+            } else {
+                self.model.forward(
+                    &input_array,
+                    &position_array,
+                    &self.kv_cache,
+                    &block_tables,
+                    &seq_lens,
+                    &request_ids,
+                )?
+            };
 
             for (decode_idx, &batch_idx) in decode_indices.iter().enumerate() {
                 let request = &batch.requests[batch_idx];
@@ -1054,6 +1087,7 @@ mod tests {
             turboquant_config: None,
             chunk_size: 512,
             dtype: DataType::F32,
+            use_cuda_graphs: false,
         };
 
         let model = MockModel {
@@ -1088,6 +1122,7 @@ mod tests {
             turboquant_config: None,
             chunk_size: 512,
             dtype: DataType::F32,
+            use_cuda_graphs: false,
         };
 
         let model = MockModel {
@@ -1126,6 +1161,7 @@ mod tests {
             turboquant_config: None,
             chunk_size: 512,
             dtype: DataType::F32,
+            use_cuda_graphs: false,
         };
 
         let model = MockModel {

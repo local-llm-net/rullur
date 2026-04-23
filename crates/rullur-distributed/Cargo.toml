@@ -40,12 +40,18 @@ futures = "0.3"
 # CUDA/NCCL for GPU-to-GPU communication (optional - requires NVIDIA GPUs)
 cudarc = { version = "0.12", features = ["nccl"], optional = true }
 
+# FP16 support for NCCL and Tensor Cores
+half = { version = "2.3", optional = true }
+
+# CUDA backend for cuBLAS GEMM (optional)
+rullur-cuda = { path = "../rullur-cuda", optional = true }
+
 # Tracing
 tracing = { workspace = true }
 
 [features]
 default = []
-cuda = ["cudarc"]
+cuda = ["cudarc", "half", "rullur-cuda/cuda"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util", "macros"] }

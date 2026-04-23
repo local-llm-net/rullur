@@ -28,6 +28,230 @@ use crate::backend::{BackendConfig, CollectiveOp, DistributedBackend, ProcessGro
 use crate::tensor::DistributedTensor;
 use rullur_core::{Result, RullurError};
 
+/// Low-level NCCL communicator for direct GPU buffer operations.
+///
+/// Wraps a single `NcclComm` and its associated CUDA device,
+/// exposing `all_reduce`, `broadcast`, `send`, and `recv` on
+/// `CudaSlice` buffers (both `f32` and `half::f16`).
+pub struct NcclCommunicator {
+    comm: Arc<NcclComm>,
+    device: Arc<CudaDevice>,
+    rank: usize,
+    world_size: usize,
+}
+
+impl NcclCommunicator {
+    /// Build a communicator from an already-created `NcclBackend`.
+    pub fn from_backend(backend: &NcclBackend) -> Self {
+        Self {
+            comm: backend.comm.clone(),
+            device: backend.device.clone(),
+            rank: backend.rank,
+            world_size: backend.world_size,
+        }
+    }
+
+    /// Create a communicator directly from configuration.
+    pub async fn new(config: &BackendConfig, nccl_id: NcclId) -> Result<Self> {
+        let rank = config.rank;
+        let world_size = config.world_size;
+        let local_rank = std::env::var("LOCAL_RANK")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(rank % 8);
+
+        let device = CudaDevice::new(local_rank)
+            .map_err(|e| RullurError::Backend(format!("Failed to initialize CUDA device {}: {}", local_rank, e)))?;
+
+        let comm = NcclComm::from_rank(device.clone(), rank, world_size, nccl_id)
+            .map_err(|e| RullurError::Backend(format!("Failed to create NCCL communicator: {}", e)))?;
+
+        Ok(Self {
+            comm: Arc::new(comm),
+            device: Arc::new(device),
+            rank,
+            world_size,
+        })
+    }
+
+    fn to_nccl_op(op: CollectiveOp) -> NcclReduceOp {
+        match op {
+            CollectiveOp::Sum => NcclReduceOp::Sum,
+            CollectiveOp::Product => NcclReduceOp::Prod,
+            CollectiveOp::Max => NcclReduceOp::Max,
+            CollectiveOp::Min => NcclReduceOp::Min,
+            CollectiveOp::Average => NcclReduceOp::Avg,
+        }
+    }
+
+    /// All-reduce for `f32` device buffers (in-place).
+    pub fn all_reduce_f32(
+        &self,
+        buffer: &CudaSlice<f32>,
+        op: CollectiveOp,
+    ) -> Result<()> {
+        let nccl_op = Self::to_nccl_op(op);
+        self.comm
+            .all_reduce(buffer, buffer, &nccl_op)
+            .map_err(|e| RullurError::Backend(format!("NCCL all_reduce f32 failed: {}", e)))?;
+        Ok(())
+    }
+
+    /// All-reduce for `half::f16` device buffers (in-place).
+    pub fn all_reduce_f16(
+        &self,
+        buffer: &CudaSlice<half::f16>,
+        op: CollectiveOp,
+    ) -> Result<()> {
+        let nccl_op = Self::to_nccl_op(op);
+        self.comm
+            .all_reduce(buffer, buffer, &nccl_op)
+            .map_err(|e| RullurError::Backend(format!("NCCL all_reduce f16 failed: {}", e)))?;
+        Ok(())
+    }
+
+    /// Broadcast an `f32` device buffer from `root` to all ranks.
+    pub fn broadcast_f32(
+        &self,
+        buffer: &CudaSlice<f32>,
+        root: usize,
+    ) -> Result<()> {
+        self.comm
+            .broadcast(buffer, buffer, root)
+            .map_err(|e| RullurError::Backend(format!("NCCL broadcast f32 failed: {}", e)))?;
+        Ok(())
+    }
+
+    /// Broadcast an `f16` device buffer from `root` to all ranks.
+    pub fn broadcast_f16(
+        &self,
+        buffer: &CudaSlice<half::f16>,
+        root: usize,
+    ) -> Result<()> {
+        self.comm
+            .broadcast(buffer, buffer, root)
+            .map_err(|e| RullurError::Backend(format!("NCCL broadcast f16 failed: {}", e)))?;
+        Ok(())
+    }
+
+    /// Point-to-point send of an `f32` buffer to `dest`.
+    pub fn send_f32(
+        &self,
+        buffer: &CudaSlice<f32>,
+        dest: usize,
+    ) -> Result<()> {
+        if dest >= self.world_size {
+            return Err(RullurError::Backend(format!(
+                "Invalid dest rank: {} (world_size={})",
+                dest, self.world_size
+            )));
+        }
+        self.comm
+            .send(buffer, dest)
+            .map_err(|e| RullurError::Backend(format!("NCCL send f32 failed: {}", e)))?;
+        Ok(())
+    }
+
+    /// Point-to-point send of an `f16` buffer to `dest`.
+    pub fn send_f16(
+        &self,
+        buffer: &CudaSlice<half::f16>,
+        dest: usize,
+    ) -> Result<()> {
+        if dest >= self.world_size {
+            return Err(RullurError::Backend(format!(
+                "Invalid dest rank: {} (world_size={})",
+                dest, self.world_size
+            )));
+        }
+        self.comm
+            .send(buffer, dest)
+            .map_err(|e| RullurError::Backend(format!("NCCL send f16 failed: {}", e)))?;
+        Ok(())
+    }
+
+    /// Point-to-point receive of an `f32` buffer from `src`.
+    pub fn recv_f32(
+        &self,
+        buffer: &mut CudaSlice<f32>,
+        src: usize,
+    ) -> Result<()> {
+        if src >= self.world_size {
+            return Err(RullurError::Backend(format!(
+                "Invalid src rank: {} (world_size={})",
+                src, self.world_size
+            )));
+        }
+        self.comm
+            .recv(buffer, src)
+            .map_err(|e| RullurError::Backend(format!("NCCL recv f32 failed: {}", e)))?;
+        Ok(())
+    }
+
+    /// Point-to-point receive of an `f16` buffer from `src`.
+    pub fn recv_f16(
+        &self,
+        buffer: &mut CudaSlice<half::f16>,
+        src: usize,
+    ) -> Result<()> {
+        if src >= self.world_size {
+            return Err(RullurError::Backend(format!(
+                "Invalid src rank: {} (world_size={})",
+                src, self.world_size
+            )));
+        }
+        self.comm
+            .recv(buffer, src)
+            .map_err(|e| RullurError::Backend(format!("NCCL recv f16 failed: {}", e)))?;
+        Ok(())
+    }
+
+    /// All-gather for `f32` buffers.
+    ///
+    /// `recvbuf` must have size `sendbuf.len() * world_size`.
+    pub fn all_gather_f32(
+        &self,
+        sendbuf: &CudaSlice<f32>,
+        recvbuf: &mut CudaSlice<f32>,
+    ) -> Result<()> {
+        self.comm
+            .all_gather(sendbuf, recvbuf)
+            .map_err(|e| RullurError::Backend(format!("NCCL all_gather f32 failed: {}", e)))?;
+        Ok(())
+    }
+
+    /// Reduce-scatter for `f32` buffers.
+    ///
+    /// `sendbuf` must have size `recvbuf.len() * world_size`.
+    pub fn reduce_scatter_f32(
+        &self,
+        sendbuf: &CudaSlice<f32>,
+        recvbuf: &mut CudaSlice<f32>,
+        op: CollectiveOp,
+    ) -> Result<()> {
+        let nccl_op = Self::to_nccl_op(op);
+        self.comm
+            .reduce_scatter(sendbuf, recvbuf, &nccl_op)
+            .map_err(|e| RullurError::Backend(format!("NCCL reduce_scatter f32 failed: {}", e)))?;
+        Ok(())
+    }
+
+    /// Get the CUDA device associated with this communicator.
+    pub fn device(&self) -> &Arc<CudaDevice> {
+        &self.device
+    }
+
+    /// Get the rank.
+    pub fn rank(&self) -> usize {
+        self.rank
+    }
+
+    /// Get the world size.
+    pub fn world_size(&self) -> usize {
+        self.world_size
+    }
+}
+
 /// NCCL-based distributed backend
 ///
 /// Provides GPU-to-GPU communication using NVIDIA's NCCL library.
@@ -134,6 +358,11 @@ impl NcclBackend {
     /// Get NCCL communicator
     pub fn nccl_comm(&self) -> &Arc<NcclComm> {
         &self.comm
+    }
+
+    /// Build a low-level `NcclCommunicator` from this backend.
+    pub fn communicator(&self) -> NcclCommunicator {
+        NcclCommunicator::from_backend(self)
     }
 
     /// Convert CollectiveOp to NcclReduceOp
@@ -445,7 +674,7 @@ impl DistributedBackend for NcclBackend {
         Ok(())
     }
 
-    async fn initialize(&mut self) -> Result<()> {
+    async fn initialize(&self) -> Result<()> {
         info!(
             "Initializing NCCL backend: rank={}/{}, GPU={}",
             self.rank, self.world_size, self.local_rank
@@ -461,7 +690,7 @@ impl DistributedBackend for NcclBackend {
         Ok(())
     }
 
-    async fn shutdown(&mut self) -> Result<()> {
+    async fn shutdown(&self) -> Result<()> {
         info!("Shutting down NCCL backend");
 
         *self.initialized.write() = false;
@@ -516,7 +745,7 @@ mod tests {
         };
 
         let nccl_id = NcclId::new().unwrap();
-        let mut backend = NcclBackend::new(config, nccl_id).await.unwrap();
+        let backend = NcclBackend::new(config, nccl_id).await.unwrap();
         backend.initialize().await.unwrap();
 
         // Create tensor on GPU
@@ -544,7 +773,7 @@ mod tests {
         };
 
         let nccl_id = NcclId::new().unwrap();
-        let mut backend = NcclBackend::new(config, nccl_id).await.unwrap();
+        let backend = NcclBackend::new(config, nccl_id).await.unwrap();
         backend.initialize().await.unwrap();
 
         let data = vec![1.0f32, 2.0, 3.0];

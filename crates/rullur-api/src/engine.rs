@@ -932,6 +932,7 @@ impl InferenceEngine {
             chunk_size: 512,
             dtype: DataType::F32,
             draft_model_path: None,
+            use_cuda_graphs: false,
         };
 
         let model = SessionBackedModel {

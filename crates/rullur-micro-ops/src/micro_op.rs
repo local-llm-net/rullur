@@ -483,6 +483,40 @@ pub enum MicroOpType {
         is_e4m3: bool,
     },
 
+    /// FP8 GEMM via cuBLASLt (Hopper-optimized)
+    /// Uses CUDA_R_8F_E4M3 / CUDA_R_8F_E5M2 with FP32 accumulation
+    Fp8Gemm {
+        trans_a: bool,
+        trans_b: bool,
+        m: usize,
+        n: usize,
+        k: usize,
+        alpha: f32,
+        beta: f32,
+        /// true = E4M3, false = E5M2
+        is_e4m3: bool,
+    },
+
+    /// FP8 FlashAttention (Hopper-optimized)
+    /// Q/K/V in FP8, accumulation in FP32
+    Fp8FlashAttention {
+        num_heads: usize,
+        head_dim: usize,
+        seq_len: usize,
+        causal: bool,
+        num_kv_heads: Option<usize>,
+    },
+
+    /// BF16 FlashAttention (Ampere+/Hopper)
+    /// Uses __nv_bfloat16 with vectorized loads/stores
+    Bf16FlashAttention {
+        num_heads: usize,
+        head_dim: usize,
+        seq_len: usize,
+        causal: bool,
+        num_kv_heads: Option<usize>,
+    },
+
     // ==========================================
     // AWQ QUANTIZATION OPS
     // ==========================================
@@ -711,6 +745,22 @@ pub enum MicroOpType {
         block_size: usize,
         max_num_blocks_per_seq: usize,
         causal: bool,
+    },
+
+    /// PagedAttention v2 (high-performance split-KV)
+    /// Production-grade PagedAttention with warp-level parallelism and
+    /// shared-memory Q tile reuse.  Supports FP16/BF16 and variable-length
+    /// sequences via cu_seqlens-style indexing.
+    PagedAttentionV2 {
+        num_heads: usize,
+        num_kv_heads: usize,
+        head_dim: usize,
+        block_size: usize,
+        num_blocks: usize,
+        max_num_blocks_per_seq: usize,
+        causal: bool,
+        use_split_kv: bool,
+        num_splits: Option<usize>,
     },
 
     // ==========================================

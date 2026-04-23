@@ -127,4 +127,110 @@ impl Gemma2Model {
 
         Ok(logits)
     }
+
+    /// Decompose the model with standard API signature
+    pub fn decompose_model(
+        &self,
+        builder: &mut GraphBuilder,
+        input_token: TensorId,
+        weight_ids: &Gemma2ModelWeights,
+        batch_size: usize,
+        seq_len: usize,
+    ) -> Result<TensorId> {
+        self.decompose(builder, input_token, weight_ids, batch_size, seq_len)
+    }
+
+    /// Allocate weights for the full model
+    pub fn allocate_weights(&self, builder: &mut GraphBuilder) -> Gemma2ModelWeights {
+        let token_embeddings_shape = TensorShape::new(
+            vec![self.metadata.vocab_size, self.metadata.hidden_size],
+            DataType::F32,
+        );
+        let token_embeddings = builder.alloc_tensor(token_embeddings_shape);
+
+        let mut layers = Vec::with_capacity(self.metadata.num_layers);
+        for _ in 0..self.metadata.num_layers {
+            layers.push(self.allocate_layer_weights(builder));
+        }
+
+        let final_norm_shape = TensorShape::new(vec![self.metadata.hidden_size], DataType::F32);
+        let final_norm = builder.alloc_tensor(final_norm_shape);
+
+        let lm_head = if self.metadata.tie_word_embeddings {
+            None
+        } else {
+            let lm_head_shape = TensorShape::new(
+                vec![self.metadata.hidden_size, self.metadata.vocab_size],
+                DataType::F32,
+            );
+            Some(builder.alloc_tensor(lm_head_shape))
+        };
+
+        Gemma2ModelWeights {
+            token_embeddings,
+            layers,
+            final_norm,
+            lm_head,
+        }
+    }
+
+    fn allocate_layer_weights(&self, builder: &mut GraphBuilder) -> Gemma2LayerWeights {
+        let hidden = self.metadata.hidden_size;
+        let intermediate = self.metadata.intermediate_size;
+        let kv_hidden = self.metadata.num_kv_heads * (hidden / self.metadata.num_heads);
+
+        let pre_attn_norm_shape = TensorShape::new(vec![hidden], DataType::F32);
+        let post_attn_norm_shape = pre_attn_norm_shape.clone();
+        let pre_ffn_norm_shape = pre_attn_norm_shape.clone();
+        let post_ffn_norm_shape = pre_attn_norm_shape.clone();
+        let q_proj_shape = TensorShape::new(vec![hidden, hidden], DataType::F32);
+        let k_proj_shape = TensorShape::new(vec![hidden, kv_hidden], DataType::F32);
+        let v_proj_shape = k_proj_shape.clone();
+        let o_proj_shape = q_proj_shape.clone();
+        let gate_proj_shape = TensorShape::new(vec![hidden, intermediate], DataType::F32);
+        let up_proj_shape = gate_proj_shape.clone();
+        let down_proj_shape = TensorShape::new(vec![intermediate, hidden], DataType::F32);
+
+        Gemma2LayerWeights {
+            pre_attn_norm: builder.alloc_tensor(pre_attn_norm_shape),
+            post_attn_norm: builder.alloc_tensor(post_attn_norm_shape),
+            pre_ffn_norm: builder.alloc_tensor(pre_ffn_norm_shape),
+            post_ffn_norm: builder.alloc_tensor(post_ffn_norm_shape),
+            q_proj: builder.alloc_tensor(q_proj_shape),
+            k_proj: builder.alloc_tensor(k_proj_shape),
+            v_proj: builder.alloc_tensor(v_proj_shape),
+            o_proj: builder.alloc_tensor(o_proj_shape),
+            gate_proj: builder.alloc_tensor(gate_proj_shape),
+            up_proj: builder.alloc_tensor(up_proj_shape),
+            down_proj: builder.alloc_tensor(down_proj_shape),
+        }
+    }
+
+    /// Get all weight tensor IDs in order
+    pub fn get_weight_tensor_ids(&self, weights: &Gemma2ModelWeights) -> Vec<TensorId> {
+        let mut ids = Vec::new();
+
+        ids.push(weights.token_embeddings);
+
+        for layer in &weights.layers {
+            ids.push(layer.pre_attn_norm);
+            ids.push(layer.q_proj);
+            ids.push(layer.k_proj);
+            ids.push(layer.v_proj);
+            ids.push(layer.o_proj);
+            ids.push(layer.post_attn_norm);
+            ids.push(layer.pre_ffn_norm);
+            ids.push(layer.gate_proj);
+            ids.push(layer.up_proj);
+            ids.push(layer.down_proj);
+            ids.push(layer.post_ffn_norm);
+        }
+
+        ids.push(weights.final_norm);
+        if let Some(lm_head) = weights.lm_head {
+            ids.push(lm_head);
+        }
+
+        ids
+    }
 }
