@@ -763,6 +763,15 @@ pub struct InferenceEngine {
 
     /// Speculative generator (initialized when draft model is available)
     speculative: Option<parking_lot::Mutex<SpeculativeGenerator>>,
+
+    /// Distributed parallel configuration (TP / PP / DP)
+    parallel_config: Option<rullur_distributed::ParallelConfig>,
+
+    /// Tensor-parallel rank (0 if not distributed)
+    tp_rank: usize,
+
+    /// Pipeline-parallel rank (0 if not distributed)
+    pp_rank: usize,
 }
 
 /// Internal generation request
@@ -849,6 +858,9 @@ impl InferenceEngine {
             session: None,
             draft_session: None,
             speculative: None,
+            parallel_config: None,
+            tp_rank: 0,
+            pp_rank: 0,
         })
     }
 
@@ -998,6 +1010,9 @@ impl InferenceEngine {
             session: Some(session),
             draft_session,
             speculative,
+            parallel_config: None,
+            tp_rank: 0,
+            pp_rank: 0,
         })
     }
 
@@ -1662,6 +1677,32 @@ impl InferenceEngine {
         } else {
             0.0
         }
+    }
+
+    /// Set the distributed parallel configuration.
+    pub fn with_parallel_config(mut self, config: rullur_distributed::ParallelConfig) -> Self {
+        self.parallel_config = Some(config);
+        self
+    }
+
+    /// Get the tensor-parallel size (1 if not configured).
+    pub fn tp_size(&self) -> usize {
+        self.parallel_config.map(|c| c.tensor_parallel_size).unwrap_or(1)
+    }
+
+    /// Get the pipeline-parallel size (1 if not configured).
+    pub fn pp_size(&self) -> usize {
+        self.parallel_config.map(|c| c.pipeline_parallel_size).unwrap_or(1)
+    }
+
+    /// Get the tensor-parallel rank.
+    pub fn tp_rank(&self) -> usize {
+        self.tp_rank
+    }
+
+    /// Get the pipeline-parallel rank.
+    pub fn pp_rank(&self) -> usize {
+        self.pp_rank
     }
 
     /// Create a ServingEngine for continuous batching from the loaded session

@@ -2333,6 +2333,7 @@ fn micro_op_type_name(op_type: &MicroOpType) -> &'static str {
         MicroOpType::RoPE { .. } => "RoPE",
         MicroOpType::FlashAttention { .. } => "FlashAttention",
         MicroOpType::Attention { .. } => "Attention",
+        MicroOpType::PagedAttentionV2 { .. } => "PagedAttentionV2",
         _ => "Other",
     }
 }

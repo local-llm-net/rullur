@@ -478,6 +478,207 @@ impl DistributedBackend for NcclBackend {
     }
 }
 
+/// Direct NCCL communicator for `CudaSlice` operations.
+///
+/// This is a lower-level wrapper around the NCCL communicator that works
+/// directly with `cudarc::driver::CudaSlice<f32>` and `CudaSlice<half::f16>`,
+/// avoiding the `DistributedTensor` overhead for internal kernel code.
+#[cfg(feature = "cuda")]
+pub struct NcclCommunicator {
+    comm: Arc<NcclComm>,
+    device: Arc<CudaDevice>,
+    rank: usize,
+    world_size: usize,
+}
+
+#[cfg(feature = "cuda")]
+impl NcclCommunicator {
+    /// Wrap an existing `NcclBackend` to get direct slice access.
+    pub fn from_backend(backend: &NcclBackend) -> Self {
+        Self {
+            comm: backend.nccl_comm().clone(),
+            device: backend.cuda_device().clone(),
+            rank: backend.rank(),
+            world_size: backend.world_size(),
+        }
+    }
+
+    /// Create from raw parts (useful when you already have the cudarc handles).
+    pub fn new(
+        comm: Arc<NcclComm>,
+        device: Arc<CudaDevice>,
+        rank: usize,
+        world_size: usize,
+    ) -> Self {
+        Self {
+            comm,
+            device,
+            rank,
+            world_size,
+        }
+    }
+
+    /// All-reduce a `CudaSlice<f32>` in-place.
+    pub fn all_reduce_f32(
+        &self,
+        slice: &mut cudarc::driver::CudaSlice<f32>,
+        op: CollectiveOp,
+    ) -> Result<()> {
+        let nccl_op = match op {
+            CollectiveOp::Sum => NcclReduceOp::Sum,
+            CollectiveOp::Product => NcclReduceOp::Prod,
+            CollectiveOp::Max => NcclReduceOp::Max,
+            CollectiveOp::Min => NcclReduceOp::Min,
+            CollectiveOp::Average => NcclReduceOp::Avg,
+        };
+        self.comm
+            .all_reduce(slice, slice, &nccl_op)
+            .map_err(|e| RullurError::Backend(format!("NCCL all_reduce_f32 failed: {}", e)))?;
+        Ok(())
+    }
+
+    /// All-reduce a `CudaSlice<half::f16>` in-place.
+    pub fn all_reduce_f16(
+        &self,
+        slice: &mut cudarc::driver::CudaSlice<half::f16>,
+        op: CollectiveOp,
+    ) -> Result<()> {
+        let nccl_op = match op {
+            CollectiveOp::Sum => NcclReduceOp::Sum,
+            CollectiveOp::Product => NcclReduceOp::Prod,
+            CollectiveOp::Max => NcclReduceOp::Max,
+            CollectiveOp::Min => NcclReduceOp::Min,
+            CollectiveOp::Average => NcclReduceOp::Avg,
+        };
+        self.comm
+            .all_reduce(slice, slice, &nccl_op)
+            .map_err(|e| RullurError::Backend(format!("NCCL all_reduce_f16 failed: {}", e)))?;
+        Ok(())
+    }
+
+    /// Broadcast a `CudaSlice<f32>` from root to all ranks.
+    pub fn broadcast_f32(
+        &self,
+        slice: &mut cudarc::driver::CudaSlice<f32>,
+        root: usize,
+    ) -> Result<()> {
+        self.comm
+            .broadcast(slice, slice, root)
+            .map_err(|e| RullurError::Backend(format!("NCCL broadcast_f32 failed: {}", e)))?;
+        Ok(())
+    }
+
+    /// Broadcast a `CudaSlice<half::f16>` from root to all ranks.
+    pub fn broadcast_f16(
+        &self,
+        slice: &mut cudarc::driver::CudaSlice<half::f16>,
+        root: usize,
+    ) -> Result<()> {
+        self.comm
+            .broadcast(slice, slice, root)
+            .map_err(|e| RullurError::Backend(format!("NCCL broadcast_f16 failed: {}", e)))?;
+        Ok(())
+    }
+
+    /// Send a `CudaSlice<f32>` to a specific rank.
+    pub fn send_f32(
+        &self,
+        slice: &cudarc::driver::CudaSlice<f32>,
+        dest: usize,
+    ) -> Result<()> {
+        self.comm
+            .send(slice, dest)
+            .map_err(|e| RullurError::Backend(format!("NCCL send_f32 failed: {}", e)))?;
+        Ok(())
+    }
+
+    /// Send a `CudaSlice<half::f16>` to a specific rank.
+    pub fn send_f16(
+        &self,
+        slice: &cudarc::driver::CudaSlice<half::f16>,
+        dest: usize,
+    ) -> Result<()> {
+        self.comm
+            .send(slice, dest)
+            .map_err(|e| RullurError::Backend(format!("NCCL send_f16 failed: {}", e)))?;
+        Ok(())
+    }
+
+    /// Receive a `CudaSlice<f32>` from a specific rank.
+    pub fn recv_f32(
+        &self,
+        slice: &mut cudarc::driver::CudaSlice<f32>,
+        src: usize,
+    ) -> Result<()> {
+        self.comm
+            .recv(slice, src)
+            .map_err(|e| RullurError::Backend(format!("NCCL recv_f32 failed: {}", e)))?;
+        Ok(())
+    }
+
+    /// Receive a `CudaSlice<half::f16>` from a specific rank.
+    pub fn recv_f16(
+        &self,
+        slice: &mut cudarc::driver::CudaSlice<half::f16>,
+        src: usize,
+    ) -> Result<()> {
+        self.comm
+            .recv(slice, src)
+            .map_err(|e| RullurError::Backend(format!("NCCL recv_f16 failed: {}", e)))?;
+        Ok(())
+    }
+
+    /// All-gather `CudaSlice<f32>` from all ranks into a single concatenated slice.
+    ///
+    /// `send_slice` has `chunk_size` elements per rank.
+    /// `recv_slice` must have `chunk_size * world_size` elements.
+    pub fn all_gather_f32(
+        &self,
+        send_slice: &cudarc::driver::CudaSlice<f32>,
+        recv_slice: &mut cudarc::driver::CudaSlice<f32>,
+    ) -> Result<()> {
+        self.comm
+            .all_gather(send_slice, recv_slice)
+            .map_err(|e| RullurError::Backend(format!("NCCL all_gather_f32 failed: {}", e)))?;
+        Ok(())
+    }
+
+    /// Reduce-scatter `CudaSlice<f32>` across ranks.
+    ///
+    /// `send_slice` has `chunk_size * world_size` elements.
+    /// `recv_slice` must have `chunk_size` elements.
+    pub fn reduce_scatter_f32(
+        &self,
+        send_slice: &cudarc::driver::CudaSlice<f32>,
+        recv_slice: &mut cudarc::driver::CudaSlice<f32>,
+        op: CollectiveOp,
+    ) -> Result<()> {
+        let nccl_op = match op {
+            CollectiveOp::Sum => NcclReduceOp::Sum,
+            CollectiveOp::Product => NcclReduceOp::Prod,
+            CollectiveOp::Max => NcclReduceOp::Max,
+            CollectiveOp::Min => NcclReduceOp::Min,
+            CollectiveOp::Average => NcclReduceOp::Avg,
+        };
+        self.comm
+            .reduce_scatter(send_slice, recv_slice, &nccl_op)
+            .map_err(|e| RullurError::Backend(format!("NCCL reduce_scatter_f32 failed: {}", e)))?;
+        Ok(())
+    }
+
+    pub fn rank(&self) -> usize {
+        self.rank
+    }
+
+    pub fn world_size(&self) -> usize {
+        self.world_size
+    }
+
+    pub fn device(&self) -> &Arc<CudaDevice> {
+        &self.device
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

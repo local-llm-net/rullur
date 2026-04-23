@@ -27,6 +27,145 @@ use crate::backend::CollectiveOp;
 use crate::{Device, DistributedBackend, DistributedTensor, ProcessGroup};
 use rullur_core::{DataType, Result, RullurError, TensorShape};
 
+/// Dispatch GEMM to CPU or CUDA backend.
+///
+/// For CPU tensors this delegates to `rullur_cpu::ops::gemm_f32`.
+/// For CUDA tensors (when the `cuda` feature is enabled) it copies data to
+/// the GPU, calls `cublasSgemm_v2`, and copies the result back.
+///
+/// # Note
+/// The CUDA path allocates temporary device buffers for each call.  In
+/// production these should be pooled or cached.
+fn dispatch_gemm_f32(
+    a: ndarray::ArrayView2<f32>,
+    b: ndarray::ArrayView2<f32>,
+    mut c: ndarray::ArrayViewMut2<f32>,
+    alpha: f32,
+    beta: f32,
+    trans_a: bool,
+    trans_b: bool,
+    device: Device,
+) -> Result<()> {
+    #[cfg(feature = "cuda")]
+    {
+        if matches!(device, Device::Cuda(_)) {
+            return cuda_gemm_f32(a, b, c, alpha, beta, trans_a, trans_b);
+        }
+    }
+
+    // CPU fallback
+    rullur_cpu::ops::gemm_f32(a, b, c, alpha, beta, trans_a, trans_b)
+}
+
+#[cfg(feature = "cuda")]
+fn cuda_gemm_f32(
+    a: ndarray::ArrayView2<f32>,
+    b: ndarray::ArrayView2<f32>,
+    mut c: ndarray::ArrayViewMut2<f32>,
+    alpha: f32,
+    beta: f32,
+    trans_a: bool,
+    trans_b: bool,
+) -> Result<()> {
+    use rullur_cuda::ffi;
+    use rullur_cuda::{CudaBuffer, CudaStream, cuda_context::CublasHandle};
+
+    let (m, k_a) = if trans_a {
+        (a.ncols(), a.nrows())
+    } else {
+        (a.nrows(), a.ncols())
+    };
+    let (k_b, n) = if trans_b {
+        (b.ncols(), b.nrows())
+    } else {
+        (b.nrows(), b.ncols())
+    };
+    if k_a != k_b {
+        return Err(RullurError::Backend(
+            "Inner dimensions must match for GEMM".to_string(),
+        ));
+    }
+    if c.nrows() != m || c.ncols() != n {
+        return Err(RullurError::Backend(
+            "Output dimensions mismatch in CUDA GEMM".to_string(),
+        ));
+    }
+    let k = k_a;
+
+    let a_flat: Vec<f32> = a.iter().copied().collect();
+    let b_flat: Vec<f32> = b.iter().copied().collect();
+    let mut c_flat: Vec<f32> = if beta != 0.0 {
+        c.iter().copied().collect()
+    } else {
+        vec![0.0f32; m * n]
+    };
+
+    let stream = CudaStream::new().map_err(|e| RullurError::Backend(format!("{:?}", e)))?;
+    let mut handle = CublasHandle::new().map_err(|e| RullurError::Backend(format!("{:?}", e)))?;
+    handle
+        .set_stream(&stream)
+        .map_err(|e| RullurError::Backend(format!("{:?}", e)))?;
+
+    let mut d_a = CudaBuffer::new(a_flat.len()).map_err(|e| RullurError::Backend(format!("{:?}", e)))?;
+    let mut d_b = CudaBuffer::new(b_flat.len()).map_err(|e| RullurError::Backend(format!("{:?}", e)))?;
+    let mut d_c = CudaBuffer::new(c_flat.len()).map_err(|e| RullurError::Backend(format!("{:?}", e)))?;
+
+    d_a.copy_from_host(&a_flat)
+        .map_err(|e| RullurError::Backend(format!("{:?}", e)))?;
+    d_b.copy_from_host(&b_flat)
+        .map_err(|e| RullurError::Backend(format!("{:?}", e)))?;
+    if beta != 0.0 {
+        d_c.copy_from_host(&c_flat)
+            .map_err(|e| RullurError::Backend(format!("{:?}", e)))?;
+    }
+
+    let cublas_trans_a = if trans_b { ffi::CUBLAS_OP_T } else { ffi::CUBLAS_OP_N };
+    let cublas_trans_b = if trans_a { ffi::CUBLAS_OP_T } else { ffi::CUBLAS_OP_N };
+    let lda = if trans_b { k } else { n } as i32;
+    let ldb = if trans_a { m } else { k } as i32;
+    let ldc = n as i32;
+
+    unsafe {
+        let status = ffi::cublasSgemm_v2(
+            handle.as_raw(),
+            cublas_trans_a,
+            cublas_trans_b,
+            n as i32,
+            m as i32,
+            k as i32,
+            &alpha as *const f32,
+            d_b.as_ptr() as *const f32,
+            lda,
+            d_a.as_ptr() as *const f32,
+            ldb,
+            &beta as *const f32,
+            d_c.as_mut_ptr() as *mut f32,
+            ldc,
+        );
+        if status != ffi::CUBLAS_STATUS_SUCCESS {
+            return Err(RullurError::Backend(format!(
+                "cuBLAS SGEMM failed with status {}",
+                status
+            )));
+        }
+    }
+
+    stream
+        .synchronize()
+        .map_err(|e| RullurError::Backend(format!("{:?}", e)))?;
+    d_c.copy_to_host(&mut c_flat)
+        .map_err(|e| RullurError::Backend(format!("{:?}", e)))?;
+
+    // Write back to ndarray
+    for i in 0..m {
+        for j in 0..n {
+            c[[i, j]] = c_flat[i * n + j];
+        }
+    }
+
+    Ok(())
+}
+
 /// Column-parallel linear layer
 ///
 /// Splits weight matrix along output dimension. Each GPU holds a slice of the output features.
@@ -208,9 +347,7 @@ impl ColumnParallelLinear {
         let mut output = Array2::zeros((batch_size, out_features));
 
         // Perform GEMM: output = input @ weight.T
-        // Using rullur-cpu's gemm: C = alpha * A @ B + beta * C
-        // We want: output = 1.0 * input @ weight.T + 0.0 * output
-        rullur_cpu::ops::gemm_f32(
+        dispatch_gemm_f32(
             input_array.view(),
             weight_array.view(),
             output.view_mut(),
@@ -218,6 +355,7 @@ impl ColumnParallelLinear {
             0.0,   // beta
             false, // trans_a
             true,  // trans_b (transpose weight)
+            input.device(),
         )?;
 
         Ok(DistributedTensor::from_array2_f32(&output, input.device()))
@@ -389,7 +527,7 @@ impl RowParallelLinear {
         let mut output = Array2::zeros((batch_size, out_features));
 
         // Perform GEMM: output = input @ weight.T
-        rullur_cpu::ops::gemm_f32(
+        dispatch_gemm_f32(
             input_array.view(),
             weight_array.view(),
             output.view_mut(),
@@ -397,6 +535,7 @@ impl RowParallelLinear {
             0.0,   // beta
             false, // trans_a
             true,  // trans_b (transpose weight)
+            input.device(),
         )?;
 
         Ok(DistributedTensor::from_array2_f32(&output, input.device()))

@@ -482,15 +482,14 @@ pub struct PipelineCommunicator {
 impl PipelineCommunicator {
     pub fn new_cpu() -> (mpsc::UnboundedSender<Activation>, mpsc::UnboundedReceiver<Activation>, Self) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let comm = Self {
+        (tx.clone(), rx, Self {
             #[cfg(feature = "cuda")]
             gpu_tx: None,
             #[cfg(feature = "cuda")]
             gpu_rx: None,
             cpu_tx: Some(tx),
-            cpu_rx: Some(rx),
-        };
-        (comm.cpu_tx.clone().unwrap(), rx, comm)
+            cpu_rx: None,
+        })
     }
 
     #[cfg(feature = "cuda")]

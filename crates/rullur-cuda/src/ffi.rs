@@ -681,6 +681,120 @@ extern "C" {
         dim: c_int,
         stream: CudaStreamT,
     );
+
+    // ========================================================================
+    // PagedAttention V2
+    // ========================================================================
+    pub fn launch_paged_attention_v2_fp32(
+        output: *mut c_float,
+        query: *const c_float,
+        key_cache: *const c_float,
+        value_cache: *const c_float,
+        block_tables: *const c_int,
+        seq_lens: *const c_int,
+        batch_size: c_int,
+        layer_idx: c_int,
+        num_heads: c_int,
+        head_dim: c_int,
+        num_blocks: c_int,
+        max_num_blocks_per_seq: c_int,
+        scale: c_float,
+        block_size: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_paged_attention_v2_fp16(
+        output: *mut c_void,
+        query: *const c_void,
+        key_cache: *const c_void,
+        value_cache: *const c_void,
+        block_tables: *const c_int,
+        seq_lens: *const c_int,
+        batch_size: c_int,
+        layer_idx: c_int,
+        num_heads: c_int,
+        head_dim: c_int,
+        num_blocks: c_int,
+        max_num_blocks_per_seq: c_int,
+        scale: c_float,
+        block_size: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_paged_attention_v2_bf16(
+        output: *mut c_void,
+        query: *const c_void,
+        key_cache: *const c_void,
+        value_cache: *const c_void,
+        block_tables: *const c_int,
+        seq_lens: *const c_int,
+        batch_size: c_int,
+        layer_idx: c_int,
+        num_heads: c_int,
+        head_dim: c_int,
+        num_blocks: c_int,
+        max_num_blocks_per_seq: c_int,
+        scale: c_float,
+        block_size: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_paged_attention_v2_split_kv_fp32(
+        output: *mut c_float,
+        query: *const c_float,
+        key_cache: *const c_float,
+        value_cache: *const c_float,
+        block_tables: *const c_int,
+        seq_lens: *const c_int,
+        batch_size: c_int,
+        layer_idx: c_int,
+        num_heads: c_int,
+        head_dim: c_int,
+        num_blocks: c_int,
+        max_num_blocks_per_seq: c_int,
+        scale: c_float,
+        block_size: c_int,
+        num_splits: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_paged_attention_v2_split_kv_fp16(
+        output: *mut c_void,
+        query: *const c_void,
+        key_cache: *const c_void,
+        value_cache: *const c_void,
+        block_tables: *const c_int,
+        seq_lens: *const c_int,
+        batch_size: c_int,
+        layer_idx: c_int,
+        num_heads: c_int,
+        head_dim: c_int,
+        num_blocks: c_int,
+        max_num_blocks_per_seq: c_int,
+        scale: c_float,
+        block_size: c_int,
+        num_splits: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_paged_attention_v2_split_kv_bf16(
+        output: *mut c_void,
+        query: *const c_void,
+        key_cache: *const c_void,
+        value_cache: *const c_void,
+        block_tables: *const c_int,
+        seq_lens: *const c_int,
+        batch_size: c_int,
+        layer_idx: c_int,
+        num_heads: c_int,
+        head_dim: c_int,
+        num_blocks: c_int,
+        max_num_blocks_per_seq: c_int,
+        scale: c_float,
+        block_size: c_int,
+        num_splits: c_int,
+        stream: CudaStreamT,
+    );
 }
 
 // CUDA constants
@@ -705,3 +819,29 @@ pub const CUBLAS_TENSOR_OP_MATH: c_int = 1;
 // cuBLAS GEMM algorithms (cublasGemmAlgo_t values)
 pub const CUBLAS_GEMM_DEFAULT: c_int = -1;
 pub const CUBLAS_GEMM_DEFAULT_TENSOR_OP: c_int = 99;
+
+// =======================================================================
+// CUDA IPC for pipeline parallelism
+// =======================================================================
+
+/// Opaque handle for CUDA IPC memory sharing between processes.
+#[repr(C)]
+pub struct CudaIpcMemHandle {
+    _private: [u8; 64],
+}
+
+#[cfg(feature = "cuda")]
+extern "C" {
+    /// Get an IPC memory handle for a device pointer.
+    pub fn cudaIpcGetMemHandle(pHandle: *mut CudaIpcMemHandle, dptr: *mut c_void) -> c_int;
+
+    /// Open an IPC memory handle from another process.
+    pub fn cudaIpcOpenMemHandle(
+        pdptr: *mut *mut c_void,
+        handle: CudaIpcMemHandle,
+        flags: c_uint,
+    ) -> c_int;
+
+    /// Close an IPC memory handle.
+    pub fn cudaIpcCloseMemHandle(dptr: *mut c_void) -> c_int;
+}

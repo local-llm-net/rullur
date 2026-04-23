@@ -13,6 +13,7 @@ rullur-model-loader = { path = "../rullur-model-loader" }
 rullur-decomposer = { path = "../rullur-decomposer" }
 rullur-cpu = { path = "../rullur-cpu" }
 rullur-micro-ops = { path = "../rullur-micro-ops" }
+rullur-distributed = { path = "../rullur-distributed" }
 rullur-cuda = { path = "../rullur-cuda", optional = true }
 rullur-rocm = { path = "../rullur-rocm", optional = true }
 rullur-metal = { path = "../rullur-metal", optional = true }

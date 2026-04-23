@@ -54,6 +54,8 @@ pub mod nng_backend;
 pub mod tensor_parallel;
 pub mod attention;
 pub mod pipeline_parallel;
+pub mod hybrid_parallel;
+pub mod expert_parallel;
 
 // NCCL backend (optional - requires CUDA)
 #[cfg(feature = "cuda")]
@@ -74,6 +76,8 @@ pub use pipeline_parallel::{
     PipelineConfig, PipelineStage, PipelineScheduler, GPipeScheduler,
     Activation, LayerWeights,
 };
+pub use hybrid_parallel::{ParallelConfig, HybridProcessGroups, HybridParallelManager};
+pub use expert_parallel::{ExpertParallelMoELayer, TokenRouting, all_to_all_tokens};
 
 // Re-export core types
 pub use rullur_core::{DataType, Result, RullurError, TensorShape};
