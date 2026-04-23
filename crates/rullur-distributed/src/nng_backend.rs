@@ -379,7 +379,7 @@ impl DistributedBackend for NngBackend {
         Ok(())
     }
 
-    async fn initialize(&self) -> Result<()> {
+    async fn initialize(&mut self) -> Result<()> {
         info!(
             "Initializing NNG backend: rank={}/{}",
             self.rank, self.world_size
@@ -397,7 +397,7 @@ impl DistributedBackend for NngBackend {
         Ok(())
     }
 
-    async fn shutdown(&self) -> Result<()> {
+    async fn shutdown(&mut self) -> Result<()> {
         info!("Shutting down NNG backend");
 
         *self.initialized.write() = false;

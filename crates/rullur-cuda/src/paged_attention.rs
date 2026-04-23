@@ -26,6 +26,40 @@ extern "C" {
         scale: c_float,
         stream: *mut std::ffi::c_void,
     );
+
+    fn launch_paged_attention_v2_fp32(
+        output: *mut f32,
+        query: *const f32,
+        key_cache: *const f32,
+        value_cache: *const f32,
+        block_tables: *const c_int,
+        seq_lens: *const c_int,
+        batch_size: c_int,
+        layer_idx: c_int,
+        num_heads: c_int,
+        head_dim: c_int,
+        num_blocks: c_int,
+        max_num_blocks_per_seq: c_int,
+        scale: c_float,
+        stream: *mut std::ffi::c_void,
+    );
+
+    fn launch_paged_attention_v2_fp16(
+        output: *mut std::ffi::c_void,
+        query: *const std::ffi::c_void,
+        key_cache: *const std::ffi::c_void,
+        value_cache: *const std::ffi::c_void,
+        block_tables: *const c_int,
+        seq_lens: *const c_int,
+        batch_size: c_int,
+        layer_idx: c_int,
+        num_heads: c_int,
+        head_dim: c_int,
+        num_blocks: c_int,
+        max_num_blocks_per_seq: c_int,
+        scale: c_float,
+        stream: *mut std::ffi::c_void,
+    );
 }
 
 /// PagedAttention operator
@@ -137,6 +171,61 @@ impl PagedAttention {
         // Download result
         backend.download(&d_output, output)?;
 
+        Ok(())
+    }
+
+    /// Forward pass using PagedAttention v2 (higher performance)
+    pub fn forward_v2(
+        &self,
+        output: &mut [f32],
+        query: &[f32],
+        key_cache: &[f32],
+        value_cache: &[f32],
+        block_tables: &[i32],
+        seq_lens: &[i32],
+        layer_idx: usize,
+        backend: &CudaBackend,
+    ) -> CudaResult<()> {
+        let batch_size = seq_lens.len();
+        let max_num_blocks_per_seq = block_tables.len() / batch_size;
+
+        let expected_query_len = batch_size * self.num_heads * self.head_dim;
+        if query.len() != expected_query_len {
+            return Err(CudaError::InvalidArgument(format!(
+                "Query shape mismatch: expected {}, got {}",
+                expected_query_len,
+                query.len()
+            )));
+        }
+
+        let mut d_output = backend.allocate::<f32>(output.len())?;
+        let d_query = backend.upload(query)?;
+        let d_key_cache = backend.upload(key_cache)?;
+        let d_value_cache = backend.upload(value_cache)?;
+        let d_block_tables = backend.upload_i32(block_tables)?;
+        let d_seq_lens = backend.upload_i32(seq_lens)?;
+
+        unsafe {
+            launch_paged_attention_v2_fp32(
+                d_output.as_mut_ptr(),
+                d_query.as_ptr(),
+                d_key_cache.as_ptr(),
+                d_value_cache.as_ptr(),
+                d_block_tables.as_ptr(),
+                d_seq_lens.as_ptr(),
+                batch_size as c_int,
+                layer_idx as c_int,
+                self.num_heads as c_int,
+                self.head_dim as c_int,
+                self.num_blocks as c_int,
+                max_num_blocks_per_seq as c_int,
+                self.scale,
+                backend.stream().as_ptr(),
+            );
+        }
+
+        backend.check_last_error()?;
+        backend.download(&d_output, output)?;
         Ok(())
     }
 }

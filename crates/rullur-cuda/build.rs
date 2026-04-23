@@ -39,6 +39,7 @@ fn main() {
     println!("cargo:rerun-if-changed=src/multimodal_kernels.cu");
     println!("cargo:rerun-if-changed=src/tensor_cores.cu");
     println!("cargo:rerun-if-changed=src/paged_attention.cu");
+    println!("cargo:rerun-if-changed=src/paged_attention_v2.cu");
     println!("cargo:rerun-if-changed=src/gptq_kernels.cu");
     println!("cargo:rerun-if-changed=src/fp8_gemm.cu");
     println!("cargo:rerun-if-changed=src/fp8_flash_attention.cu");
@@ -117,6 +118,7 @@ fn compile_cuda_kernels(cuda_path: &PathBuf) {
         "multimodal_kernels",
         "tensor_cores",
         "paged_attention",
+        "paged_attention_v2",
         "gptq_kernels",
         "fp8_gemm",
         "fp8_flash_attention",
