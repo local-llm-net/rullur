@@ -366,6 +366,41 @@ impl ChunkedPrefillScheduler {
         Ok(())
     }
 
+    /// Abort / cancel a request
+    pub fn abort_request(&self, request_id: RequestId) -> Result<()> {
+        let mut waiting = self.waiting_prefill.lock();
+        let mut active_prefill = self.active_prefill.lock();
+        let mut active_decode = self.active_decode.lock();
+
+        // Remove from all queues
+        waiting.retain(|r| r.request.id != request_id);
+        active_prefill.remove(&request_id);
+        active_decode.remove(&request_id);
+
+        // Free KV cache and blocks if they were allocated
+        let _ = self.kv_cache.free(request_id);
+
+        Ok(())
+    }
+
+    /// Get generated tokens for an active decode request
+    pub fn get_generated_tokens(&self, request_id: RequestId) -> Option<Vec<u32>> {
+        let active_decode = self.active_decode.lock();
+        active_decode.get(&request_id).map(|r| r.generated_tokens.clone())
+    }
+
+    /// Number of waiting requests
+    pub fn num_waiting(&self) -> usize {
+        self.waiting_prefill.lock().len()
+    }
+
+    /// Number of running requests (prefill + decode)
+    pub fn num_running(&self) -> usize {
+        let active_prefill = self.active_prefill.lock().len();
+        let active_decode = self.active_decode.lock().len();
+        active_prefill + active_decode
+    }
+
     /// Get statistics
     pub fn stats(&self) -> ChunkedStats {
         self.stats.lock().clone()

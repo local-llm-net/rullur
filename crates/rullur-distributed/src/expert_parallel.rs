@@ -390,7 +390,7 @@ mod tests {
     #[tokio::test]
     async fn test_expert_parallel_creation() {
         let config = BackendConfig::default();
-        let backend = Arc::new(NngBackend::new(config).await.unwrap());
+        let backend: Arc<dyn DistributedBackend> = Arc::new(NngBackend::new(config).await.unwrap());
         let group = ProcessGroup::world();
 
         let layer = ExpertParallelMoELayer::new(
@@ -425,7 +425,7 @@ mod tests {
     #[tokio::test]
     async fn test_all_to_all_single_rank() {
         let config = BackendConfig::default();
-        let backend = Arc::new(NngBackend::new(config).await.unwrap());
+        let backend: Arc<dyn DistributedBackend> = Arc::new(NngBackend::new(config).await.unwrap());
         let group = ProcessGroup::world();
 
         let data = vec![1.0f32; 64];

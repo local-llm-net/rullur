@@ -461,9 +461,24 @@ impl GpuPipelineStage {
 
 /// CUDA IPC handle for sharing device memory between processes.
 #[cfg(feature = "cuda")]
-#[derive(Debug, Clone, Copy)]
 pub struct CudaIpcHandle {
     pub raw: rullur_cuda::ffi::CudaIpcMemHandle,
+}
+
+#[cfg(feature = "cuda")]
+impl std::fmt::Debug for CudaIpcHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CudaIpcHandle").finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "cuda")]
+impl Clone for CudaIpcHandle {
+    fn clone(&self) -> Self {
+        Self {
+            raw: unsafe { std::ptr::read(&self.raw) },
+        }
+    }
 }
 
 /// Pipeline communicator for stage-to-stage tensor transfer.
@@ -495,13 +510,12 @@ impl PipelineCommunicator {
     #[cfg(feature = "cuda")]
     pub fn new_gpu() -> (mpsc::UnboundedSender<CudaIpcHandle>, mpsc::UnboundedReceiver<CudaIpcHandle>, Self) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let comm = Self {
-            gpu_tx: Some(tx.clone()),
-            gpu_rx: Some(rx),
+        (tx.clone(), rx, Self {
+            gpu_tx: Some(tx),
+            gpu_rx: None,
             cpu_tx: None,
             cpu_rx: None,
-        };
-        (tx, rx, comm)
+        })
     }
 }
 

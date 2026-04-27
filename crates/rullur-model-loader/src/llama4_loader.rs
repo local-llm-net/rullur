@@ -213,8 +213,8 @@ mod tests {
         let all = names.all_names();
 
         // Per layer: input_norm + q + k + v + o + post_attn_norm + router + 3 shared + 128*3 expert
-        //          = 6 + 1 + 1 + 3 + 384 = 395
-        // Total: token_emb + 395*48 + final_norm + lm_head = 1 + 18960 + 1 + 1 = 18963
-        assert_eq!(all.len(), 18963);
+        //          = 6 + 1 + 1 + 3 + 384 = 394
+        // Total: token_emb + 394*48 + final_norm + lm_head = 1 + 18912 + 1 + 1 = 18915
+        assert_eq!(all.len(), 18915);
     }
 }

@@ -25,8 +25,8 @@ use std::sync::Arc;
 use tracing::{debug, info};
 
 use crate::backend::{BackendConfig, CollectiveOp, DistributedBackend, ProcessGroup};
-use crate::tensor::DistributedTensor;
-use rullur_core::{Result, RullurError};
+use crate::tensor::{Device, DistributedTensor};
+use rullur_core::{Result, RullurError, TensorShape};
 
 /// NCCL-based distributed backend
 ///
@@ -57,6 +57,12 @@ pub struct NcclBackend {
     /// Is initialized
     initialized: Arc<RwLock<bool>>,
 }
+
+// SAFETY: NCCL communicators are process-level resources and are safe to share
+// across threads within the same process. The underlying `*mut ncclComm` is
+// not marked Sync by cudarc, but NCCL itself is thread-safe for collectives.
+unsafe impl Send for NcclBackend {}
+unsafe impl Sync for NcclBackend {}
 
 impl NcclBackend {
     /// Create a new NCCL backend
@@ -106,18 +112,18 @@ impl NcclBackend {
 
         // Initialize CUDA device for this rank
         let device = CudaDevice::new(local_rank)
-            .map_err(|e| RullurError::Backend(format!("Failed to initialize CUDA device {}: {}", local_rank, e)))?;
+            .map_err(|e| RullurError::Backend(format!("Failed to initialize CUDA device {}: {:?}", local_rank, e)))?;
 
         // Create NCCL communicator
         let comm = NcclComm::from_rank(device.clone(), rank, world_size, nccl_id)
-            .map_err(|e| RullurError::Backend(format!("Failed to create NCCL communicator: {}", e)))?;
+            .map_err(|e| RullurError::Backend(format!("Failed to create NCCL communicator: {:?}", e)))?;
 
         info!("NCCL communicator created for rank {}", rank);
 
         Ok(Self {
             config,
             comm: Arc::new(comm),
-            device: Arc::new(device),
+            device,
             rank,
             world_size,
             local_rank,
@@ -147,18 +153,22 @@ impl NcclBackend {
         }
     }
 
-    /// Get CUDA slice from distributed tensor
+    /// Get CUDA slice from distributed tensor (immutable).
+    ///
+    /// If the tensor already holds a GPU-resident `CudaSlice`, returns a cheap
+    /// clone of it (zero-copy).  Otherwise copies the CPU bytes H->D.
     fn tensor_to_cuda_slice(&self, tensor: &DistributedTensor) -> Result<CudaSlice<f32>> {
-        // Check if tensor is already on GPU
         if !tensor.device().is_cuda() {
             return Err(RullurError::Backend(
                 "Tensor must be on CUDA device for NCCL operations".to_string(),
             ));
         }
 
-        // Get raw pointer and create CudaSlice
-        // NOTE: This is a simplified version - real implementation would need proper
-        // memory management and ensure tensor is on the correct GPU
+        #[cfg(feature = "cuda")]
+        if let Some(slice) = tensor.cuda_slice() {
+            return Ok(slice.clone());
+        }
+
         let data = tensor.as_f32()?;
         let slice = self.device
             .htod_sync_copy(&data)
@@ -167,17 +177,51 @@ impl NcclBackend {
         Ok(slice)
     }
 
-    /// Copy CUDA slice back to distributed tensor
+    /// Get CUDA slice from distributed tensor (mutable).
+    ///
+    /// If the tensor already holds a GPU-resident `CudaSlice`, takes it out
+    /// (zero-copy).  Otherwise copies the CPU bytes H->D.
+    fn tensor_to_cuda_slice_mut(
+        &self,
+        tensor: &mut DistributedTensor,
+    ) -> Result<CudaSlice<f32>> {
+        if !tensor.device().is_cuda() {
+            return Err(RullurError::Backend(
+                "Tensor must be on CUDA device for NCCL operations".to_string(),
+            ));
+        }
+
+        #[cfg(feature = "cuda")]
+        if let Some(slice) = tensor.take_cuda_slice() {
+            return Ok(slice);
+        }
+
+        let data = tensor.as_f32()?;
+        let slice = self.device
+            .htod_sync_copy(&data)
+            .map_err(|e| RullurError::Backend(format!("Failed to copy to CUDA: {}", e)))?;
+
+        Ok(slice)
+    }
+
+    /// Move a `CudaSlice` into a `DistributedTensor` without round-tripping to host.
+    ///
+    /// When `tensor.device()` is `Cuda` we keep the slice GPU-resident.  Only when
+    /// the tensor lives on CPU do we copy D->H.
     fn cuda_slice_to_tensor(
         &self,
-        slice: &CudaSlice<f32>,
+        slice: CudaSlice<f32>,
         tensor: &mut DistributedTensor,
     ) -> Result<()> {
+        if tensor.device().is_cuda() {
+            tensor.set_cuda_slice(slice);
+            return Ok(());
+        }
+
         let data = self.device
-            .dtoh_sync_copy(slice)
+            .dtoh_sync_copy(&slice)
             .map_err(|e| RullurError::Backend(format!("Failed to copy from CUDA: {}", e)))?;
 
-        // Copy data back to tensor
         let tensor_data = tensor.as_f32_mut()?;
         tensor_data.copy_from_slice(&data);
 
@@ -207,14 +251,15 @@ impl DistributedBackend for NcclBackend {
         debug!("NCCL barrier: rank={}, group={:?}", self.rank, group.id);
 
         // NCCL doesn't have explicit barrier - use all-reduce on dummy tensor
-        let mut dummy = vec![0.0f32];
-        let dummy_slice = self.device
+        let dummy = vec![0.0f32];
+        let mut dummy_slice = self.device
             .htod_sync_copy(&dummy)
-            .map_err(|e| RullurError::Backend(format!("Barrier failed: {}", e)))?;
+            .map_err(|e| RullurError::Backend(format!("Barrier failed: {:?}", e)))?;
 
+        let send_dummy = dummy_slice.clone();
         self.comm
-            .all_reduce(&dummy_slice, &dummy_slice, &NcclReduceOp::Sum)
-            .map_err(|e| RullurError::Backend(format!("Barrier failed: {}", e)))?;
+            .all_reduce(&send_dummy, &mut dummy_slice, &NcclReduceOp::Sum)
+            .map_err(|e| RullurError::Backend(format!("Barrier failed: {:?}", e)))?;
 
         debug!("NCCL barrier complete");
         Ok(())
@@ -235,16 +280,17 @@ impl DistributedBackend for NcclBackend {
 
         let nccl_op = self.to_nccl_op(op);
 
-        // Get CUDA slice from tensor
-        let mut cuda_slice = self.tensor_to_cuda_slice(tensor)?;
+        // Fast path: take existing GPU buffer if tensor is CUDA-resident.
+        let mut cuda_slice = self.tensor_to_cuda_slice_mut(tensor)?;
 
-        // Perform all-reduce
+        // Perform all-reduce in-place on the GPU buffer.
+        let send_slice = cuda_slice.clone();
         self.comm
-            .all_reduce(&cuda_slice, &cuda_slice, &nccl_op)
-            .map_err(|e| RullurError::Backend(format!("All-reduce failed: {}", e)))?;
+            .all_reduce(&send_slice, &mut cuda_slice, &nccl_op)
+            .map_err(|e| RullurError::Backend(format!("All-reduce failed: {:?}", e)))?;
 
-        // Copy result back to tensor
-        self.cuda_slice_to_tensor(&cuda_slice, tensor)?;
+        // Keep the result GPU-resident; only copy back to host for CPU tensors.
+        self.cuda_slice_to_tensor(cuda_slice, tensor)?;
 
         debug!("NCCL all-reduce complete");
         Ok(())
@@ -263,16 +309,17 @@ impl DistributedBackend for NcclBackend {
             tensor.numel()
         );
 
-        // Get CUDA slice from tensor
-        let mut cuda_slice = self.tensor_to_cuda_slice(tensor)?;
+        // Fast path: take existing GPU buffer if tensor is CUDA-resident.
+        let mut cuda_slice = self.tensor_to_cuda_slice_mut(tensor)?;
 
-        // Perform broadcast
+        // Perform broadcast in-place on the GPU buffer.
+        let send = if self.rank == root { Some(cuda_slice.clone()) } else { None };
         self.comm
-            .broadcast(&cuda_slice, &cuda_slice, root)
-            .map_err(|e| RullurError::Backend(format!("Broadcast failed: {}", e)))?;
+            .broadcast(&send, &mut cuda_slice, root as i32)
+            .map_err(|e| RullurError::Backend(format!("Broadcast failed: {:?}", e)))?;
 
-        // Copy result back to tensor
-        self.cuda_slice_to_tensor(&cuda_slice, tensor)?;
+        // Keep the result GPU-resident; only copy back to host for CPU tensors.
+        self.cuda_slice_to_tensor(cuda_slice, tensor)?;
 
         debug!("NCCL broadcast complete");
         Ok(())
@@ -289,20 +336,20 @@ impl DistributedBackend for NcclBackend {
             tensor.numel()
         );
 
-        // Get CUDA slice from tensor
+        // Fast path: if tensor already owns a GPU buffer, clone it (zero-copy).
         let send_slice = self.tensor_to_cuda_slice(tensor)?;
 
         // Allocate output buffer for all gathered tensors
         let output_size = tensor.numel() * self.world_size;
         let mut recv_data = vec![0.0f32; output_size];
-        let recv_slice = self.device
+        let mut recv_slice = self.device
             .htod_sync_copy(&recv_data)
-            .map_err(|e| RullurError::Backend(format!("All-gather failed: {}", e)))?;
+            .map_err(|e| RullurError::Backend(format!("All-gather failed: {:?}", e)))?;
 
         // Perform all-gather
         self.comm
-            .all_gather(&send_slice, &recv_slice)
-            .map_err(|e| RullurError::Backend(format!("All-gather failed: {}", e)))?;
+            .all_gather(&send_slice, &mut recv_slice)
+            .map_err(|e| RullurError::Backend(format!("All-gather failed: {:?}", e)))?;
 
         // Copy results back and split into individual tensors
         recv_data = self.device
@@ -317,7 +364,8 @@ impl DistributedBackend for NcclBackend {
             let end = start + chunk_size;
             let chunk = &recv_data[start..end];
 
-            let mut tensor_clone = tensor.clone();
+            // Start from CPU bytes; GPU buffer would be stale after split.
+            let mut tensor_clone = tensor.to_device(Device::Cpu);
             let tensor_data = tensor_clone.as_f32_mut()?;
             tensor_data.copy_from_slice(chunk);
 
@@ -349,43 +397,63 @@ impl DistributedBackend for NcclBackend {
 
         let nccl_op = self.to_nccl_op(op);
 
-        // Concatenate input tensors
+        // Determine whether the result should stay GPU-resident.
+        let output_device = if tensors.iter().all(|t| t.device().is_cuda()) {
+            Device::Cuda(self.local_rank)
+        } else {
+            Device::Cpu
+        };
+
+        // Concatenate input tensors from host bytes.
+        // TODO: when inputs already own CudaSlices, concatenate on-device.
         let total_size: usize = tensors.iter().map(|t| t.numel()).sum();
         let mut send_data = Vec::with_capacity(total_size);
 
         for tensor in tensors {
             let data = tensor.as_f32()?;
-            send_data.extend_from_slice(data);
+            send_data.extend_from_slice(&data);
         }
 
         let send_slice = self.device
             .htod_sync_copy(&send_data)
-            .map_err(|e| RullurError::Backend(format!("Reduce-scatter failed: {}", e)))?;
+            .map_err(|e| RullurError::Backend(format!("Reduce-scatter failed: {:?}", e)))?;
 
         // Allocate output buffer (one chunk per rank)
         let chunk_size = total_size / self.world_size;
         let mut recv_data = vec![0.0f32; chunk_size];
-        let recv_slice = self.device
+        let mut recv_slice = self.device
             .htod_sync_copy(&recv_data)
-            .map_err(|e| RullurError::Backend(format!("Reduce-scatter failed: {}", e)))?;
+            .map_err(|e| RullurError::Backend(format!("Reduce-scatter failed: {:?}", e)))?;
 
         // Perform reduce-scatter
         self.comm
-            .reduce_scatter(&send_slice, &recv_slice, &nccl_op)
-            .map_err(|e| RullurError::Backend(format!("Reduce-scatter failed: {}", e)))?;
+            .reduce_scatter(&send_slice, &mut recv_slice, &nccl_op)
+            .map_err(|e| RullurError::Backend(format!("Reduce-scatter failed: {:?}", e)))?;
 
-        // Copy result back
-        recv_data = self.device
-            .dtoh_sync_copy(&recv_slice)
-            .map_err(|e| RullurError::Backend(format!("Reduce-scatter failed: {}", e)))?;
+        if output_device.is_cuda() {
+            // GPU-resident path: keep the recv_slice on device.
+            let mut result = DistributedTensor::zeros(
+                TensorShape::new(tensors[0].shape().dims.clone(), tensors[0].dtype()),
+                output_device,
+            );
+            // Override the zero-filled bytes with the actual GPU buffer.
+            #[cfg(feature = "cuda")]
+            result.set_cuda_slice(recv_slice);
+            debug!("NCCL reduce-scatter complete (GPU-resident)");
+            Ok(result)
+        } else {
+            // CPU fallback: copy result back to host bytes.
+            recv_data = self.device
+                .dtoh_sync_copy(&recv_slice)
+                .map_err(|e| RullurError::Backend(format!("Reduce-scatter failed: {}", e)))?;
 
-        // Create result tensor
-        let mut result = tensors[0].clone();
-        let result_data = result.as_f32_mut()?;
-        result_data[..chunk_size].copy_from_slice(&recv_data);
+            let mut result = tensors[0].to_device(Device::Cpu);
+            let result_data = result.as_f32_mut()?;
+            result_data[..chunk_size].copy_from_slice(&recv_data);
 
-        debug!("NCCL reduce-scatter complete");
-        Ok(result)
+            debug!("NCCL reduce-scatter complete");
+            Ok(result)
+        }
     }
 
     async fn send(&self, tensor: &DistributedTensor, dest: usize) -> Result<()> {
@@ -408,8 +476,8 @@ impl DistributedBackend for NcclBackend {
 
         // Send via NCCL
         self.comm
-            .send(&cuda_slice, dest)
-            .map_err(|e| RullurError::Backend(format!("Send failed: {}", e)))?;
+            .send(&cuda_slice, dest as i32)
+            .map_err(|e| RullurError::Backend(format!("Send failed: {:?}", e)))?;
 
         debug!("NCCL send complete");
         Ok(())
@@ -430,16 +498,16 @@ impl DistributedBackend for NcclBackend {
             )));
         }
 
-        // Get CUDA slice for receiving
-        let mut cuda_slice = self.tensor_to_cuda_slice(tensor)?;
+        // Fast path: take existing GPU buffer if tensor is CUDA-resident.
+        let mut cuda_slice = self.tensor_to_cuda_slice_mut(tensor)?;
 
-        // Receive via NCCL
+        // Receive via NCCL directly into the GPU buffer.
         self.comm
-            .recv(&cuda_slice, src)
-            .map_err(|e| RullurError::Backend(format!("Recv failed: {}", e)))?;
+            .recv(&mut cuda_slice, src as i32)
+            .map_err(|e| RullurError::Backend(format!("Recv failed: {:?}", e)))?;
 
-        // Copy result back to tensor
-        self.cuda_slice_to_tensor(&cuda_slice, tensor)?;
+        // Keep the result GPU-resident; only copy back to host for CPU tensors.
+        self.cuda_slice_to_tensor(cuda_slice, tensor)?;
 
         debug!("NCCL recv complete");
         Ok(())
@@ -531,28 +599,10 @@ impl NcclCommunicator {
             CollectiveOp::Min => NcclReduceOp::Min,
             CollectiveOp::Average => NcclReduceOp::Avg,
         };
+        let send = slice.clone();
         self.comm
-            .all_reduce(slice, slice, &nccl_op)
-            .map_err(|e| RullurError::Backend(format!("NCCL all_reduce_f32 failed: {}", e)))?;
-        Ok(())
-    }
-
-    /// All-reduce a `CudaSlice<half::f16>` in-place.
-    pub fn all_reduce_f16(
-        &self,
-        slice: &mut cudarc::driver::CudaSlice<half::f16>,
-        op: CollectiveOp,
-    ) -> Result<()> {
-        let nccl_op = match op {
-            CollectiveOp::Sum => NcclReduceOp::Sum,
-            CollectiveOp::Product => NcclReduceOp::Prod,
-            CollectiveOp::Max => NcclReduceOp::Max,
-            CollectiveOp::Min => NcclReduceOp::Min,
-            CollectiveOp::Average => NcclReduceOp::Avg,
-        };
-        self.comm
-            .all_reduce(slice, slice, &nccl_op)
-            .map_err(|e| RullurError::Backend(format!("NCCL all_reduce_f16 failed: {}", e)))?;
+            .all_reduce(&send, slice, &nccl_op)
+            .map_err(|e| RullurError::Backend(format!("NCCL all_reduce_f32 failed: {:?}", e)))?;
         Ok(())
     }
 
@@ -562,21 +612,10 @@ impl NcclCommunicator {
         slice: &mut cudarc::driver::CudaSlice<f32>,
         root: usize,
     ) -> Result<()> {
+        let send = if self.rank == root { Some(slice.clone()) } else { None };
         self.comm
-            .broadcast(slice, slice, root)
-            .map_err(|e| RullurError::Backend(format!("NCCL broadcast_f32 failed: {}", e)))?;
-        Ok(())
-    }
-
-    /// Broadcast a `CudaSlice<half::f16>` from root to all ranks.
-    pub fn broadcast_f16(
-        &self,
-        slice: &mut cudarc::driver::CudaSlice<half::f16>,
-        root: usize,
-    ) -> Result<()> {
-        self.comm
-            .broadcast(slice, slice, root)
-            .map_err(|e| RullurError::Backend(format!("NCCL broadcast_f16 failed: {}", e)))?;
+            .broadcast(&send, slice, root as i32)
+            .map_err(|e| RullurError::Backend(format!("NCCL broadcast_f32 failed: {:?}", e)))?;
         Ok(())
     }
 
@@ -587,20 +626,8 @@ impl NcclCommunicator {
         dest: usize,
     ) -> Result<()> {
         self.comm
-            .send(slice, dest)
-            .map_err(|e| RullurError::Backend(format!("NCCL send_f32 failed: {}", e)))?;
-        Ok(())
-    }
-
-    /// Send a `CudaSlice<half::f16>` to a specific rank.
-    pub fn send_f16(
-        &self,
-        slice: &cudarc::driver::CudaSlice<half::f16>,
-        dest: usize,
-    ) -> Result<()> {
-        self.comm
-            .send(slice, dest)
-            .map_err(|e| RullurError::Backend(format!("NCCL send_f16 failed: {}", e)))?;
+            .send(slice, dest as i32)
+            .map_err(|e| RullurError::Backend(format!("NCCL send_f32 failed: {:?}", e)))?;
         Ok(())
     }
 
@@ -611,20 +638,8 @@ impl NcclCommunicator {
         src: usize,
     ) -> Result<()> {
         self.comm
-            .recv(slice, src)
-            .map_err(|e| RullurError::Backend(format!("NCCL recv_f32 failed: {}", e)))?;
-        Ok(())
-    }
-
-    /// Receive a `CudaSlice<half::f16>` from a specific rank.
-    pub fn recv_f16(
-        &self,
-        slice: &mut cudarc::driver::CudaSlice<half::f16>,
-        src: usize,
-    ) -> Result<()> {
-        self.comm
-            .recv(slice, src)
-            .map_err(|e| RullurError::Backend(format!("NCCL recv_f16 failed: {}", e)))?;
+            .recv(slice, src as i32)
+            .map_err(|e| RullurError::Backend(format!("NCCL recv_f32 failed: {:?}", e)))?;
         Ok(())
     }
 
@@ -639,7 +654,7 @@ impl NcclCommunicator {
     ) -> Result<()> {
         self.comm
             .all_gather(send_slice, recv_slice)
-            .map_err(|e| RullurError::Backend(format!("NCCL all_gather_f32 failed: {}", e)))?;
+            .map_err(|e| RullurError::Backend(format!("NCCL all_gather_f32 failed: {:?}", e)))?;
         Ok(())
     }
 
@@ -662,7 +677,7 @@ impl NcclCommunicator {
         };
         self.comm
             .reduce_scatter(send_slice, recv_slice, &nccl_op)
-            .map_err(|e| RullurError::Backend(format!("NCCL reduce_scatter_f32 failed: {}", e)))?;
+            .map_err(|e| RullurError::Backend(format!("NCCL reduce_scatter_f32 failed: {:?}", e)))?;
         Ok(())
     }
 

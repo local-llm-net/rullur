@@ -34,7 +34,7 @@ extern "C" {
         stream: *mut std::ffi::c_void,
     );
 
-    fn launch_gptq_gemm_int4(
+    pub fn launch_gptq_gemm_int4(
         output: *mut f32,
         input: *const f32,
         qweight: *const u8,

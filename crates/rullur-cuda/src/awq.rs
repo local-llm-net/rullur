@@ -28,7 +28,7 @@ extern "C" {
         stream: *mut std::ffi::c_void,
     );
 
-    fn awq_gemm_int4_cuda(
+    pub fn awq_gemm_int4_cuda(
         input: *const f32,
         qweight: *const u8,
         scales: *const f32,

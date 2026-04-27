@@ -70,6 +70,9 @@ pub use nng_backend::NngBackend;
 #[cfg(feature = "cuda")]
 pub use nccl_backend::NcclBackend;
 
+#[cfg(feature = "cuda")]
+pub use cudarc::nccl::Id as NcclId;
+
 pub use tensor_parallel::{ColumnParallelLinear, RowParallelLinear, ParallelEmbedding};
 pub use attention::TensorParallelAttention;
 pub use pipeline_parallel::{

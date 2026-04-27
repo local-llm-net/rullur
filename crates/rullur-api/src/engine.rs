@@ -18,6 +18,11 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokenizers::Tokenizer;
 use tokio::sync::mpsc;
+use rullur_distributed::{BackendConfig, CollectiveOp, DistributedBackend, HybridParallelManager, ParallelConfig, ProcessGroup};
+#[cfg(feature = "cuda")]
+use rullur_distributed::NcclBackend;
+#[cfg(feature = "cuda")]
+use rullur_distributed::NcclId;
 
 /// Backend selection for inference
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +98,10 @@ struct SessionBackedModel {
     head_dim: usize,
     /// Hidden size
     hidden_size: usize,
+    /// Distributed backend for TP collectives
+    distributed_backend: Option<Arc<dyn DistributedBackend>>,
+    /// Tensor-parallel process group
+    tp_group: Option<ProcessGroup>,
 }
 
 impl SessionBackedModel {
@@ -594,6 +603,11 @@ impl SessionBackedModel {
                 })?;
         }
 
+        // TP all-reduce placeholder after full layer-by-layer decode
+        if self.distributed_backend.is_some() && self.tp_group.is_some() {
+            tracing::info!("TP all-reduce would run here after decode_with_kv_cache");
+        }
+
         Ok(())
     }
 }
@@ -647,6 +661,11 @@ impl ServableModel for SessionBackedModel {
                 .run()
                 .map_err(|e| rullur_core::RullurError::Backend(format!("Prefill run failed: {}", e)))?;
 
+            // TP all-reduce placeholder after prefill forward
+            if self.distributed_backend.is_some() && self.tp_group.is_some() {
+                tracing::info!("TP all-reduce would run here on prefill output");
+            }
+
             // Extract output logits — only need the last token's logits
             let output_size = {
                 let graph = self.session.graph();
@@ -688,6 +707,11 @@ impl ServableModel for SessionBackedModel {
             self.session
                 .run()
                 .map_err(|e| rullur_core::RullurError::Backend(format!("Decode run failed: {}", e)))?;
+
+            // TP all-reduce placeholder after decode forward
+            if self.distributed_backend.is_some() && self.tp_group.is_some() {
+                tracing::info!("TP all-reduce would run here on decode output");
+            }
 
             let output_size = {
                 let graph = self.session.graph();
@@ -772,6 +796,15 @@ pub struct InferenceEngine {
 
     /// Pipeline-parallel rank (0 if not distributed)
     pp_rank: usize,
+
+    /// Distributed backend for TP/PP/DP collectives
+    distributed_backend: Option<Arc<dyn DistributedBackend>>,
+
+    /// Hybrid parallel manager (coordinates TP + PP + DP)
+    hybrid_manager: Option<Arc<HybridParallelManager>>,
+
+    /// Data type for inference (F32, F16, BF16)
+    dtype: DataType,
 }
 
 /// Internal generation request
@@ -810,6 +843,7 @@ impl InferenceEngine {
         tokenizer_path: &str,
         backend_type: BackendSelection,
         allow_placeholder: bool,
+        dtype: DataType,
     ) -> ApiResult<Self> {
         let tokenizer_raw = Tokenizer::from_file(tokenizer_path)
             .map_err(|e| ApiError::Internal(format!("Failed to load tokenizer: {}", e)))?;
@@ -840,6 +874,9 @@ impl InferenceEngine {
 
         let tokenizer = Arc::new(tokenizer_raw);
 
+        let (distributed_backend, hybrid_manager, parallel_config, tp_rank, pp_rank) =
+            Self::try_init_distributed();
+
         Ok(Self {
             model_name,
             tokenizer,
@@ -858,9 +895,12 @@ impl InferenceEngine {
             session: None,
             draft_session: None,
             speculative: None,
-            parallel_config: None,
-            tp_rank: 0,
-            pp_rank: 0,
+            parallel_config,
+            tp_rank,
+            pp_rank,
+            distributed_backend,
+            hybrid_manager,
+            dtype,
         })
     }
 
@@ -871,8 +911,9 @@ impl InferenceEngine {
         session: Arc<InferenceSession>,
         max_seq_len: usize,
         eos_token_id_override: Option<u32>,
+        dtype: DataType,
     ) -> ApiResult<Self> {
-        Self::with_draft_session(model_name, tokenizer_path, session, None, max_seq_len, eos_token_id_override)
+        Self::with_draft_session(model_name, tokenizer_path, session, None, max_seq_len, eos_token_id_override, dtype)
     }
 
     /// Create engine with target and optional draft inference session
@@ -883,6 +924,7 @@ impl InferenceEngine {
         draft_session: Option<Arc<InferenceSession>>,
         max_seq_len: usize,
         eos_token_id_override: Option<u32>,
+        dtype: DataType,
     ) -> ApiResult<Self> {
         let tokenizer_raw = Tokenizer::from_file(tokenizer_path)
             .map_err(|e| ApiError::Internal(format!("Failed to load tokenizer: {}", e)))?;
@@ -912,6 +954,12 @@ impl InferenceEngine {
         let backend = session.backend();
         let backend_type = map_backend_selection(session.backend_type());
 
+        let (distributed_backend, hybrid_manager, parallel_config, tp_rank, pp_rank) =
+            Self::try_init_distributed();
+        let tp_group = hybrid_manager.as_ref().and_then(|m| {
+            m.groups().tp_group_for_rank(m.rank()).copied()
+        });
+
         // Derive model config from the compute graph
         let num_layers = Self::infer_num_layers(&session);
         let num_heads = Self::infer_num_heads(&session);
@@ -926,6 +974,12 @@ impl InferenceEngine {
             "Inferred model config: {} layers, {} heads, {} kv_heads, head_dim={}, hidden={}, {} layer boundaries found",
             num_layers, num_heads, num_kv_heads, head_dim, hidden_size, layer_boundaries.len()
         );
+
+        // Initialize GPU-resident KV cache for autoregressive generation.
+        // This eliminates host↔device copies on every attention layer.
+        backend.init_kv_cache(num_layers, 32, max_seq_len, num_kv_heads, head_dim)
+            .map_err(|e| ApiError::Internal(format!("Failed to initialize KV cache: {}", e)))?;
+        tracing::info!("GPU-resident KV cache initialized: {} layers, batch=32, seq_len={}", num_layers, max_seq_len);
 
         let serving_config = ServingConfig {
             max_batch_size: 32,
@@ -942,7 +996,7 @@ impl InferenceEngine {
             prepend_bos: bos_token_id.is_some(),
             turboquant_config: None,
             chunk_size: 512,
-            dtype: DataType::F32,
+            dtype,
             draft_model_path: None,
             use_cuda_graphs: false,
         };
@@ -958,11 +1012,38 @@ impl InferenceEngine {
             num_kv_heads,
             head_dim,
             hidden_size,
+            distributed_backend: distributed_backend.clone(),
+            tp_group,
         };
+
+        // Wrap draft session as a ServableModel if available
+        let draft_model: Option<Arc<dyn ServableModel>> = draft_session.as_ref().map(|draft| {
+            let draft_layer_boundaries = SessionBackedModel::analyze_graph(draft);
+            let draft_num_layers = Self::infer_num_layers(draft);
+            let draft_num_heads = Self::infer_num_heads(draft);
+            let draft_num_kv_heads = Self::infer_num_kv_heads(draft);
+            let draft_head_dim = Self::infer_head_dim(draft);
+            let draft_hidden_size = draft_num_heads * draft_head_dim;
+
+            Arc::new(SessionBackedModel {
+                session: draft.clone(),
+                vocab_size,
+                eos_token_id,
+                additional_eos_token_ids: additional_eos_token_ids.clone(),
+                layer_boundaries: draft_layer_boundaries,
+                num_layers: draft_num_layers,
+                num_heads: draft_num_heads,
+                num_kv_heads: draft_num_kv_heads,
+                head_dim: draft_head_dim,
+                hidden_size: draft_hidden_size,
+                distributed_backend: distributed_backend.clone(),
+                tp_group,
+            }) as Arc<dyn ServableModel>
+        });
 
         let tokenizer = Arc::new(tokenizer_raw);
         let serving_engine = Arc::new(
-            ServingEngine::new(model, tokenizer.clone(), serving_config)
+            ServingEngine::new(model, tokenizer.clone(), serving_config, draft_model)
                 .map_err(|e| ApiError::Internal(format!("Failed to create serving engine: {}", e)))?,
         );
 
@@ -1010,9 +1091,12 @@ impl InferenceEngine {
             session: Some(session),
             draft_session,
             speculative,
-            parallel_config: None,
-            tp_rank: 0,
-            pp_rank: 0,
+            parallel_config,
+            tp_rank,
+            pp_rank,
+            distributed_backend,
+            hybrid_manager,
+            dtype,
         })
     }
 
@@ -1727,6 +1811,61 @@ impl InferenceEngine {
                 handle.abort();
             }
         }
+    }
+
+    /// Attempt to initialize distributed backend from environment variables.
+    ///
+    /// Detects `RANK` and `WORLD_SIZE` env vars. If world size > 1 and the CUDA
+    /// feature is enabled, creates an NCCL backend and a HybridParallelManager.
+    #[cfg(feature = "cuda")]
+    fn try_init_distributed() -> (
+        Option<Arc<dyn DistributedBackend>>,
+        Option<Arc<HybridParallelManager>>,
+        Option<ParallelConfig>,
+        usize,
+        usize,
+    ) {
+        let config = match BackendConfig::from_env() {
+            Ok(c) => c,
+            Err(_) => return (None, None, None, 0, 0),
+        };
+        if config.world_size <= 1 {
+            return (None, None, None, 0, 0);
+        }
+        let nccl_id = match NcclId::new() {
+            Ok(id) => id,
+            Err(e) => {
+                tracing::warn!("Failed to create NCCL ID: {:?}", e);
+                return (None, None, None, 0, 0);
+            }
+        };
+        let backend = match futures::executor::block_on(NcclBackend::new(config.clone(), nccl_id)) {
+            Ok(b) => Arc::new(b) as Arc<dyn DistributedBackend>,
+            Err(e) => {
+                tracing::warn!("Failed to create NCCL backend: {}", e);
+                return (None, None, None, 0, 0);
+            }
+        };
+        let parallel_config = ParallelConfig::new(config.world_size, 1, 1, config.world_size);
+        let manager = Arc::new(HybridParallelManager::new(parallel_config, backend.clone()));
+        let tp_rank = manager.tensor_parallel_rank();
+        let pp_rank = manager.pipeline_stage();
+        tracing::info!(
+            "Initialized NCCL distributed backend: rank={}/{}, tp_rank={}, pp_rank={}",
+            config.rank, config.world_size, tp_rank, pp_rank
+        );
+        (Some(backend), Some(manager), Some(parallel_config), tp_rank, pp_rank)
+    }
+
+    #[cfg(not(feature = "cuda"))]
+    fn try_init_distributed() -> (
+        Option<Arc<dyn DistributedBackend>>,
+        Option<Arc<HybridParallelManager>>,
+        Option<ParallelConfig>,
+        usize,
+        usize,
+    ) {
+        (None, None, None, 0, 0)
     }
 }
 

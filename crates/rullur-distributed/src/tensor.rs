@@ -5,6 +5,9 @@ use rullur_core::{DataType, Result, RullurError, TensorShape};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+#[cfg(feature = "cuda")]
+use cudarc::driver::CudaSlice;
+
 /// Distributed tensor wrapper
 ///
 /// Wraps raw tensor data with metadata needed for distributed operations.
@@ -19,6 +22,11 @@ pub struct DistributedTensor {
 
     /// Device location (for optimization hints)
     device: Device,
+
+    /// Optional GPU-resident buffer (CUDA only).
+    /// When present and `device` is `Cuda`, collective ops skip H<->D copies.
+    #[cfg(feature = "cuda")]
+    cuda_slice: Option<CudaSlice<f32>>,
 }
 
 /// Device location for tensor
@@ -41,6 +49,8 @@ impl DistributedTensor {
             data: Arc::new(data),
             shape,
             device,
+            #[cfg(feature = "cuda")]
+            cuda_slice: None,
         }
     }
 
@@ -81,6 +91,24 @@ impl DistributedTensor {
         self.device
     }
 
+    /// Take the CUDA slice buffer (if present).
+    #[cfg(feature = "cuda")]
+    pub fn take_cuda_slice(&mut self) -> Option<CudaSlice<f32>> {
+        self.cuda_slice.take()
+    }
+
+    /// Set the CUDA slice buffer.
+    #[cfg(feature = "cuda")]
+    pub fn set_cuda_slice(&mut self, slice: CudaSlice<f32>) {
+        self.cuda_slice = Some(slice);
+    }
+
+    /// Get a reference to the CUDA slice buffer.
+    #[cfg(feature = "cuda")]
+    pub fn cuda_slice(&self) -> Option<&CudaSlice<f32>> {
+        self.cuda_slice.as_ref()
+    }
+
     /// Get data type
     pub fn dtype(&self) -> DataType {
         self.shape.dtype
@@ -112,6 +140,27 @@ impl DistributedTensor {
             .collect();
 
         Ok(values)
+    }
+
+    /// Convert to mutable f32 slice
+    pub fn as_f32_mut(&mut self) -> Result<&mut [f32]> {
+        if self.shape.dtype != DataType::F32 {
+            return Err(RullurError::Backend(format!(
+                "Expected F32 tensor, got {:?}",
+                self.shape.dtype
+            )));
+        }
+
+        let bytes = Arc::make_mut(&mut self.data);
+        let num_f32s = bytes.len() / 4;
+        if bytes.len() % 4 != 0 {
+            return Err(RullurError::Backend(
+                "Tensor data size is not a multiple of 4 bytes".to_string(),
+            ));
+        }
+
+        let ptr = bytes.as_mut_ptr() as *mut f32;
+        Ok(unsafe { std::slice::from_raw_parts_mut(ptr, num_f32s) })
     }
 
     /// Convert to usize slice (for token IDs)
@@ -160,6 +209,8 @@ impl DistributedTensor {
             data: Arc::clone(&self.data),
             shape: new_shape,
             device: self.device,
+            #[cfg(feature = "cuda")]
+            cuda_slice: None,
         })
     }
 
@@ -169,6 +220,8 @@ impl DistributedTensor {
             data: Arc::clone(&self.data),
             shape: self.shape.clone(),
             device,
+            #[cfg(feature = "cuda")]
+            cuda_slice: None,
         }
     }
 
@@ -272,6 +325,8 @@ impl DistributedTensor {
             data: Arc::new(data),
             shape,
             device,
+            #[cfg(feature = "cuda")]
+            cuda_slice: None,
         })
     }
 }
@@ -285,6 +340,11 @@ impl Device {
     /// Check if device is CPU
     pub fn is_cpu(&self) -> bool {
         matches!(self, Device::Cpu)
+    }
+
+    /// Check if device is CUDA
+    pub fn is_cuda(&self) -> bool {
+        matches!(self, Device::Cuda(_))
     }
 
     /// Get device ID (for GPUs)

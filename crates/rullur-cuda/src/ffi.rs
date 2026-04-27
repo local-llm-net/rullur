@@ -2,7 +2,7 @@
 //!
 //! Low-level FFI declarations for CUDA kernels.
 
-use std::os::raw::{c_float, c_int, c_void};
+use std::os::raw::{c_float, c_int, c_uint, c_void};
 
 // Opaque types for CUDA handles
 #[repr(C)]
@@ -17,6 +17,27 @@ pub struct CublasHandle {
 
 pub type CudaStreamT = *mut CudaStream;
 pub type CublasHandleT = *mut CublasHandle;
+
+#[repr(C)]
+pub struct CublasLtHandle {
+    _private: [u8; 0],
+}
+
+pub type CublasLtHandleT = *mut CublasLtHandle;
+
+// Opaque types for CUDA Graphs
+#[repr(C)]
+pub struct CudaGraph {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct CudaGraphExec {
+    _private: [u8; 0],
+}
+
+pub type CudaGraphT = *mut CudaGraph;
+pub type CudaGraphExecT = *mut CudaGraphExec;
 
 #[cfg(feature = "cuda")]
 extern "C" {
@@ -455,6 +476,10 @@ extern "C" {
     pub fn cublasDestroy_v2(handle: CublasHandleT) -> c_int;
     pub fn cublasSetStream_v2(handle: CublasHandleT, stream: CudaStreamT) -> c_int;
 
+    // cuBLAS-Lt API
+    pub fn cublasLtCreate(handle: *mut CublasLtHandleT) -> c_int;
+    pub fn cublasLtDestroy(handle: CublasLtHandleT) -> c_int;
+
     pub fn cublasSgemm_v2(
         handle: CublasHandleT,
         transa: c_int,
@@ -683,6 +708,26 @@ extern "C" {
     );
 
     // ========================================================================
+    // PagedAttention V1
+    // ========================================================================
+    pub fn launch_paged_attention_fp32(
+        output: *mut c_float,
+        query: *const c_float,
+        key_cache: *const c_float,
+        value_cache: *const c_float,
+        block_tables: *const c_int,
+        seq_lens: *const c_int,
+        batch_size: c_int,
+        layer_idx: c_int,
+        num_heads: c_int,
+        head_dim: c_int,
+        num_blocks: c_int,
+        max_num_blocks_per_seq: c_int,
+        scale: c_float,
+        stream: CudaStreamT,
+    );
+
+    // ========================================================================
     // PagedAttention V2
     // ========================================================================
     pub fn launch_paged_attention_v2_fp32(
@@ -795,6 +840,115 @@ extern "C" {
         num_splits: c_int,
         stream: CudaStreamT,
     );
+
+    // ========================================================================
+    // BF16 Kernels (Ampere+)
+    // ========================================================================
+    pub fn launch_bf16_flash_attention(
+        q: *const c_void,
+        k: *const c_void,
+        v: *const c_void,
+        o: *mut c_void,
+        batch_size: c_int,
+        q_seq_len: c_int,
+        kv_seq_len: c_int,
+        num_q_heads: c_int,
+        num_kv_heads: c_int,
+        head_dim: c_int,
+        causal: bool,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_bf16_rmsnorm(
+        input: *const c_void,
+        weight: *const c_void,
+        output: *mut c_void,
+        batch_size: c_int,
+        seq_len: c_int,
+        hidden_size: c_int,
+        eps: c_float,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_bf16_rope(
+        input: *const c_void,
+        output: *mut c_void,
+        cos_cache: *const c_void,
+        sin_cache: *const c_void,
+        batch_size: c_int,
+        seq_len: c_int,
+        num_heads: c_int,
+        head_dim: c_int,
+        stream: CudaStreamT,
+    );
+
+    // ========================================================================
+    // FP8 Kernels (Hopper+)
+    // ========================================================================
+    pub fn launch_fp8_flash_attention(
+        q: *const c_void,
+        k: *const c_void,
+        v: *const c_void,
+        o: *mut c_float,
+        batch_size: c_int,
+        q_seq_len: c_int,
+        kv_seq_len: c_int,
+        num_q_heads: c_int,
+        num_kv_heads: c_int,
+        head_dim: c_int,
+        causal: bool,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_fp8_quantize_e4m3(
+        input: *const c_float,
+        output: *mut u8,
+        scale: c_float,
+        n: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_fp8_dequantize_e4m3(
+        input: *const u8,
+        output: *mut c_float,
+        scale: c_float,
+        n: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn fp8_gemm_cublaslt(
+        handle: CublasLtHandleT,
+        trans_a: bool,
+        trans_b: bool,
+        m: c_int,
+        n: c_int,
+        k: c_int,
+        alpha: c_float,
+        a: *const c_void,
+        a_type: c_int,
+        b: *const c_void,
+        b_type: c_int,
+        beta: c_float,
+        c: *mut c_void,
+        c_type: c_int,
+        stream: CudaStreamT,
+    ) -> c_int;
+
+    // ========================================================================
+    // CUDA Graphs
+    // ========================================================================
+    pub fn cudaStreamBeginCapture(stream: CudaStreamT, mode: c_uint) -> c_int;
+    pub fn cudaStreamEndCapture(stream: CudaStreamT, pGraph: *mut CudaGraphT) -> c_int;
+    pub fn cudaGraphInstantiate(
+        graphExec: *mut CudaGraphExecT,
+        graph: CudaGraphT,
+        errNode: *mut c_void,
+        logBuffer: *mut c_void,
+        flags: usize,
+    ) -> c_int;
+    pub fn cudaGraphLaunch(graphExec: CudaGraphExecT, stream: CudaStreamT) -> c_int;
+    pub fn cudaGraphDestroy(graph: CudaGraphT) -> c_int;
+    pub fn cudaGraphExecDestroy(graphExec: CudaGraphExecT) -> c_int;
 }
 
 // CUDA constants
@@ -811,6 +965,8 @@ pub const CUBLAS_OP_T: c_int = 1;
 pub const CUDA_R_16F: c_int = 2;    // half (IEEE 754 FP16)
 pub const CUDA_R_16BF: c_int = 14;  // bfloat16
 pub const CUDA_R_32F: c_int = 0;    // float (IEEE 754 FP32)
+pub const CUDA_R_8F_E4M3: c_int = 28; // FP8 E4M3
+pub const CUDA_R_8F_E5M2: c_int = 29; // FP8 E5M2
 
 // cuBLAS math modes (cublasMath_t values)
 pub const CUBLAS_DEFAULT_MATH: c_int = 0;
@@ -819,6 +975,9 @@ pub const CUBLAS_TENSOR_OP_MATH: c_int = 1;
 // cuBLAS GEMM algorithms (cublasGemmAlgo_t values)
 pub const CUBLAS_GEMM_DEFAULT: c_int = -1;
 pub const CUBLAS_GEMM_DEFAULT_TENSOR_OP: c_int = 99;
+
+// CUDA stream capture modes
+pub const CUDA_STREAM_CAPTURE_MODE_GLOBAL: c_uint = 0;
 
 // =======================================================================
 // CUDA IPC for pipeline parallelism

@@ -19,6 +19,7 @@ use tower_http::trace::TraceLayer;
 use tracing::info;
 
 use crate::engine::BackendSelection;
+use rullur_core::DataType;
 
 /// CORS configuration
 #[derive(Debug, Clone)]
@@ -160,6 +161,7 @@ impl ApiServer {
             &config.tokenizer_path,
             config.backend,
             config.allow_placeholder,
+            DataType::F32,
         )?;
 
         Ok(Self {

@@ -31,7 +31,8 @@
 use crate::paged_attention::block_manager::RequestId;
 use crate::paged_attention::radix_cache::{RadixCache, RadixStats};
 use crate::paged_attention::{
-    BlockAllocator, CacheConfig, ContinuousBatcher, PagedKVCache, Request, RequestState,
+    BlockAllocator, CacheConfig, ChunkConfig, ChunkedPrefillScheduler, ContinuousBatcher,
+    PagedKVCache, Request,
 };
 use crate::sampling::{sample_token, SamplingStrategy};
 use crate::structured_generation::{ConstraintType, StructuredGenerator, Vocabulary};
@@ -262,19 +263,34 @@ pub struct ServingEngine<M: ServableModel> {
     radix_cache: RadixCache,
     /// Continuous batcher
     batcher: ContinuousBatcher,
+    /// Chunked prefill scheduler (used when config.chunk_size > 0)
+    chunked_scheduler: Option<ChunkedPrefillScheduler>,
     /// Request counter
     next_request_id: AtomicU64,
     /// Internal request state
     request_states: Mutex<HashMap<RequestId, InternalRequest>>,
+    /// Generated tokens per request (used when chunked_scheduler is active)
+    generated_tokens: Mutex<HashMap<RequestId, Vec<u32>>>,
     /// Completed outputs
     completed: Mutex<Vec<GenerationOutput>>,
     /// Streaming tokens buffer
     stream_buffer: Mutex<Vec<StreamToken>>,
+    /// Optional draft model for speculative decoding
+    draft_model: Option<Arc<dyn ServableModel>>,
+    /// Draft model KV cache
+    draft_kv_cache: Option<Arc<PagedKVCache>>,
+    /// Draft model block allocator
+    draft_block_allocator: Option<Arc<BlockAllocator>>,
 }
 
 impl<M: ServableModel> ServingEngine<M> {
     /// Create new serving engine
-    pub fn new(model: M, tokenizer: Arc<HfTokenizer>, config: ServingConfig) -> Result<Self> {
+    pub fn new(
+        model: M,
+        tokenizer: Arc<HfTokenizer>,
+        config: ServingConfig,
+        draft_model: Option<Arc<dyn ServableModel>>,
+    ) -> Result<Self> {
         let cache_config = CacheConfig {
             block_size: config.block_size,
             num_blocks: config.max_blocks,
@@ -286,7 +302,7 @@ impl<M: ServableModel> ServingEngine<M> {
         };
 
         let block_allocator = Arc::new(BlockAllocator::new(config.block_size, config.max_blocks));
-        let kv_cache = Arc::new(PagedKVCache::new(cache_config, block_allocator.clone())?);
+        let kv_cache = Arc::new(PagedKVCache::new(cache_config.clone(), block_allocator.clone())?);
         let radix_cache = RadixCache::new(block_allocator.clone());
         let batcher = ContinuousBatcher::new(
             config.max_batch_size,
@@ -294,6 +310,32 @@ impl<M: ServableModel> ServingEngine<M> {
             block_allocator.clone(),
             kv_cache.clone(),
         );
+
+        let chunked_scheduler = if config.chunk_size > 0 {
+            let chunk_config = ChunkConfig {
+                max_chunk_size: config.chunk_size,
+                min_chunk_size: config.chunk_size / 4,
+                enable_mixed_batch: true,
+                max_prefill_tokens_mixed: config.max_tokens_per_batch,
+            };
+            Some(ChunkedPrefillScheduler::new(
+                chunk_config,
+                config.max_tokens_per_batch,
+                block_allocator.clone(),
+                kv_cache.clone(),
+            ))
+        } else {
+            None
+        };
+
+        // Set up draft model infrastructure if provided
+        let (draft_kv_cache, draft_block_allocator) = if draft_model.is_some() {
+            let draft_allocator = Arc::new(BlockAllocator::new(config.block_size, config.max_blocks));
+            let draft_cache = Arc::new(PagedKVCache::new(cache_config, draft_allocator.clone())?);
+            (Some(draft_cache), Some(draft_allocator))
+        } else {
+            (None, None)
+        };
 
         Ok(Self {
             model: Arc::new(model),
@@ -303,10 +345,15 @@ impl<M: ServableModel> ServingEngine<M> {
             kv_cache,
             radix_cache,
             batcher,
+            chunked_scheduler,
             next_request_id: AtomicU64::new(1),
             request_states: Mutex::new(HashMap::new()),
+            generated_tokens: Mutex::new(HashMap::new()),
             completed: Mutex::new(Vec::new()),
             stream_buffer: Mutex::new(Vec::new()),
+            draft_model,
+            draft_kv_cache,
+            draft_block_allocator,
         })
     }
 
@@ -367,7 +414,12 @@ impl<M: ServableModel> ServingEngine<M> {
         );
         request.prefix_len = prefix_len;
 
-        self.batcher.add_request(request)?;
+        self.batcher.add_request(request.clone())?;
+
+        // Also add to chunked scheduler if enabled
+        if let Some(ref scheduler) = self.chunked_scheduler {
+            scheduler.add_request(request)?;
+        }
 
         // Set KV cache metadata for prefix-hit requests so append starts at the right offset
         if prefix_len > 0 {
@@ -391,7 +443,11 @@ impl<M: ServableModel> ServingEngine<M> {
 
     /// Cancel a request
     pub fn cancel_request(&self, request_id: RequestId) -> Result<()> {
+        if let Some(ref scheduler) = self.chunked_scheduler {
+            let _ = scheduler.abort_request(request_id);
+        }
         self.batcher.abort_request(request_id)?;
+        self.generated_tokens.lock().remove(&request_id);
 
         // Mark as cancelled
         if let Some(state) = self.request_states.lock().remove(&request_id) {
@@ -417,6 +473,14 @@ impl<M: ServableModel> ServingEngine<M> {
     ///
     /// Returns streaming tokens for requests that have generated a new token.
     pub fn step(&self) -> Result<Vec<StreamToken>> {
+        if let Some(ref scheduler) = self.chunked_scheduler {
+            self.step_chunked(scheduler)
+        } else {
+            self.step_continuous()
+        }
+    }
+
+    fn step_continuous(&self) -> Result<Vec<StreamToken>> {
         // Schedule batch
         let batch = self.batcher.schedule()?;
 
@@ -496,7 +560,11 @@ impl<M: ServableModel> ServingEngine<M> {
                     if !matches!(constraint_type, ConstraintType::None) {
                         let vocab_size = self.model.vocab_size();
                         let id_to_token: Vec<String> = (0..vocab_size)
-                            .map(|_| String::new())
+                            .map(|id| {
+                                self.tokenizer
+                                    .id_to_token(id as u32)
+                                    .unwrap_or_default()
+                            })
                             .collect();
                         let vocab = Arc::new(Vocabulary::new(id_to_token));
                         let generator = StructuredGenerator::new(constraint_type.clone(), vocab);
@@ -628,6 +696,23 @@ impl<M: ServableModel> ServingEngine<M> {
                 continue;
             }
 
+            // Prefill complete: extend radix cache with newly computed prompt tokens
+            let new_tokens = &request.prompt_tokens[request.prefix_len..];
+            if !new_tokens.is_empty() {
+                let block_size = self.config.block_size;
+                let block_table = self.block_allocator.get_block_table(request.id).unwrap_or_default();
+                let prefix_blocks = (request.prefix_len + block_size - 1) / block_size;
+                let prompt_blocks = (request.prompt_tokens.len() + block_size - 1) / block_size;
+                let new_block_count = prompt_blocks.saturating_sub(prefix_blocks);
+                let new_blocks: Vec<_> = block_table
+                    .iter()
+                    .skip(prefix_blocks)
+                    .take(new_block_count)
+                    .cloned()
+                    .collect();
+                let _ = self.radix_cache.extend_cache(request.id, new_tokens, &new_blocks);
+            }
+
             // Final chunk: sample the first generated token
             let last_row = logits.row(0).to_owned();
             let mut logits_vec = last_row.to_vec();
@@ -643,7 +728,11 @@ impl<M: ServableModel> ServingEngine<M> {
                 if !matches!(constraint_type, ConstraintType::None) {
                     let vocab_size = self.model.vocab_size();
                     let id_to_token: Vec<String> = (0..vocab_size)
-                        .map(|_| String::new())
+                        .map(|id| {
+                            self.tokenizer
+                                .id_to_token(id as u32)
+                                .unwrap_or_default()
+                        })
                         .collect();
                     let vocab = Arc::new(Vocabulary::new(id_to_token));
                     let generator = StructuredGenerator::new(constraint_type.clone(), vocab);
@@ -733,6 +822,15 @@ impl<M: ServableModel> ServingEngine<M> {
 
         // Process decode requests: one token per request per step
         if !decode_indices.is_empty() {
+            // Speculative decoding placeholder: only trigger when a single
+            // decode request is in flight and a draft model is configured.
+            if self.draft_model.is_some() && decode_indices.len() == 1 {
+                tracing::info!("Speculative decode path available");
+                // TODO: Run draft model forward for n_speculate tokens,
+                // verify with target model, apply rejection sampling,
+                // and commit accepted tokens.
+            }
+
             let decode_batch_size = decode_indices.len();
             let mut input_ids = Vec::with_capacity(decode_batch_size);
             let mut positions = Vec::with_capacity(decode_batch_size);
@@ -807,7 +905,11 @@ impl<M: ServableModel> ServingEngine<M> {
                     if !matches!(constraint_type, ConstraintType::None) {
                         let vocab_size = self.model.vocab_size();
                         let id_to_token: Vec<String> = (0..vocab_size)
-                            .map(|_| String::new())
+                            .map(|id| {
+                                self.tokenizer
+                                    .id_to_token(id as u32)
+                                    .unwrap_or_default()
+                            })
                             .collect();
                         let vocab = Arc::new(Vocabulary::new(id_to_token));
                         let generator = StructuredGenerator::new(constraint_type.clone(), vocab);
@@ -900,6 +1002,345 @@ impl<M: ServableModel> ServingEngine<M> {
         Ok(stream_tokens)
     }
 
+    fn step_chunked(
+        &self,
+        scheduler: &ChunkedPrefillScheduler,
+    ) -> Result<Vec<StreamToken>> {
+        let batch = scheduler.schedule()?;
+
+        if batch.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut stream_tokens = Vec::new();
+        let eos_tokens = self.model.eos_token_ids();
+
+        // Process prefill chunks
+        for chunked_req in &batch.prefill_requests {
+            let request = &chunked_req.request;
+            let chunk_tokens = chunked_req.current_chunk_tokens();
+            let is_final_chunk = chunked_req.current_chunk + 1 >= chunked_req.total_chunks;
+
+            if chunk_tokens.is_empty() {
+                continue;
+            }
+
+            let positions: Vec<u32> = (0..chunk_tokens.len()).map(|p| p as u32).collect();
+            let input_array = Array2::from_shape_vec((1, chunk_tokens.len()), chunk_tokens.to_vec())
+                .map_err(|e| RullurError::Backend(format!("Failed to create chunked prefill input: {}", e)))?;
+            let position_array = Array2::from_shape_vec((1, positions.len()), positions)
+                .map_err(|e| RullurError::Backend(format!("Failed to create chunked prefill positions: {}", e)))?;
+
+            let block_table = if let Some(bt) = self.block_allocator.get_block_table(request.id) {
+                bt.iter().map(|b| b.0).collect()
+            } else {
+                Vec::new()
+            };
+
+            let total_seq_len = chunk_tokens.len();
+
+            let logits = self.model.forward(
+                &input_array,
+                &position_array,
+                &self.kv_cache,
+                &[block_table],
+                &[total_seq_len],
+                &[request.id],
+            )?;
+
+            if !is_final_chunk {
+                // Intermediate chunk: just populate KV cache
+                continue;
+            }
+
+            // Final chunk: sample first token
+            let last_row = logits.row(0).to_owned();
+            let mut logits_vec = last_row.to_vec();
+
+            // Apply structured generation
+            let constraint = self
+                .request_states
+                .lock()
+                .get(&request.id)
+                .and_then(|s| s.params.constraint.clone());
+
+            if let Some(ref constraint_type) = constraint {
+                if !matches!(constraint_type, ConstraintType::None) {
+                    let vocab_size = self.model.vocab_size();
+                    let id_to_token: Vec<String> = (0..vocab_size)
+                        .map(|id| {
+                            self.tokenizer
+                                .id_to_token(id as u32)
+                                .unwrap_or_default()
+                        })
+                        .collect();
+                    let vocab = Arc::new(Vocabulary::new(id_to_token));
+                    let generator = StructuredGenerator::new(constraint_type.clone(), vocab);
+                    generator.apply_logit_mask(&mut logits_vec, "");
+                }
+            }
+
+            let last_row = ndarray::Array1::from_vec(logits_vec);
+
+            let temperature = self
+                .request_states
+                .lock()
+                .get(&request.id)
+                .map(|s| s.params.temperature)
+                .unwrap_or(1.0);
+
+            let token = if temperature <= 0.0 {
+                last_row
+                    .iter()
+                    .enumerate()
+                    .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap())
+                    .map(|(i, _)| i as u32)
+                    .unwrap_or(0)
+            } else {
+                let strategy = SamplingStrategy::TopP {
+                    temperature,
+                    p: request.top_p,
+                };
+                sample_token(&last_row.to_vec(), &strategy)
+                    .map(|idx| idx as u32)
+                    .unwrap_or(0)
+            };
+
+            // Track generated token
+            self.generated_tokens
+                .lock()
+                .entry(request.id)
+                .or_default()
+                .push(token);
+
+            // Update internal state
+            let mut states = self.request_states.lock();
+            if let Some(state) = states.get_mut(&request.id) {
+                if state.first_token_time.is_none() {
+                    state.first_token_time = Some(Instant::now());
+                }
+                state.num_generated += 1;
+            }
+            drop(states);
+
+            let is_eos = eos_tokens.contains(&token);
+            let is_max_tokens = self
+                .generated_tokens
+                .lock()
+                .get(&request.id)
+                .map(|t| t.len() >= request.max_tokens)
+                .unwrap_or(false);
+            let is_final = is_eos || is_max_tokens;
+
+            let logprob = self
+                .request_states
+                .lock()
+                .get(&request.id)
+                .and_then(|s| {
+                    if s.params.logprobs > 0 {
+                        Some(compute_logprob(&last_row.to_vec(), token))
+                    } else {
+                        None
+                    }
+                });
+
+            stream_tokens.push(StreamToken {
+                request_id: request.id,
+                token,
+                is_final,
+                logprob,
+            });
+
+            if is_final {
+                let generated_tokens = self
+                    .generated_tokens
+                    .lock()
+                    .get(&request.id)
+                    .cloned()
+                    .unwrap_or_default();
+                self.complete_request_with_tokens(
+                    request.id,
+                    generated_tokens,
+                    if is_eos {
+                        StopReason::EndOfSequence
+                    } else {
+                        StopReason::MaxTokens
+                    },
+                )?;
+            }
+        }
+
+        // Process decode requests
+        if !batch.decode_requests.is_empty() {
+            let decode_batch_size = batch.decode_requests.len();
+            let mut input_ids = Vec::with_capacity(decode_batch_size);
+            let mut positions = Vec::with_capacity(decode_batch_size);
+            let mut block_tables = Vec::with_capacity(decode_batch_size);
+            let mut seq_lens = Vec::with_capacity(decode_batch_size);
+            let mut request_ids = Vec::with_capacity(decode_batch_size);
+
+            for request in &batch.decode_requests {
+                let gen = self.generated_tokens.lock().get(&request.id).cloned().unwrap_or_default();
+                let last_token = *gen.last().unwrap_or(&0);
+                let seq_len = request.prompt_tokens.len() + gen.len();
+                input_ids.push(last_token);
+                positions.push(seq_len as u32 - 1);
+                seq_lens.push(seq_len);
+                request_ids.push(request.id);
+
+                if let Some(bt) = self.block_allocator.get_block_table(request.id) {
+                    block_tables.push(bt.iter().map(|b| b.0).collect());
+                } else {
+                    block_tables.push(Vec::new());
+                }
+            }
+
+            let input_array = Array2::from_shape_vec((decode_batch_size, 1), input_ids)
+                .map_err(|e| RullurError::Backend(format!("Failed to create decode input array: {}", e)))?;
+            let position_array = Array2::from_shape_vec((decode_batch_size, 1), positions)
+                .map_err(|e| RullurError::Backend(format!("Failed to create position array: {}", e)))?;
+
+            let logits = if self.config.use_cuda_graphs {
+                self.model.forward_decode(
+                    &input_array,
+                    &position_array,
+                    &self.kv_cache,
+                    &block_tables,
+                    &seq_lens,
+                    &request_ids,
+                )?
+            } else {
+                self.model.forward(
+                    &input_array,
+                    &position_array,
+                    &self.kv_cache,
+                    &block_tables,
+                    &seq_lens,
+                    &request_ids,
+                )?
+            };
+
+            for (idx, request) in batch.decode_requests.iter().enumerate() {
+                let request_logits = logits.row(idx).to_owned();
+                let mut logits_vec = request_logits.to_vec();
+
+                // Apply structured generation
+                let constraint = self
+                    .request_states
+                    .lock()
+                    .get(&request.id)
+                    .and_then(|s| s.params.constraint.clone());
+
+                if let Some(ref constraint_type) = constraint {
+                    if !matches!(constraint_type, ConstraintType::None) {
+                        let vocab_size = self.model.vocab_size();
+                        let id_to_token: Vec<String> = (0..vocab_size)
+                            .map(|id| {
+                                self.tokenizer
+                                    .id_to_token(id as u32)
+                                    .unwrap_or_default()
+                            })
+                            .collect();
+                        let vocab = Arc::new(Vocabulary::new(id_to_token));
+                        let generator = StructuredGenerator::new(constraint_type.clone(), vocab);
+                        let gen = self.generated_tokens.lock().get(&request.id).cloned().unwrap_or_default();
+                        let partial = self.tokenizer.decode(&gen, false).unwrap_or_default();
+                        generator.apply_logit_mask(&mut logits_vec, &partial);
+                    }
+                }
+
+                let request_logits = ndarray::Array1::from_vec(logits_vec);
+
+                let temperature = self
+                    .request_states
+                    .lock()
+                    .get(&request.id)
+                    .map(|s| s.params.temperature)
+                    .unwrap_or(1.0);
+
+                let token = if temperature <= 0.0 {
+                    request_logits
+                        .iter()
+                        .enumerate()
+                        .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap())
+                        .map(|(i, _)| i as u32)
+                        .unwrap_or(0)
+                } else {
+                    let strategy = SamplingStrategy::TopP {
+                        temperature,
+                        p: request.top_p,
+                    };
+                    sample_token(&request_logits.to_vec(), &strategy)
+                        .map(|idx| idx as u32)
+                        .unwrap_or(0)
+                };
+
+                self.generated_tokens
+                    .lock()
+                    .entry(request.id)
+                    .or_default()
+                    .push(token);
+
+                let mut states = self.request_states.lock();
+                if let Some(state) = states.get_mut(&request.id) {
+                    if state.first_token_time.is_none() {
+                        state.first_token_time = Some(Instant::now());
+                    }
+                    state.num_generated += 1;
+                }
+                drop(states);
+
+                let is_eos = eos_tokens.contains(&token);
+                let is_max_tokens = self
+                    .generated_tokens
+                    .lock()
+                    .get(&request.id)
+                    .map(|t| t.len() >= request.max_tokens)
+                    .unwrap_or(false);
+                let is_final = is_eos || is_max_tokens;
+
+                let logprob = self
+                    .request_states
+                    .lock()
+                    .get(&request.id)
+                    .and_then(|s| {
+                        if s.params.logprobs > 0 {
+                            Some(compute_logprob(&request_logits.to_vec(), token))
+                        } else {
+                            None
+                        }
+                    });
+
+                stream_tokens.push(StreamToken {
+                    request_id: request.id,
+                    token,
+                    is_final,
+                    logprob,
+                });
+
+                if is_final {
+                    let generated_tokens = self
+                        .generated_tokens
+                        .lock()
+                        .get(&request.id)
+                        .cloned()
+                        .unwrap_or_default();
+                    self.complete_request_with_tokens(
+                        request.id,
+                        generated_tokens,
+                        if is_eos {
+                            StopReason::EndOfSequence
+                        } else {
+                            StopReason::MaxTokens
+                        },
+                    )?;
+                }
+            }
+        }
+
+        Ok(stream_tokens)
+    }
+
     /// Complete a request with its generated tokens
     fn complete_request_with_tokens(
         &self,
@@ -935,7 +1376,11 @@ impl<M: ServableModel> ServingEngine<M> {
             self.completed.lock().push(output);
         }
 
+        if let Some(ref scheduler) = self.chunked_scheduler {
+            let _ = scheduler.complete_request(request_id);
+        }
         self.batcher.complete_request(request_id)?;
+        self.generated_tokens.lock().remove(&request_id);
 
         // Remove from radix cache (decrement ref count, enable eviction)
         let _ = self.radix_cache.remove_request(request_id);
@@ -945,26 +1390,41 @@ impl<M: ServableModel> ServingEngine<M> {
 
     /// Complete a request
     fn complete_request(&self, request_id: RequestId, stop_reason: StopReason) -> Result<()> {
-        let tokens = self
-            .batcher
-            .get_generated_tokens(request_id)
-            .unwrap_or_default();
+        let tokens = if let Some(ref scheduler) = self.chunked_scheduler {
+            scheduler.get_generated_tokens(request_id).unwrap_or_default()
+        } else {
+            self.batcher
+                .get_generated_tokens(request_id)
+                .unwrap_or_default()
+        };
         self.complete_request_with_tokens(request_id, tokens, stop_reason)
     }
 
     /// Check if there are pending requests
     pub fn has_pending(&self) -> bool {
-        self.batcher.num_waiting() > 0 || self.batcher.num_running() > 0
+        if let Some(ref scheduler) = self.chunked_scheduler {
+            scheduler.num_waiting() > 0 || scheduler.num_running() > 0
+        } else {
+            self.batcher.num_waiting() > 0 || self.batcher.num_running() > 0
+        }
     }
 
     /// Get number of waiting requests
     pub fn num_waiting(&self) -> usize {
-        self.batcher.num_waiting()
+        if let Some(ref scheduler) = self.chunked_scheduler {
+            scheduler.num_waiting()
+        } else {
+            self.batcher.num_waiting()
+        }
     }
 
     /// Get number of running requests
     pub fn num_running(&self) -> usize {
-        self.batcher.num_running()
+        if let Some(ref scheduler) = self.chunked_scheduler {
+            scheduler.num_running()
+        } else {
+            self.batcher.num_running()
+        }
     }
 
     /// Get completed outputs
@@ -974,18 +1434,42 @@ impl<M: ServableModel> ServingEngine<M> {
 
     /// Get engine statistics
     pub fn stats(&self) -> EngineStats {
-        let scheduler_stats = self.batcher.stats();
+        let (total_requests, completed_requests, failed_requests, total_prompt_tokens, total_generated_tokens, avg_latency_ms);
+        let (waiting_requests, running_requests);
+
+        if let Some(ref scheduler) = self.chunked_scheduler {
+            let s = scheduler.stats();
+            total_requests = s.prefill_chunks + s.decode_steps;
+            completed_requests = s.decode_steps;
+            failed_requests = 0;
+            total_prompt_tokens = s.prefill_chunks * s.avg_chunk_size as u64;
+            total_generated_tokens = s.decode_steps;
+            avg_latency_ms = 0.0;
+            waiting_requests = scheduler.num_waiting() as u64;
+            running_requests = scheduler.num_running() as u64;
+        } else {
+            let s = self.batcher.stats();
+            total_requests = s.total_requests;
+            completed_requests = s.completed_requests;
+            failed_requests = s.failed_requests;
+            total_prompt_tokens = s.total_prompt_tokens;
+            total_generated_tokens = s.total_generated_tokens;
+            avg_latency_ms = s.avg_latency_ms;
+            waiting_requests = self.batcher.num_waiting() as u64;
+            running_requests = self.batcher.num_running() as u64;
+        }
+
         let cache_utilization = self.block_allocator.utilization();
 
         EngineStats {
-            total_requests: scheduler_stats.total_requests,
-            completed_requests: scheduler_stats.completed_requests,
-            failed_requests: scheduler_stats.failed_requests,
-            waiting_requests: self.batcher.num_waiting() as u64,
-            running_requests: self.batcher.num_running() as u64,
-            total_prompt_tokens: scheduler_stats.total_prompt_tokens,
-            total_generated_tokens: scheduler_stats.total_generated_tokens,
-            avg_latency_ms: scheduler_stats.avg_latency_ms,
+            total_requests,
+            completed_requests,
+            failed_requests,
+            waiting_requests,
+            running_requests,
+            total_prompt_tokens,
+            total_generated_tokens,
+            avg_latency_ms,
             cache_utilization,
         }
     }
@@ -1087,6 +1571,7 @@ mod tests {
             turboquant_config: None,
             chunk_size: 512,
             dtype: DataType::F32,
+            draft_model_path: None,
             use_cuda_graphs: false,
         };
 
@@ -1096,7 +1581,7 @@ mod tests {
         };
         let tokenizer = create_mock_tokenizer();
 
-        let engine = ServingEngine::new(model, tokenizer, config);
+        let engine = ServingEngine::new(model, tokenizer, config, None);
         assert!(engine.is_ok());
 
         let engine = engine.unwrap();
@@ -1122,6 +1607,7 @@ mod tests {
             turboquant_config: None,
             chunk_size: 512,
             dtype: DataType::F32,
+            draft_model_path: None,
             use_cuda_graphs: false,
         };
 
@@ -1131,7 +1617,7 @@ mod tests {
         };
         let tokenizer = create_mock_tokenizer();
 
-        let engine = ServingEngine::new(model, tokenizer, config).unwrap();
+        let engine = ServingEngine::new(model, tokenizer, config, None).unwrap();
 
         let params = GenerationParams {
             max_tokens: 10,
@@ -1161,6 +1647,7 @@ mod tests {
             turboquant_config: None,
             chunk_size: 512,
             dtype: DataType::F32,
+            draft_model_path: None,
             use_cuda_graphs: false,
         };
 
@@ -1170,7 +1657,7 @@ mod tests {
         };
         let tokenizer = create_mock_tokenizer();
 
-        let engine = ServingEngine::new(model, tokenizer, config).unwrap();
+        let engine = ServingEngine::new(model, tokenizer, config, None).unwrap();
 
         let stats = engine.stats();
         assert_eq!(stats.total_requests, 0);

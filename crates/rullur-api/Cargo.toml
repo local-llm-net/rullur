@@ -50,7 +50,7 @@ jemallocator = { version = "0.5", optional = true }
 
 [features]
 default = ["jemalloc"]
-cuda = ["rullur-cuda", "rullur-cuda/cuda", "rullur-executor/cuda"]
+cuda = ["rullur-cuda", "rullur-cuda/cuda", "rullur-executor/cuda", "rullur-distributed/cuda"]
 rocm = ["rullur-rocm", "rullur-rocm/rocm", "rullur-executor/rocm"]
 metal = ["rullur-metal", "rullur-executor/metal"]
 # High-performance memory allocators

@@ -48,6 +48,7 @@ use rullur_model_loader::{
     MptWeightNames,
     StarCoderWeightNames,
     GraniteWeightNames, WhisperWeightNames,
+    LLaVAWeightNames, Qwen2VLWeightNames, InternVLWeightNames, Phi3VisionWeightNames,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -324,8 +325,10 @@ impl ModelConfig {
             "starcoder" | "starcoder2" => Ok(ModelArchitecture::StarCoder),
             "qwen25" | "qwen2.5" | "qwen3" => Ok(ModelArchitecture::Qwen25),
             "llama4" => Ok(ModelArchitecture::Llama4),
-            "granite" | "granite3" | "granite3.1" | "granite-code" | "granite3.2" => Ok(ModelArchitecture::Granite),
-            "whisper" => Ok(ModelArchitecture::Whisper),
+            "llava" | "llava-1.5" | "llava-next" | "llava-v1.5" | "llava-v1.6" | "llava-1.6" | "llava-7b" | "llava-13b" | "llava-34b" => Ok(ModelArchitecture::Llava),
+            "qwen2-vl" | "qwen2vl" | "qwen-vl" | "qwen2_vl" => Ok(ModelArchitecture::Qwen2VL),
+            "internvl" | "internvl-chat" | "internvl2" | "internvl2.5" | "internvl2_5" => Ok(ModelArchitecture::InternVL),
+            "phi3-vision" | "phi3vision" | "phi-vision" | "phi4-vision" | "phi4vision" => Ok(ModelArchitecture::Phi3Vision),
             _ => Err(ApiError::Internal(format!(
                 "Unknown architecture: {}",
                 self.model.architecture
@@ -352,6 +355,49 @@ impl ModelConfig {
                 BackendSelection::Auto
             }
         }
+    }
+}
+
+/// Detect quantization format from a model path (auto-detect)
+pub fn detect_quantization_from_path(path: &str) -> QuantizationFormat {
+    let path_lower = path.to_lowercase();
+
+    if path_lower.contains("awq") || path_lower.ends_with(".awq") {
+        QuantizationFormat::Awq
+    } else if path_lower.contains("gptq") || path_lower.ends_with(".gptq") {
+        QuantizationFormat::Gptq
+    } else if path_lower.contains("fp8") {
+        QuantizationFormat::Fp8
+    } else {
+        // Check for quant_config.json alongside the weights
+        let quant_config_path = std::path::Path::new(path)
+            .parent()
+            .map(|p| p.join("quant_config.json"));
+        if let Some(p) = quant_config_path {
+            if p.exists() {
+                if let Ok(contents) = std::fs::read_to_string(&p) {
+                    let lower = contents.to_lowercase();
+                    if lower.contains("awq") {
+                        return QuantizationFormat::Awq;
+                    } else if lower.contains("gptq") {
+                        return QuantizationFormat::Gptq;
+                    } else if lower.contains("fp8") {
+                        return QuantizationFormat::Fp8;
+                    }
+                }
+            }
+        }
+        QuantizationFormat::None
+    }
+}
+
+/// Map quantization format to inference data type
+pub fn quantization_to_dtype(qf: &QuantizationFormat) -> DataType {
+    match qf {
+        QuantizationFormat::None => DataType::F16,
+        QuantizationFormat::Awq => DataType::F16,
+        QuantizationFormat::Gptq => DataType::F16,
+        QuantizationFormat::Fp8 => DataType::F16,
     }
 }
 
@@ -444,7 +490,14 @@ impl ModelLoader {
             None
         };
 
-        // Step 7: Create inference engine with session
+        // Step 7: Determine inference dtype from detected quantization
+        let quant = self.detect_quantization();
+        let dtype = quantization_to_dtype(&quant);
+        if quant != QuantizationFormat::None {
+            tracing::info!("Using dtype {:?} for {:?} quantization", dtype, quant);
+        }
+
+        // Step 8: Create inference engine with session
         tracing::info!("Creating inference engine...");
         let engine = InferenceEngine::with_draft_session(
             self.config.model.name.clone(),
@@ -453,6 +506,7 @@ impl ModelLoader {
             draft_session,
             self.config.runtime.max_seq_len,
             metadata.eos_token_id,
+            dtype,
         )?;
 
         tracing::info!("✓ Model loaded successfully!");
@@ -519,35 +573,7 @@ impl ModelLoader {
         }
 
         // Auto-detect from path
-        let path = &self.config.weights.path;
-        let path_lower = path.to_lowercase();
-
-        if path_lower.contains("awq") || path_lower.ends_with(".awq") {
-            QuantizationFormat::Awq
-        } else if path_lower.contains("gptq") || path_lower.ends_with(".gptq") {
-            QuantizationFormat::Gptq
-        } else if path_lower.contains("fp8") {
-            QuantizationFormat::Fp8
-        } else {
-            // Check for quant_config.json alongside the weights
-            let quant_config_path = std::path::Path::new(path)
-                .parent()
-                .map(|p| p.join("quant_config.json"));
-            if let Some(p) = quant_config_path {
-                if p.exists() {
-                    if let Ok(contents) = std::fs::read_to_string(&p) {
-                        if contents.to_lowercase().contains("awq") {
-                            return QuantizationFormat::Awq;
-                        } else if contents.to_lowercase().contains("gptq") {
-                            return QuantizationFormat::Gptq;
-                        } else if contents.to_lowercase().contains("fp8") {
-                            return QuantizationFormat::Fp8;
-                        }
-                    }
-                }
-            }
-            QuantizationFormat::None
-        }
+        detect_quantization_from_path(&self.config.weights.path)
     }
 
     /// Load model weights from disk
@@ -823,6 +849,14 @@ impl ModelLoader {
             .unwrap_or("unknown")
             .to_string();
 
+        // Detect quantization and map to dtype
+        let dir_str = dir.to_string_lossy().to_string();
+        let quant = detect_quantization_from_path(&dir_str);
+        let dtype = quantization_to_dtype(&quant);
+        if quant != QuantizationFormat::None {
+            tracing::info!("Using dtype {:?} for {:?} quantization", dtype, quant);
+        }
+
         let engine = InferenceEngine::with_draft_session(
             model_name,
             tokenizer_path.to_str().ok_or_else(|| {
@@ -832,6 +866,7 @@ impl ModelLoader {
             draft_session,
             effective_max_seq_len,
             metadata.eos_token_id,
+            dtype,
         )?;
 
         tracing::info!("Model loaded successfully from HuggingFace directory!");
@@ -1384,9 +1419,84 @@ impl ModelLoader {
                     .map_err(|e| ApiError::Internal(format!("Failed to finalize graph: {}", e)))?;
                 Ok((graph, weight_tensor_ids))
             }
+            // Vision models: delegate to text backbone for now.
+            // Full multimodal pipeline (image encoder + projector + LLM) requires additional API support.
+            ModelArchitecture::Llava => {
+                tracing::warn!("Vision model LLaVA detected. Using LLaMA text backbone for graph build. Full multimodal pipeline not yet implemented.");
+                let mut builder = GraphBuilder::new();
+                let llama_model = LlamaModel::new(metadata.clone());
+                let weight_ids = llama_model.allocate_weights(&mut builder);
+                let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
+                let input_token = builder.alloc_tensor(input_shape.clone());
+                let position_ids = builder.alloc_tensor(input_shape);
+                let logits = llama_model
+                    .decompose_model(&mut builder, input_token, position_ids, &weight_ids, 1, 1)
+                    .map_err(|e| ApiError::Internal(format!("Failed to build graph: {}", e)))?;
+                builder.mark_inputs(vec![input_token, position_ids]);
+                builder.mark_outputs(vec![logits]);
+                let weight_tensor_ids = llama_model.get_weight_tensor_ids(&weight_ids);
+                let graph = builder
+                    .build()
+                    .map_err(|e| ApiError::Internal(format!("Failed to finalize graph: {}", e)))?;
+                Ok((graph, weight_tensor_ids))
+            }
+            ModelArchitecture::Qwen2VL => {
+                tracing::warn!("Vision model Qwen2-VL detected. Using Qwen text backbone for graph build. Full multimodal pipeline not yet implemented.");
+                let mut builder = GraphBuilder::new();
+                let model = QwenModel::new(metadata.clone(), false);
+                let weight_ids = model.allocate_weights(&mut builder);
+                let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
+                let input_token = builder.alloc_tensor(input_shape);
+                let logits = model
+                    .decompose_model(&mut builder, input_token, &weight_ids, 1, 1)
+                    .map_err(|e| ApiError::Internal(format!("Failed to build graph: {}", e)))?;
+                builder.mark_inputs(vec![input_token]);
+                builder.mark_outputs(vec![logits]);
+                let weight_tensor_ids = model.get_weight_tensor_ids(&weight_ids);
+                let graph = builder
+                    .build()
+                    .map_err(|e| ApiError::Internal(format!("Failed to finalize graph: {}", e)))?;
+                Ok((graph, weight_tensor_ids))
+            }
+            ModelArchitecture::InternVL => {
+                tracing::warn!("Vision model InternVL detected. Using InternLM text backbone for graph build. Full multimodal pipeline not yet implemented.");
+                let mut builder = GraphBuilder::new();
+                let model = InternLMModel::new(metadata.clone());
+                let weight_ids = model.allocate_weights(&mut builder);
+                let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
+                let input_token = builder.alloc_tensor(input_shape);
+                let logits = model
+                    .decompose_model(&mut builder, input_token, &weight_ids, 1, 1)
+                    .map_err(|e| ApiError::Internal(format!("Failed to build graph: {}", e)))?;
+                builder.mark_inputs(vec![input_token]);
+                builder.mark_outputs(vec![logits]);
+                let weight_tensor_ids = model.get_weight_tensor_ids(&weight_ids);
+                let graph = builder
+                    .build()
+                    .map_err(|e| ApiError::Internal(format!("Failed to finalize graph: {}", e)))?;
+                Ok((graph, weight_tensor_ids))
+            }
+            ModelArchitecture::Phi3Vision => {
+                tracing::warn!("Vision model Phi-3-Vision detected. Using Phi text backbone for graph build. Full multimodal pipeline not yet implemented.");
+                let mut builder = GraphBuilder::new();
+                let model = PhiModel::new(metadata.clone());
+                let weight_ids = model.allocate_weights(&mut builder);
+                let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
+                let input_token = builder.alloc_tensor(input_shape);
+                let logits = model
+                    .decompose_model(&mut builder, input_token, &weight_ids, 1, 1)
+                    .map_err(|e| ApiError::Internal(format!("Failed to build graph: {}", e)))?;
+                builder.mark_inputs(vec![input_token]);
+                builder.mark_outputs(vec![logits]);
+                let weight_tensor_ids = model.get_weight_tensor_ids(&weight_ids);
+                let graph = builder
+                    .build()
+                    .map_err(|e| ApiError::Internal(format!("Failed to finalize graph: {}", e)))?;
+                Ok((graph, weight_tensor_ids))
+            }
             other => Err(ApiError::Internal(format!(
                 "Graph building not yet implemented for architecture {:?}. \
-                 Currently supported: Llama, Llama3, Llama4, CodeLlama, Yi, Mistral, Qwen, Qwen25, Gemma, Gemma2, Phi, Phi4, Mixtral, DeepSeekV2/V3, E5Mistral, GteQwen, Falcon, Bloom, GptNeoX, CommandR, StableLM, Dbrx, Bge, Mamba, Mamba2, InternLM, ChatGLM, Aquila, Baichuan, GptJ, Mpt, StarCoder, Granite, Whisper",
+                 Currently supported: Llama, Llama3, Llama4, CodeLlama, Yi, Mistral, Qwen, Qwen25, Gemma, Gemma2, Phi, Phi4, Mixtral, DeepSeekV2/V3, E5Mistral, GteQwen, Falcon, Bloom, GptNeoX, CommandR, StableLM, Dbrx, Bge, Mamba, Mamba2, InternLM, ChatGLM, Aquila, Baichuan, GptJ, Mpt, StarCoder, Granite, Whisper, Llava, Qwen2VL, InternVL, Phi3Vision",
                 other
             ))),
         }
@@ -1399,6 +1509,8 @@ impl ModelLoader {
         weight_tensor_ids: &[TensorId],
         metadata: &ModelMetadata,
     ) -> ApiResult<()> {
+        // TODO: When tensor parallelism size > 1, weights must be sharded per TP rank
+        // before being loaded into the session.
         use rullur_model_loader::LlamaWeightNames;
 
         let all_names: Vec<String> = match metadata.architecture {
@@ -1539,10 +1651,31 @@ impl ModelLoader {
                 let weight_names = WhisperWeightNames::new(metadata.num_layers, metadata.num_layers);
                 weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
             }
+            // Vision models: load text backbone weights plus vision encoder weights
+            ModelArchitecture::Llava => {
+                let num_vit_layers = metadata.num_layers.saturating_sub(8).min(24);
+                let weight_names = LLaVAWeightNames::new(num_vit_layers, metadata.num_layers, true);
+                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+            }
+            ModelArchitecture::Qwen2VL => {
+                let num_vit_layers = metadata.num_layers.saturating_sub(8).min(32);
+                let weight_names = Qwen2VLWeightNames::new(num_vit_layers, metadata.num_layers);
+                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+            }
+            ModelArchitecture::InternVL => {
+                let num_vit_layers = metadata.num_layers.saturating_sub(8).min(24);
+                let weight_names = InternVLWeightNames::new(num_vit_layers, metadata.num_layers);
+                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+            }
+            ModelArchitecture::Phi3Vision => {
+                let num_vit_layers = metadata.num_layers.saturating_sub(8).min(16);
+                let weight_names = Phi3VisionWeightNames::new(num_vit_layers, metadata.num_layers);
+                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+            }
             other => {
                 return Err(ApiError::Internal(format!(
                     "Weight name mapping not yet implemented for architecture {:?}. \
-                     Currently supported: Llama, Llama3, Llama4, CodeLlama, Yi, Mistral, Qwen, Qwen25, Gemma, Gemma2, Phi, Phi4, Mixtral, DeepSeekV2/V3, E5Mistral, GteQwen, Falcon, Bloom, GptNeoX, CommandR, StableLM, Dbrx, Bge, Mamba, Mamba2, InternLM, ChatGLM, Aquila, Baichuan, GptJ, Mpt, StarCoder, Granite, Whisper",
+                     Currently supported: Llama, Llama3, Llama4, CodeLlama, Yi, Mistral, Qwen, Qwen25, Gemma, Gemma2, Phi, Phi4, Mixtral, DeepSeekV2/V3, E5Mistral, GteQwen, Falcon, Bloom, GptNeoX, CommandR, StableLM, Dbrx, Bge, Mamba, Mamba2, InternLM, ChatGLM, Aquila, Baichuan, GptJ, Mpt, StarCoder, Granite, Whisper, Llava, Qwen2VL, InternVL, Phi3Vision",
                     other
                 )));
             }
@@ -1706,6 +1839,7 @@ mod tests {
                 default_top_k: 50,
                 stop_token_ids: vec![2],
             },
+            draft_model: None,
         };
 
         assert_eq!(config.parse_backend(), BackendSelection::Cpu);
@@ -1750,6 +1884,7 @@ mod tests {
                 default_top_k: 50,
                 stop_token_ids: vec![2],
             },
+            draft_model: None,
         };
 
         let metadata = config.get_metadata().unwrap();

@@ -5,83 +5,8 @@
 use crate::{CudaResult, CudaError};
 #[cfg(feature = "cuda")]
 use crate::CudaBackend;
-use std::os::raw::{c_int, c_float};
+use std::os::raw::c_int;
 
-#[cfg(feature = "cuda")]
-#[link(name = "cuda_kernels", kind = "static")]
-extern "C" {
-    fn launch_paged_attention_fp32(
-        output: *mut f32,
-        query: *const f32,
-        key_cache: *const f32,
-        value_cache: *const f32,
-        block_tables: *const c_int,
-        seq_lens: *const c_int,
-        batch_size: c_int,
-        layer_idx: c_int,
-        num_heads: c_int,
-        head_dim: c_int,
-        num_blocks: c_int,
-        max_num_blocks_per_seq: c_int,
-        scale: c_float,
-        stream: *mut std::ffi::c_void,
-    );
-
-    fn launch_paged_attention_v2_fp32(
-        output: *mut f32,
-        query: *const f32,
-        key_cache: *const f32,
-        value_cache: *const f32,
-        block_tables: *const c_int,
-        seq_lens: *const c_int,
-        batch_size: c_int,
-        layer_idx: c_int,
-        num_heads: c_int,
-        head_dim: c_int,
-        num_blocks: c_int,
-        max_num_blocks_per_seq: c_int,
-        scale: c_float,
-        block_size: c_int,
-        stream: *mut std::ffi::c_void,
-    );
-
-    fn launch_paged_attention_v2_fp16(
-        output: *mut std::ffi::c_void,
-        query: *const std::ffi::c_void,
-        key_cache: *const std::ffi::c_void,
-        value_cache: *const std::ffi::c_void,
-        block_tables: *const c_int,
-        seq_lens: *const c_int,
-        batch_size: c_int,
-        layer_idx: c_int,
-        num_heads: c_int,
-        head_dim: c_int,
-        num_blocks: c_int,
-        max_num_blocks_per_seq: c_int,
-        scale: c_float,
-        block_size: c_int,
-        stream: *mut std::ffi::c_void,
-    );
-
-    fn launch_paged_attention_v2_split_kv_fp32(
-        output: *mut f32,
-        query: *const f32,
-        key_cache: *const f32,
-        value_cache: *const f32,
-        block_tables: *const c_int,
-        seq_lens: *const c_int,
-        batch_size: c_int,
-        layer_idx: c_int,
-        num_heads: c_int,
-        head_dim: c_int,
-        num_blocks: c_int,
-        max_num_blocks_per_seq: c_int,
-        scale: c_float,
-        block_size: c_int,
-        num_splits: c_int,
-        stream: *mut std::ffi::c_void,
-    );
-}
 
 /// PagedAttention operator (v1 fallback)
 #[cfg(feature = "cuda")]
@@ -149,7 +74,7 @@ impl PagedAttention {
         let d_seq_lens = backend.upload_i32(seq_lens)?;
 
         unsafe {
-            launch_paged_attention_fp32(
+            crate::ffi::launch_paged_attention_fp32(
                 d_output.as_mut_ptr(),
                 d_query.as_ptr(),
                 d_key_cache.as_ptr(),
@@ -163,7 +88,7 @@ impl PagedAttention {
                 self.num_blocks as c_int,
                 max_num_blocks_per_seq as c_int,
                 self.scale,
-                backend.stream().as_ptr(),
+                backend.stream().as_ptr() as crate::ffi::CudaStreamT,
             );
         }
 
@@ -210,7 +135,7 @@ impl PagedAttention {
         let d_seq_lens = backend.upload_i32(seq_lens)?;
 
         unsafe {
-            launch_paged_attention_v2_fp32(
+            crate::ffi::launch_paged_attention_v2_fp32(
                 d_output.as_mut_ptr(),
                 d_query.as_ptr(),
                 d_key_cache.as_ptr(),
@@ -225,7 +150,7 @@ impl PagedAttention {
                 max_num_blocks_per_seq as c_int,
                 self.scale,
                 self.block_size as c_int,
-                backend.stream().as_ptr(),
+                backend.stream().as_ptr() as crate::ffi::CudaStreamT,
             );
         }
 
@@ -305,7 +230,7 @@ impl PagedAttentionV2 {
         unsafe {
             if use_split_kv {
                 let splits = num_splits.unwrap_or(4) as c_int;
-                launch_paged_attention_v2_split_kv_fp32(
+                crate::ffi::launch_paged_attention_v2_split_kv_fp32(
                     d_output.as_mut_ptr(),
                     d_query.as_ptr(),
                     d_key_cache.as_ptr(),
@@ -321,10 +246,10 @@ impl PagedAttentionV2 {
                     self.scale,
                     self.block_size as c_int,
                     splits,
-                    backend.stream().as_ptr(),
+                    backend.stream().as_ptr() as crate::ffi::CudaStreamT,
                 );
             } else {
-                launch_paged_attention_v2_fp32(
+                crate::ffi::launch_paged_attention_v2_fp32(
                     d_output.as_mut_ptr(),
                     d_query.as_ptr(),
                     d_key_cache.as_ptr(),
@@ -339,13 +264,133 @@ impl PagedAttentionV2 {
                     max_num_blocks_per_seq as c_int,
                     self.scale,
                     self.block_size as c_int,
-                    backend.stream().as_ptr(),
+                    backend.stream().as_ptr() as crate::ffi::CudaStreamT,
                 );
             }
         }
 
         backend.check_last_error()?;
         backend.download(&d_output, output)?;
+        Ok(())
+    }
+
+    /// Forward pass for FP16 buffers (device pointers).
+    pub fn forward_fp16(
+        &self,
+        output: *mut std::ffi::c_void,
+        query: *const std::ffi::c_void,
+        key_cache: *const std::ffi::c_void,
+        value_cache: *const std::ffi::c_void,
+        block_tables: *const c_int,
+        seq_lens: *const c_int,
+        batch_size: usize,
+        max_num_blocks_per_seq: usize,
+        layer_idx: usize,
+        use_split_kv: bool,
+        num_splits: Option<usize>,
+        stream: *mut std::ffi::c_void,
+    ) -> CudaResult<()> {
+        unsafe {
+            if use_split_kv {
+                let splits = num_splits.unwrap_or(4) as c_int;
+                crate::ffi::launch_paged_attention_v2_split_kv_fp16(
+                    output,
+                    query,
+                    key_cache,
+                    value_cache,
+                    block_tables,
+                    seq_lens,
+                    batch_size as c_int,
+                    layer_idx as c_int,
+                    self.num_heads as c_int,
+                    self.head_dim as c_int,
+                    self.num_blocks as c_int,
+                    max_num_blocks_per_seq as c_int,
+                    self.scale,
+                    self.block_size as c_int,
+                    splits,
+                    stream as crate::ffi::CudaStreamT,
+                );
+            } else {
+                crate::ffi::launch_paged_attention_v2_fp16(
+                    output,
+                    query,
+                    key_cache,
+                    value_cache,
+                    block_tables,
+                    seq_lens,
+                    batch_size as c_int,
+                    layer_idx as c_int,
+                    self.num_heads as c_int,
+                    self.head_dim as c_int,
+                    self.num_blocks as c_int,
+                    max_num_blocks_per_seq as c_int,
+                    self.scale,
+                    self.block_size as c_int,
+                    stream as crate::ffi::CudaStreamT,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Forward pass for BF16 buffers (device pointers).
+    pub fn forward_bf16(
+        &self,
+        output: *mut std::ffi::c_void,
+        query: *const std::ffi::c_void,
+        key_cache: *const std::ffi::c_void,
+        value_cache: *const std::ffi::c_void,
+        block_tables: *const c_int,
+        seq_lens: *const c_int,
+        batch_size: usize,
+        max_num_blocks_per_seq: usize,
+        layer_idx: usize,
+        use_split_kv: bool,
+        num_splits: Option<usize>,
+        stream: *mut std::ffi::c_void,
+    ) -> CudaResult<()> {
+        unsafe {
+            if use_split_kv {
+                let splits = num_splits.unwrap_or(4) as c_int;
+                crate::ffi::launch_paged_attention_v2_split_kv_bf16(
+                    output,
+                    query,
+                    key_cache,
+                    value_cache,
+                    block_tables,
+                    seq_lens,
+                    batch_size as c_int,
+                    layer_idx as c_int,
+                    self.num_heads as c_int,
+                    self.head_dim as c_int,
+                    self.num_blocks as c_int,
+                    max_num_blocks_per_seq as c_int,
+                    self.scale,
+                    self.block_size as c_int,
+                    splits,
+                    stream as crate::ffi::CudaStreamT,
+                );
+            } else {
+                crate::ffi::launch_paged_attention_v2_bf16(
+                    output,
+                    query,
+                    key_cache,
+                    value_cache,
+                    block_tables,
+                    seq_lens,
+                    batch_size as c_int,
+                    layer_idx as c_int,
+                    self.num_heads as c_int,
+                    self.head_dim as c_int,
+                    self.num_blocks as c_int,
+                    max_num_blocks_per_seq as c_int,
+                    self.scale,
+                    self.block_size as c_int,
+                    stream as crate::ffi::CudaStreamT,
+                );
+            }
+        }
         Ok(())
     }
 }
@@ -420,7 +465,7 @@ impl PagedAttentionComparison {
                 backend,
             )?;
         }
-        backend.synchronize()?;
+        backend.synchronize().map_err(|e| CudaError::Runtime(e.to_string()))?;
         let v1_time = start.elapsed() / 10;
 
         // Benchmark v2
@@ -439,7 +484,7 @@ impl PagedAttentionComparison {
                 backend,
             )?;
         }
-        backend.synchronize()?;
+        backend.synchronize().map_err(|e| CudaError::Runtime(e.to_string()))?;
         let v2_time = start.elapsed() / 10;
 
         Ok((v1_time, v2_time))

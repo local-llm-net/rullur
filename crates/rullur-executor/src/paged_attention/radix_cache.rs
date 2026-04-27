@@ -225,6 +225,8 @@ impl RadixCache {
 
         let mut current = current_node;
 
+        let block_size = self.block_allocator.block_size();
+
         // Add new tokens to the tree
         for (i, &token) in new_tokens.iter().enumerate() {
             let mut node = current.write();
@@ -244,11 +246,12 @@ impl RadixCache {
                     RadixNode::new_child(token, node.prefix_len + 1)
                 ));
 
-                // Assign blocks to the new node
-                // Distribute blocks evenly across the new nodes
-                if i < new_blocks.len() {
+                // Assign blocks at block boundaries: one block covers block_size tokens.
+                // Only the first token in each block gets the block assigned.
+                let block_idx = i / block_size;
+                if i % block_size == 0 && block_idx < new_blocks.len() {
                     let mut new_node_mut = new_node.write();
-                    new_node_mut.blocks.push(new_blocks[i]);
+                    new_node_mut.blocks.push(new_blocks[block_idx]);
                     new_node_mut.inc_ref();
                     drop(new_node_mut);
                 }
@@ -305,9 +308,18 @@ impl RadixCache {
         max_age: std::time::Duration,
         evicted: &mut usize,
     ) {
-        let mut node_mut = node.write();
+        let children: Vec<_> = {
+            let node_read = node.read();
+            node_read.children.values().cloned().collect()
+        };
 
-        // Evict children first
+        // Recursively evict grandchildren first
+        for child in &children {
+            self.evict_recursive(child, max_age, evicted);
+        }
+
+        // Evict direct children that are now leaf nodes
+        let mut node_mut = node.write();
         let mut to_remove = Vec::new();
         for (token, child) in &node_mut.children {
             let child_read = child.read();
@@ -315,19 +327,12 @@ impl RadixCache {
 
             if child_read.is_evictable() && age > max_age {
                 to_remove.push(*token);
-
-                // Free blocks
-                for &block_id in &child_read.blocks {
-                    // Note: Would need to free via block allocator
-                    // self.block_allocator.free_block(block_id);
-                }
-
+                self.block_allocator.free_blocks(&child_read.blocks);
                 *evicted += 1;
             }
             drop(child_read);
         }
 
-        // Remove evicted children
         for token in to_remove {
             node_mut.children.remove(&token);
         }

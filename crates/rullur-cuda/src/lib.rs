@@ -75,6 +75,16 @@ pub mod paged_attention;
 #[cfg(feature = "cuda")]
 pub mod gptq_kernels;
 
+// CUDA Graph capture and replay
+#[cfg(feature = "cuda")]
+pub mod cuda_graph;
+
+// BF16/FP8 hardware-specific kernels
+#[cfg(feature = "cuda")]
+pub mod bf16_kernels;
+#[cfg(feature = "cuda")]
+pub mod fp8_kernels;
+
 #[cfg(feature = "cuda")]
 pub use flash_attention::{FlashAttention, FlashAttentionConfig};
 #[cfg(feature = "cuda")]
@@ -111,6 +121,10 @@ pub use kv_cache::{CudaKVCache, CudaKVCacheLayer};
 // GPTQ exports
 #[cfg(feature = "cuda")]
 pub use gptq_kernels::{GptqDequantizeInt4, GptqDequantizeInt8, GptqGemmInt4};
+
+// CUDA Graph export
+#[cfg(feature = "cuda")]
+pub use cuda_graph::CudaGraph;
 
 use thiserror::Error;
 
@@ -174,6 +188,8 @@ pub struct CudaBackend {
     kv_cache: RwLock<Option<CudaKVCache>>,
     /// Tracks which attention layer we're currently processing (resets each forward pass).
     attn_layer_counter: AtomicU64,
+    /// Optional CUDA graph for static-shape op replay.
+    cuda_graph: RwLock<Option<CudaGraph>>,
 }
 
 #[cfg(feature = "cuda")]
@@ -241,7 +257,19 @@ impl CudaBackend {
             total_memory_bytes: detect_total_memory_bytes(),
             kv_cache: RwLock::new(None),
             attn_layer_counter: AtomicU64::new(0),
+            cuda_graph: RwLock::new(None),
         })
+    }
+
+    /// Synchronize the CUDA stream
+    pub fn synchronize(&self) -> RullurResult<()> {
+        unsafe {
+            let result = ffi::cudaStreamSynchronize(self.stream);
+            if result != ffi::CUDA_SUCCESS {
+                return Err(RullurError::Cuda("CUDA stream synchronization failed".to_string()));
+            }
+        }
+        Ok(())
     }
 
     /// Get the CUDA stream
@@ -315,6 +343,28 @@ impl CudaBackend {
             BackendType::CudaHopper => 90,
             BackendType::CudaBlackwell => 100,
             _ => 0,
+        }
+    }
+
+    /// Attempt to capture or replay a CUDA graph for the given micro-op.
+    ///
+    /// Returns `Ok(true)` if the op was handled via graph capture/replay,
+    /// `Ok(false)` if normal execution should proceed.
+    pub fn maybe_capture_graph(
+        &self,
+        _op: &MicroOp,
+        _buffers: &BufferMap,
+    ) -> RullurResult<bool> {
+        // Graph capture requires SM 80+ (Ampere, Ada, Hopper, Blackwell)
+        match self.backend_type {
+            BackendType::CudaAmpere
+            | BackendType::CudaAda
+            | BackendType::CudaHopper
+            | BackendType::CudaBlackwell => {
+                // Stub: full graph capture/replay logic to be implemented
+                Ok(false)
+            }
+            _ => Ok(false),
         }
     }
 
@@ -529,7 +579,7 @@ impl CudaBackend {
                     op,
                     buffers,
                     num_heads,
-                    num_kv_heads.unwrap_or(num_heads),
+                    num_kv_heads,
                     head_dim,
                     block_size,
                     num_blocks,
@@ -537,6 +587,63 @@ impl CudaBackend {
                     causal,
                     use_split_kv,
                     num_splits,
+                )
+                .map(|_| true),
+            MicroOpType::AwqGemm { m, n, k, bits, group_size } => self
+                .execute_awq_gemm_native(op, buffers, m, n, k, bits, group_size)
+                .map(|_| true),
+            MicroOpType::GptqGemmInt4 {
+                in_features,
+                out_features,
+                group_size,
+                symmetric,
+            } => self
+                .execute_gptq_gemm_int4_native(op, buffers, in_features, out_features, group_size, symmetric)
+                .map(|_| true),
+            MicroOpType::Bf16FlashAttention {
+                num_heads,
+                head_dim,
+                seq_len,
+                causal,
+                num_kv_heads,
+            } => self
+                .execute_bf16_flash_attention_native(
+                    op,
+                    buffers,
+                    num_heads,
+                    head_dim,
+                    seq_len,
+                    causal,
+                    num_kv_heads.unwrap_or(num_heads),
+                )
+                .map(|_| true),
+            MicroOpType::Fp8Gemm {
+                trans_a,
+                trans_b,
+                m,
+                n,
+                k,
+                alpha,
+                beta,
+                is_e4m3,
+            } => self
+                .execute_fp8_gemm_native(op, buffers, trans_a, trans_b, m, n, k, alpha, beta, is_e4m3)
+                .map(|_| true),
+            MicroOpType::Fp8FlashAttention {
+                num_heads,
+                head_dim,
+                seq_len,
+                causal,
+                num_kv_heads,
+            } => self
+                .execute_fp8_flash_attention_native(
+                    op,
+                    buffers,
+                    num_heads,
+                    head_dim,
+                    seq_len,
+                    causal,
+                    num_kv_heads.unwrap_or(num_heads),
                 )
                 .map(|_| true),
             _ => Ok(false),
@@ -1278,7 +1385,7 @@ impl CudaBackend {
             ));
         }
 
-        if block_tables_shape.dtype != DataType::I32 || seq_lens_shape.dtype != DataType::I32 {
+        if block_tables_shape.dtype != DataType::U32 || seq_lens_shape.dtype != DataType::U32 {
             return Err(RullurError::UnsupportedOp(
                 "CUDA native PagedAttentionV2 requires I32 block_tables and seq_lens".to_string(),
             ));
@@ -2080,6 +2187,434 @@ impl CudaBackend {
         }
 
         Ok(())
+    }
+
+    fn execute_awq_gemm_native(
+        &self,
+        op: &MicroOp,
+        buffers: &BufferMap,
+        m: usize,
+        n: usize,
+        k: usize,
+        bits: u8,
+        group_size: usize,
+    ) -> RullurResult<()> {
+        if bits != 4 {
+            return Err(RullurError::UnsupportedOp(
+                "CUDA AWQ GEMM native only supports INT4 currently".to_string(),
+            ));
+        }
+
+        let input_buffer = buffers[&op.inputs[0]];
+        let qweight_buffer = buffers[&op.inputs[1]];
+        let scales_buffer = buffers[&op.inputs[2]];
+        let out_buffer = buffers[&op.outputs[0]];
+
+        let input_ptr = self.buffer_ptr(input_buffer)? as *const f32;
+        let qweight_ptr = self.buffer_ptr(qweight_buffer)? as *const u8;
+        let scales_ptr = self.buffer_ptr(scales_buffer)? as *const f32;
+        let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
+
+        let zeros_ptr = if op.inputs.len() > 3 {
+            self.buffer_ptr(buffers[&op.inputs[3]])? as *const f32
+        } else {
+            std::ptr::null()
+        };
+
+        unsafe {
+            awq::awq_gemm_int4_cuda(
+                input_ptr,
+                qweight_ptr,
+                scales_ptr,
+                zeros_ptr,
+                out_ptr,
+                m as i32,
+                n as i32,
+                k as i32,
+                group_size as i32,
+                true, // use_tiled
+                self.stream as *mut std::ffi::c_void,
+            );
+        }
+
+        check_cuda_error().map_err(cuda_to_rullur_error)
+    }
+
+    fn execute_gptq_gemm_int4_native(
+        &self,
+        op: &MicroOp,
+        buffers: &BufferMap,
+        in_features: usize,
+        out_features: usize,
+        group_size: usize,
+        symmetric: bool,
+    ) -> RullurResult<()> {
+        let input_buffer = buffers[&op.inputs[0]];
+        let qweight_buffer = buffers[&op.inputs[1]];
+        let scales_buffer = buffers[&op.inputs[2]];
+        let out_buffer = buffers[&op.outputs[0]];
+
+        let input_ptr = self.buffer_ptr(input_buffer)? as *const f32;
+        let qweight_ptr = self.buffer_ptr(qweight_buffer)? as *const u8;
+        let scales_ptr = self.buffer_ptr(scales_buffer)? as *const f32;
+        let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
+
+        let zeros_ptr = if op.inputs.len() > 3 {
+            self.buffer_ptr(buffers[&op.inputs[3]])? as *const f32
+        } else {
+            std::ptr::null()
+        };
+
+        let input_shape = self.buffer_shape(input_buffer)?;
+        let batch_size = input_shape.num_elements() / in_features;
+
+        unsafe {
+            gptq_kernels::launch_gptq_gemm_int4(
+                out_ptr,
+                input_ptr,
+                qweight_ptr,
+                scales_ptr,
+                zeros_ptr,
+                batch_size as std::os::raw::c_int,
+                in_features as std::os::raw::c_int,
+                out_features as std::os::raw::c_int,
+                group_size as std::os::raw::c_int,
+                symmetric,
+                self.stream as *mut std::ffi::c_void,
+            );
+        }
+
+        check_cuda_error().map_err(cuda_to_rullur_error)
+    }
+
+    fn execute_bf16_flash_attention_native(
+        &self,
+        op: &MicroOp,
+        buffers: &BufferMap,
+        num_heads: usize,
+        head_dim: usize,
+        seq_len: usize,
+        causal: bool,
+        num_kv_heads: usize,
+    ) -> RullurResult<()> {
+        if self.sm_version() < 80 {
+            return Err(RullurError::UnsupportedOp(
+                "CUDA BF16 FlashAttention requires compute capability 8.0+ (Ampere)".to_string(),
+            ));
+        }
+
+        if num_heads == 0 || num_kv_heads == 0 || num_heads % num_kv_heads != 0 {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA BF16 FlashAttention requires num_heads divisible by num_kv_heads: {} vs {}",
+                num_heads, num_kv_heads
+            )));
+        }
+
+        let q_buffer = buffers[&op.inputs[0]];
+        let k_buffer = buffers[&op.inputs[1]];
+        let v_buffer = buffers[&op.inputs[2]];
+        let out_buffer = buffers[&op.outputs[0]];
+
+        let q_shape = self.buffer_shape(q_buffer)?;
+        let k_shape = self.buffer_shape(k_buffer)?;
+        let v_shape = self.buffer_shape(v_buffer)?;
+        let out_shape = self.buffer_shape(out_buffer)?;
+
+        if q_shape.dtype != DataType::BF16
+            || k_shape.dtype != DataType::BF16
+            || v_shape.dtype != DataType::BF16
+            || out_shape.dtype != DataType::BF16
+        {
+            return Err(RullurError::UnsupportedOp(
+                "CUDA native BF16 FlashAttention currently supports BF16 only".to_string(),
+            ));
+        }
+
+        if q_shape.dims != out_shape.dims || k_shape.dims != v_shape.dims {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA BF16 FlashAttention requires matching q/out and k/v shapes: q={:?}, out={:?}, k={:?}, v={:?}",
+                q_shape.dims, out_shape.dims, k_shape.dims, v_shape.dims
+            )));
+        }
+
+        let (q_batch, q_seq_len, q_hidden) = tensor_batch_seq_hidden(&q_shape)?;
+        let (k_batch, kv_seq_len, k_hidden) = tensor_batch_seq_hidden(&k_shape)?;
+        let (v_batch, v_seq_len, v_hidden) = tensor_batch_seq_hidden(&v_shape)?;
+        let (out_batch, out_seq_len, out_hidden) = tensor_batch_seq_hidden(&out_shape)?;
+
+        if q_batch != k_batch || q_batch != v_batch || q_batch != out_batch {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA BF16 FlashAttention batch mismatch: q={:?}, k={:?}, v={:?}, out={:?}",
+                q_shape.dims, k_shape.dims, v_shape.dims, out_shape.dims
+            )));
+        }
+
+        if kv_seq_len != v_seq_len || q_seq_len != out_seq_len {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA BF16 FlashAttention sequence mismatch: q_seq={}, out_seq={}, kv_seq={}, v_seq={}",
+                q_seq_len, out_seq_len, kv_seq_len, v_seq_len
+            )));
+        }
+
+        if q_hidden != num_heads * head_dim || out_hidden != num_heads * head_dim {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA BF16 FlashAttention Q/output hidden mismatch: q_hidden={}, out_hidden={}, expected {}",
+                q_hidden,
+                out_hidden,
+                num_heads * head_dim
+            )));
+        }
+
+        if k_hidden != num_kv_heads * head_dim || v_hidden != num_kv_heads * head_dim {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA BF16 FlashAttention K/V hidden mismatch: k_hidden={}, v_hidden={}, expected {}",
+                k_hidden,
+                v_hidden,
+                num_kv_heads * head_dim
+            )));
+        }
+
+        if seq_len != kv_seq_len {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA BF16 FlashAttention expected op seq_len {} to match K/V seq_len {}",
+                seq_len, kv_seq_len
+            )));
+        }
+
+        let q_ptr = self.buffer_ptr(q_buffer)? as *const std::ffi::c_void;
+        let k_ptr = self.buffer_ptr(k_buffer)? as *const std::ffi::c_void;
+        let v_ptr = self.buffer_ptr(v_buffer)? as *const std::ffi::c_void;
+        let out_ptr = self.buffer_ptr(out_buffer)? as *mut std::ffi::c_void;
+
+        unsafe {
+            ffi::launch_bf16_flash_attention(
+                q_ptr,
+                k_ptr,
+                v_ptr,
+                out_ptr,
+                q_batch as i32,
+                q_seq_len as i32,
+                kv_seq_len as i32,
+                num_heads as i32,
+                num_kv_heads as i32,
+                head_dim as i32,
+                causal,
+                self.stream,
+            );
+        }
+
+        check_cuda_error().map_err(cuda_to_rullur_error)
+    }
+
+    fn execute_fp8_flash_attention_native(
+        &self,
+        op: &MicroOp,
+        buffers: &BufferMap,
+        num_heads: usize,
+        head_dim: usize,
+        seq_len: usize,
+        causal: bool,
+        num_kv_heads: usize,
+    ) -> RullurResult<()> {
+        if self.sm_version() < 90 {
+            return Err(RullurError::UnsupportedOp(
+                "CUDA FP8 FlashAttention requires compute capability 9.0+ (Hopper)".to_string(),
+            ));
+        }
+
+        if num_heads == 0 || num_kv_heads == 0 || num_heads % num_kv_heads != 0 {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA FP8 FlashAttention requires num_heads divisible by num_kv_heads: {} vs {}",
+                num_heads, num_kv_heads
+            )));
+        }
+
+        let q_buffer = buffers[&op.inputs[0]];
+        let k_buffer = buffers[&op.inputs[1]];
+        let v_buffer = buffers[&op.inputs[2]];
+        let out_buffer = buffers[&op.outputs[0]];
+
+        let q_shape = self.buffer_shape(q_buffer)?;
+        let k_shape = self.buffer_shape(k_buffer)?;
+        let v_shape = self.buffer_shape(v_buffer)?;
+        let out_shape = self.buffer_shape(out_buffer)?;
+
+        let valid_fp8 = |dt: DataType| matches!(dt, DataType::FP8E4M3 | DataType::FP8E5M2);
+        if !valid_fp8(q_shape.dtype)
+            || !valid_fp8(k_shape.dtype)
+            || !valid_fp8(v_shape.dtype)
+            || out_shape.dtype != DataType::F32
+        {
+            return Err(RullurError::UnsupportedOp(
+                "CUDA native FP8 FlashAttention currently supports FP8 inputs and F32 output only".to_string(),
+            ));
+        }
+
+        if q_shape.dims != out_shape.dims || k_shape.dims != v_shape.dims {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA FP8 FlashAttention requires matching q/out and k/v shapes: q={:?}, out={:?}, k={:?}, v={:?}",
+                q_shape.dims, out_shape.dims, k_shape.dims, v_shape.dims
+            )));
+        }
+
+        let (q_batch, q_seq_len, q_hidden) = tensor_batch_seq_hidden(&q_shape)?;
+        let (k_batch, kv_seq_len, k_hidden) = tensor_batch_seq_hidden(&k_shape)?;
+        let (v_batch, v_seq_len, v_hidden) = tensor_batch_seq_hidden(&v_shape)?;
+        let (out_batch, out_seq_len, out_hidden) = tensor_batch_seq_hidden(&out_shape)?;
+
+        if q_batch != k_batch || q_batch != v_batch || q_batch != out_batch {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA FP8 FlashAttention batch mismatch: q={:?}, k={:?}, v={:?}, out={:?}",
+                q_shape.dims, k_shape.dims, v_shape.dims, out_shape.dims
+            )));
+        }
+
+        if kv_seq_len != v_seq_len || q_seq_len != out_seq_len {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA FP8 FlashAttention sequence mismatch: q_seq={}, out_seq={}, kv_seq={}, v_seq={}",
+                q_seq_len, out_seq_len, kv_seq_len, v_seq_len
+            )));
+        }
+
+        if q_hidden != num_heads * head_dim || out_hidden != num_heads * head_dim {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA FP8 FlashAttention Q/output hidden mismatch: q_hidden={}, out_hidden={}, expected {}",
+                q_hidden,
+                out_hidden,
+                num_heads * head_dim
+            )));
+        }
+
+        if k_hidden != num_kv_heads * head_dim || v_hidden != num_kv_heads * head_dim {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA FP8 FlashAttention K/V hidden mismatch: k_hidden={}, v_hidden={}, expected {}",
+                k_hidden,
+                v_hidden,
+                num_kv_heads * head_dim
+            )));
+        }
+
+        if seq_len != kv_seq_len {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA FP8 FlashAttention expected op seq_len {} to match K/V seq_len {}",
+                seq_len, kv_seq_len
+            )));
+        }
+
+        let q_ptr = self.buffer_ptr(q_buffer)? as *const std::ffi::c_void;
+        let k_ptr = self.buffer_ptr(k_buffer)? as *const std::ffi::c_void;
+        let v_ptr = self.buffer_ptr(v_buffer)? as *const std::ffi::c_void;
+        let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
+
+        unsafe {
+            ffi::launch_fp8_flash_attention(
+                q_ptr,
+                k_ptr,
+                v_ptr,
+                out_ptr,
+                q_batch as i32,
+                q_seq_len as i32,
+                kv_seq_len as i32,
+                num_heads as i32,
+                num_kv_heads as i32,
+                head_dim as i32,
+                causal,
+                self.stream,
+            );
+        }
+
+        check_cuda_error().map_err(cuda_to_rullur_error)
+    }
+
+    fn execute_fp8_gemm_native(
+        &self,
+        op: &MicroOp,
+        buffers: &BufferMap,
+        trans_a: bool,
+        trans_b: bool,
+        m: usize,
+        n: usize,
+        k: usize,
+        alpha: f32,
+        beta: f32,
+        is_e4m3: bool,
+    ) -> RullurResult<()> {
+        if self.sm_version() < 90 {
+            return Err(RullurError::UnsupportedOp(
+                "CUDA FP8 GEMM requires compute capability 9.0+ (Hopper)".to_string(),
+            ));
+        }
+
+        let a_buffer = buffers[&op.inputs[0]];
+        let b_buffer = buffers[&op.inputs[1]];
+        let out_buffer = buffers[&op.outputs[0]];
+
+        let a_shape = self.buffer_shape(a_buffer)?;
+        let b_shape = self.buffer_shape(b_buffer)?;
+        let out_shape = self.buffer_shape(out_buffer)?;
+
+        let expected_fp8_dtype = if is_e4m3 { DataType::FP8E4M3 } else { DataType::FP8E5M2 };
+        if a_shape.dtype != expected_fp8_dtype || b_shape.dtype != expected_fp8_dtype {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA FP8 GEMM dtype mismatch: expected A={:?}, B={:?}, got A={:?}, B={:?}",
+                expected_fp8_dtype, expected_fp8_dtype, a_shape.dtype, b_shape.dtype
+            )));
+        }
+
+        if out_shape.dtype != DataType::F32 {
+            return Err(RullurError::UnsupportedOp(
+                "CUDA FP8 GEMM currently supports F32 output only".to_string(),
+            ));
+        }
+
+        let a_ptr = self.buffer_ptr(a_buffer)? as *const std::ffi::c_void;
+        let b_ptr = self.buffer_ptr(b_buffer)? as *const std::ffi::c_void;
+        let out_ptr = self.buffer_ptr(out_buffer)? as *mut std::ffi::c_void;
+
+        let a_type = if is_e4m3 { ffi::CUDA_R_8F_E4M3 } else { ffi::CUDA_R_8F_E5M2 };
+        let b_type = a_type;
+        let c_type = ffi::CUDA_R_32F;
+
+        let mut cublaslt_handle: ffi::CublasLtHandleT = std::ptr::null_mut();
+        unsafe {
+            let result = ffi::cublasLtCreate(&mut cublaslt_handle);
+            if result != ffi::CUBLAS_STATUS_SUCCESS {
+                return Err(RullurError::Cuda("Failed to create cuBLAS-Lt handle".to_string()));
+            }
+        }
+
+        let status = unsafe {
+            ffi::fp8_gemm_cublaslt(
+                cublaslt_handle,
+                trans_a,
+                trans_b,
+                m as i32,
+                n as i32,
+                k as i32,
+                alpha,
+                a_ptr,
+                a_type,
+                b_ptr,
+                b_type,
+                beta,
+                out_ptr,
+                c_type,
+                self.stream,
+            )
+        };
+
+        unsafe {
+            ffi::cublasLtDestroy(cublaslt_handle);
+        }
+
+        if status != ffi::CUBLAS_STATUS_SUCCESS {
+            return Err(RullurError::Cuda(format!(
+                "fp8_gemm_cublaslt failed with status {}",
+                status
+            )));
+        }
+
+        check_cuda_error().map_err(cuda_to_rullur_error)
     }
 }
 

@@ -18,7 +18,7 @@ pub use block_manager::{BlockAllocator, BlockId, BlockTable, RequestId};
 pub use cache::{PagedKVCache, CacheConfig};
 pub use scheduler::{ContinuousBatcher, Request, Batch, RequestState};
 pub use radix_cache::{RadixCache, RadixStats, TokenSeq};
-pub use chunked_prefill::{ChunkedPrefillScheduler, ChunkConfig};
+pub use chunked_prefill::{ChunkedBatch, ChunkedPrefillScheduler, ChunkedRequest, ChunkConfig};
 
 use rullur_core::Result;
 

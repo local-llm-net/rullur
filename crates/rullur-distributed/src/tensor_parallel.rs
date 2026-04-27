@@ -49,6 +49,8 @@ fn dispatch_gemm_f32(
     #[cfg(feature = "cuda")]
     {
         if matches!(device, Device::Cuda(_)) {
+            // TODO: When DistributedTensor carries a GPU buffer, extract the
+            // device pointer directly and call cuBLAS without this H<->D copy.
             return cuda_gemm_f32(a, b, c, alpha, beta, trans_a, trans_b);
         }
     }
@@ -252,7 +254,8 @@ impl ColumnParallelLinear {
         }
 
         let out_features_per_gpu = out_features / world_size;
-        let device = Device::Cpu; // TODO: Get from backend
+        // GPU-resident weights: place on this rank's CUDA device.
+        let device = Device::Cuda(backend.local_rank());
 
         // Create weight tensor [out_features_per_gpu, in_features]
         let weight_shape = TensorShape::new(vec![out_features_per_gpu, in_features], DataType::F32);
@@ -440,7 +443,8 @@ impl RowParallelLinear {
         }
 
         let in_features_per_gpu = in_features / world_size;
-        let device = Device::Cpu; // TODO: Get from backend
+        // GPU-resident weights: place on this rank's CUDA device.
+        let device = Device::Cuda(backend.local_rank());
 
         // Create weight tensor [out_features, in_features_per_gpu]
         let weight_shape = TensorShape::new(vec![out_features, in_features_per_gpu], DataType::F32);
@@ -618,7 +622,8 @@ impl ParallelEmbedding {
         let vocab_start_idx = rank * vocab_size_per_gpu;
         let vocab_end_idx = vocab_start_idx + vocab_size_per_gpu;
 
-        let device = Device::Cpu; // TODO: Get from backend
+        // GPU-resident weights: place on this rank's CUDA device.
+        let device = Device::Cuda(backend.local_rank());
 
         // Create embedding table [vocab_size_per_gpu, hidden_size]
         let weight_shape = TensorShape::new(vec![vocab_size_per_gpu, hidden_size], DataType::F32);

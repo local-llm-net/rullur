@@ -4,7 +4,7 @@
 //! to propose multiple tokens, which are then verified in parallel by the target model.
 //! This can achieve 2-3x speedup while maintaining identical output distribution.
 
-use crate::{InferenceSession, KVCache, SamplingStrategy};
+use crate::{InferenceSession, KVCache, PagedKVCache, SamplingStrategy, ServableModel};
 use rullur_core::{Result, RullurError};
 use std::sync::Arc;
 
@@ -219,6 +219,28 @@ impl SpeculativeGenerator {
         }
 
         Ok(tokens)
+    }
+
+    /// Generate with speculative decoding using ServableModel and PagedKVCache.
+    ///
+    /// This is the new integration path for the serving engine. The existing
+    /// `generate()` method is kept for backward compatibility with raw
+    /// InferenceSession usage.
+    pub fn generate_with_servable_model(
+        &mut self,
+        _target: &dyn ServableModel,
+        _draft: Option<&dyn ServableModel>,
+        _prompt: &[u32],
+        _max_new_tokens: usize,
+        _sampling_strategy: &SamplingStrategy,
+        _stop_tokens: &[u32],
+        _target_kv_cache: &PagedKVCache,
+        _draft_kv_cache: Option<&PagedKVCache>,
+    ) -> Result<Vec<u32>> {
+        // TODO: Implement full speculative decoding loop with PagedKVCache.
+        Err(RullurError::Backend(
+            "Speculative decoding with PagedKVCache not yet implemented".to_string(),
+        ))
     }
 
     /// Single speculation round

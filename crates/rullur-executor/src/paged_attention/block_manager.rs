@@ -245,6 +245,22 @@ impl BlockAllocator {
 
         Ok(())
     }
+
+    /// Free individual blocks by decrementing their reference counts.
+    /// Blocks with ref count reaching zero are returned to the free pool.
+    pub fn free_blocks(&self, blocks: &[BlockId]) {
+        let mut free_blocks = self.free_blocks.lock();
+        let mut ref_counts = self.ref_counts.lock();
+        for &block_id in blocks {
+            if let Some(count) = ref_counts.get_mut(&block_id) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    ref_counts.remove(&block_id);
+                    free_blocks.push_back(block_id);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

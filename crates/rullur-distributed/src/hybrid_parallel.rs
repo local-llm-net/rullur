@@ -208,6 +208,11 @@ impl HybridParallelManager {
         &self.groups
     }
 
+    /// Get the global rank of this process.
+    pub fn rank(&self) -> usize {
+        self.backend.rank()
+    }
+
     /// All-reduce across the tensor-parallel group containing this rank.
     pub async fn all_reduce_tensor_parallel(
         &self,
