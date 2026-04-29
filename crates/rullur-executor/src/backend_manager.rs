@@ -359,6 +359,10 @@ mod tests {
     }
 
     impl Backend for MockBackend {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
         fn execute_micro_op(
             &self,
             _op: &dyn MicroOpTrait,

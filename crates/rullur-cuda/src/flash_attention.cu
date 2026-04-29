@@ -18,7 +18,7 @@
 
 #define WARP_SIZE 32
 #define BLOCK_SIZE 128  // Optimal for A100
-#define HEAD_DIM 64     // Standard attention head dimension
+// HEAD_DIM is now a template parameter to support both 64 and 128
 
 // Error checking macro
 #define CUDA_CHECK(call) \
@@ -42,6 +42,7 @@
  * Each block processes BLOCK_SIZE query tokens for one head.
  * Uses tiling to process keys/values in chunks.
  */
+template <int HEAD_DIM>
 __global__ void flash_attention_forward_fp32(
     const float* __restrict__ Q,    // [batch, num_heads, seq_len, head_dim]
     const float* __restrict__ K,    // [batch, num_heads, seq_len, head_dim]
@@ -202,8 +203,10 @@ __global__ void flash_attention_forward_fp32(
 /**
  * Flash Attention Forward Kernel (FP16)
  *
- * Half-precision version for 2x speedup with tensor cores.
+ * Half-precision storage with FP32 computation for numerical stability.
+ * Loads/stores as __half; all accumulation in float.
  */
+template <int HEAD_DIM>
 __global__ void flash_attention_forward_fp16(
     const __half* __restrict__ Q,
     const __half* __restrict__ K,
@@ -216,11 +219,139 @@ __global__ void flash_attention_forward_fp16(
     const float scale,
     const bool causal
 ) {
-    // Similar structure but using __half and wmma for tensor cores
-    // This would be more complex with tensor core intrinsics
-    // For now, convert to FP32, compute, convert back
+    __shared__ float Q_block[BLOCK_SIZE][HEAD_DIM];
+    __shared__ float K_block[BLOCK_SIZE][HEAD_DIM];
+    __shared__ float V_block[BLOCK_SIZE][HEAD_DIM];
+    __shared__ float scores[BLOCK_SIZE][BLOCK_SIZE];
 
-    // TODO: Implement with nvcuda::wmma for full tensor core utilization
+    const int batch_idx = blockIdx.y;
+    const int head_idx = blockIdx.x;
+    const int q_block_idx = blockIdx.z;
+    const int tid = threadIdx.x;
+
+    const int batch_head_offset = (batch_idx * num_heads + head_idx) * seq_len * head_dim;
+    const int q_start = q_block_idx * BLOCK_SIZE;
+    const int q_end = min(q_start + BLOCK_SIZE, seq_len);
+    const int num_q = q_end - q_start;
+
+    float O_local[HEAD_DIM];
+    float m_prev = -INFINITY;
+    float l_prev = 0.0f;
+
+    #pragma unroll
+    for (int i = 0; i < HEAD_DIM; i++) {
+        O_local[i] = 0.0f;
+    }
+
+    // Load Q block: __half -> float
+    if (tid < num_q) {
+        const int q_idx = q_start + tid;
+        const __half* Q_ptr = Q + batch_head_offset + q_idx * head_dim;
+
+        #pragma unroll
+        for (int i = 0; i < HEAD_DIM; i++) {
+            Q_block[tid][i] = __half2float(Q_ptr[i]);
+        }
+    }
+    __syncthreads();
+
+    const int num_kv_blocks = (seq_len + BLOCK_SIZE - 1) / BLOCK_SIZE;
+
+    for (int kv_block_idx = 0; kv_block_idx < num_kv_blocks; kv_block_idx++) {
+        const int kv_start = kv_block_idx * BLOCK_SIZE;
+        const int kv_end = min(kv_start + BLOCK_SIZE, seq_len);
+        const int num_kv = kv_end - kv_start;
+
+        // Load K, V blocks: __half -> float
+        if (tid < num_kv) {
+            const int kv_idx = kv_start + tid;
+            const __half* K_ptr = K + batch_head_offset + kv_idx * head_dim;
+            const __half* V_ptr = V + batch_head_offset + kv_idx * head_dim;
+
+            #pragma unroll
+            for (int i = 0; i < HEAD_DIM; i++) {
+                K_block[tid][i] = __half2float(K_ptr[i]);
+                V_block[tid][i] = __half2float(V_ptr[i]);
+            }
+        }
+        __syncthreads();
+
+        // Compute attention scores: S = Q @ K^T
+        if (tid < num_q) {
+            for (int k = 0; k < num_kv; k++) {
+                float score = 0.0f;
+
+                #pragma unroll
+                for (int d = 0; d < HEAD_DIM; d++) {
+                    score += Q_block[tid][d] * K_block[k][d];
+                }
+
+                score *= scale;
+
+                if (causal) {
+                    const int q_pos = q_start + tid;
+                    const int k_pos = kv_start + k;
+                    if (k_pos > q_pos) {
+                        score = -INFINITY;
+                    }
+                }
+
+                scores[tid][k] = score;
+            }
+        }
+        __syncthreads();
+
+        // Online softmax and attention computation
+        if (tid < num_q) {
+            float m_curr = -INFINITY;
+            for (int k = 0; k < num_kv; k++) {
+                m_curr = fmaxf(m_curr, scores[tid][k]);
+            }
+
+            float l_curr = 0.0f;
+            for (int k = 0; k < num_kv; k++) {
+                scores[tid][k] = expf(scores[tid][k] - m_curr);
+                l_curr += scores[tid][k];
+            }
+
+            const float m_new = fmaxf(m_prev, m_curr);
+            const float exp_m_prev = expf(m_prev - m_new);
+            const float exp_m_curr = expf(m_curr - m_new);
+            const float l_new = exp_m_prev * l_prev + exp_m_curr * l_curr;
+
+            const float scale_prev = exp_m_prev * l_prev / l_new;
+            const float scale_curr = exp_m_curr / l_new;
+
+            #pragma unroll
+            for (int d = 0; d < HEAD_DIM; d++) {
+                O_local[d] = scale_prev * O_local[d];
+            }
+
+            for (int k = 0; k < num_kv; k++) {
+                const float weight = scale_curr * scores[tid][k];
+
+                #pragma unroll
+                for (int d = 0; d < HEAD_DIM; d++) {
+                    O_local[d] += weight * V_block[k][d];
+                }
+            }
+
+            m_prev = m_new;
+            l_prev = l_new;
+        }
+        __syncthreads();
+    }
+
+    // Write output: float -> __half
+    if (tid < num_q) {
+        const int q_idx = q_start + tid;
+        __half* O_ptr = O + batch_head_offset + q_idx * head_dim;
+
+        #pragma unroll
+        for (int d = 0; d < HEAD_DIM; d++) {
+            O_ptr[d] = __float2half(O_local[d]);
+        }
+    }
 }
 
 /**
@@ -249,11 +380,21 @@ void launch_flash_attention_fp32(
     dim3 grid(num_heads, batch_size, num_q_blocks);
     dim3 block(BLOCK_SIZE);
 
-    flash_attention_forward_fp32<<<grid, block, 0, stream>>>(
-        Q, K, V, O,
-        batch_size, num_heads, seq_len, head_dim,
-        scale, causal
-    );
+    if (head_dim == 64) {
+        flash_attention_forward_fp32<64><<<grid, block, 0, stream>>>(
+            Q, K, V, O,
+            batch_size, num_heads, seq_len, head_dim,
+            scale, causal
+        );
+    } else if (head_dim == 128) {
+        flash_attention_forward_fp32<128><<<grid, block, 0, stream>>>(
+            Q, K, V, O,
+            batch_size, num_heads, seq_len, head_dim,
+            scale, causal
+        );
+    } else {
+        fprintf(stderr, "flash_attention_forward_fp32: unsupported head_dim=%d\n", head_dim);
+    }
 
     CUDA_CHECK(cudaGetLastError());
 }
@@ -279,14 +420,27 @@ void launch_flash_attention_fp16(
     dim3 grid(num_heads, batch_size, num_q_blocks);
     dim3 block(BLOCK_SIZE);
 
-    flash_attention_forward_fp16<<<grid, block, 0, stream>>>(
-        reinterpret_cast<const __half*>(Q),
-        reinterpret_cast<const __half*>(K),
-        reinterpret_cast<const __half*>(V),
-        reinterpret_cast<__half*>(O),
-        batch_size, num_heads, seq_len, head_dim,
-        scale, causal
-    );
+    if (head_dim == 64) {
+        flash_attention_forward_fp16<64><<<grid, block, 0, stream>>>(
+            reinterpret_cast<const __half*>(Q),
+            reinterpret_cast<const __half*>(K),
+            reinterpret_cast<const __half*>(V),
+            reinterpret_cast<__half*>(O),
+            batch_size, num_heads, seq_len, head_dim,
+            scale, causal
+        );
+    } else if (head_dim == 128) {
+        flash_attention_forward_fp16<128><<<grid, block, 0, stream>>>(
+            reinterpret_cast<const __half*>(Q),
+            reinterpret_cast<const __half*>(K),
+            reinterpret_cast<const __half*>(V),
+            reinterpret_cast<__half*>(O),
+            batch_size, num_heads, seq_len, head_dim,
+            scale, causal
+        );
+    } else {
+        fprintf(stderr, "flash_attention_forward_fp16: unsupported head_dim=%d\n", head_dim);
+    }
 
     CUDA_CHECK(cudaGetLastError());
 }

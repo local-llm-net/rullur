@@ -303,16 +303,98 @@ impl PipelineStage {
     fn self_attention(
         &self,
         input: &[f32],
-        _weights: &LayerWeights,
+        weights: &LayerWeights,
         output: &mut [f32],
         batch_size: usize,
         seq_len: usize,
     ) {
         let hidden_dim = self.hidden_dim;
-        for b in 0..(batch_size * seq_len) {
-            let offset = b * hidden_dim;
+        let num_heads = self.num_heads;
+        let head_dim = hidden_dim / num_heads;
+        let scale = 1.0 / (head_dim as f32).sqrt();
+        let num_tokens = batch_size * seq_len;
+
+        // Project to Q, K, V
+        let mut qkv = vec![0.0f32; num_tokens * 3 * hidden_dim];
+        for t in 0..num_tokens {
+            let in_off = t * hidden_dim;
+            let out_off = t * 3 * hidden_dim;
+            for j in 0..(3 * hidden_dim) {
+                let mut sum = 0.0f32;
+                for d in 0..hidden_dim {
+                    sum += input[in_off + d] * weights.qkv_weight[d * 3 * hidden_dim + j];
+                }
+                qkv[out_off + j] = sum;
+            }
+        }
+
+        // Compute attention per head
+        let mut attn_out = vec![0.0f32; num_tokens * hidden_dim];
+        for b in 0..batch_size {
+            for h in 0..num_heads {
+                // Extract Q, K, V for this head and batch
+                let mut q = vec![0.0f32; seq_len * head_dim];
+                let mut k = vec![0.0f32; seq_len * head_dim];
+                let mut v = vec![0.0f32; seq_len * head_dim];
+                for s in 0..seq_len {
+                    let token_idx = b * seq_len + s;
+                    let qkv_off = token_idx * 3 * hidden_dim + h * head_dim;
+                    for d in 0..head_dim {
+                        q[s * head_dim + d] = qkv[qkv_off + d];
+                        k[s * head_dim + d] = qkv[qkv_off + hidden_dim + d];
+                        v[s * head_dim + d] = qkv[qkv_off + 2 * hidden_dim + d];
+                    }
+                }
+
+                // Attention scores and softmax for each query position
+                for q_pos in 0..seq_len {
+                    let mut scores = vec![0.0f32; seq_len];
+                    for k_pos in 0..seq_len {
+                        let mut dot = 0.0f32;
+                        for d in 0..head_dim {
+                            dot += q[q_pos * head_dim + d] * k[k_pos * head_dim + d];
+                        }
+                        scores[k_pos] = dot * scale;
+                    }
+
+                    // Causal mask: future positions get -inf
+                    for k_pos in (q_pos + 1)..seq_len {
+                        scores[k_pos] = f32::NEG_INFINITY;
+                    }
+
+                    // Softmax
+                    let max_score = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    let mut sum_exp = 0.0f32;
+                    for s in 0..=q_pos {
+                        sum_exp += (scores[s] - max_score).exp();
+                    }
+                    for s in 0..=q_pos {
+                        scores[s] = (scores[s] - max_score).exp() / sum_exp;
+                    }
+
+                    // Weighted sum of values
+                    let token_idx = b * seq_len + q_pos;
+                    let out_off = token_idx * hidden_dim + h * head_dim;
+                    for d in 0..head_dim {
+                        let mut sum = 0.0f32;
+                        for s in 0..=q_pos {
+                            sum += scores[s] * v[s * head_dim + d];
+                        }
+                        attn_out[out_off + d] = sum;
+                    }
+                }
+            }
+        }
+
+        // Output projection
+        for t in 0..num_tokens {
+            let in_off = t * hidden_dim;
             for d in 0..hidden_dim {
-                output[offset + d] = input[offset + d] * 0.5;
+                let mut sum = 0.0f32;
+                for j in 0..hidden_dim {
+                    sum += attn_out[in_off + j] * weights.out_proj_weight[j * hidden_dim + d];
+                }
+                output[in_off + d] = sum;
             }
         }
     }
@@ -338,7 +420,7 @@ impl PipelineStage {
             for i in 0..intermediate_dim {
                 let mut sum_gate = 0.0f32;
                 let mut sum_up = 0.0f32;
-                for d in 0..hidden_dim.min(4) {
+                for d in 0..hidden_dim {
                     sum_gate += input[in_offset + d] * weights.gate_weight[d * intermediate_dim + i];
                     sum_up += input[in_offset + d] * weights.up_weight[d * intermediate_dim + i];
                 }
@@ -354,7 +436,7 @@ impl PipelineStage {
 
             for d in 0..hidden_dim {
                 let mut sum = 0.0f32;
-                for i in 0..intermediate_dim.min(4) {
+                for i in 0..intermediate_dim {
                     sum += gate[mid_offset + i] * weights.down_weight[i * hidden_dim + d];
                 }
                 output[in_offset + d] = sum;

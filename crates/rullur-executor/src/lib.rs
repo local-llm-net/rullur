@@ -25,7 +25,11 @@ pub mod multimodal;
 pub mod structured_gen;
 pub mod paged_attention;
 pub mod structured_generation;
+pub mod grammar;
+pub mod dfa_engine;
+pub mod disaggregated;
 pub mod serving_engine;
+pub mod mamba;
 
 pub use executor::Executor;
 pub use session::{InferenceSession, AttentionOpInfo, AttentionType, DecodeSnapshot};

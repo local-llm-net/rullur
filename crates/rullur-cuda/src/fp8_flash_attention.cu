@@ -11,8 +11,9 @@
 
 #define WARP_SIZE 32
 #define BLOCK_SIZE 128
-#define HEAD_DIM 64
+#define MAX_HEAD_DIM 128
 
+template <int HEAD_DIM>
 __global__ void fp8_flash_attention_kernel(
     const __nv_fp8_e4m3* __restrict__ Q,
     const __nv_fp8_e4m3* __restrict__ K,
@@ -124,15 +125,29 @@ void launch_fp8_flash_attention(
     dim3 grid(q_seq_len, num_q_heads, batch_size);
     dim3 block(1);
 
-    fp8_flash_attention_kernel<<<grid, block, 0, stream>>>(
-        reinterpret_cast<const __nv_fp8_e4m3*>(Q),
-        reinterpret_cast<const __nv_fp8_e4m3*>(K),
-        reinterpret_cast<const __nv_fp8_e4m3*>(V),
-        O,
-        batch_size, q_seq_len, kv_seq_len,
-        num_q_heads, num_kv_heads, head_dim,
-        causal
-    );
+    if (head_dim == 64) {
+        fp8_flash_attention_kernel<64><<<grid, block, 0, stream>>>(
+            reinterpret_cast<const __nv_fp8_e4m3*>(Q),
+            reinterpret_cast<const __nv_fp8_e4m3*>(K),
+            reinterpret_cast<const __nv_fp8_e4m3*>(V),
+            O,
+            batch_size, q_seq_len, kv_seq_len,
+            num_q_heads, num_kv_heads, head_dim,
+            causal
+        );
+    } else if (head_dim == 128) {
+        fp8_flash_attention_kernel<128><<<grid, block, 0, stream>>>(
+            reinterpret_cast<const __nv_fp8_e4m3*>(Q),
+            reinterpret_cast<const __nv_fp8_e4m3*>(K),
+            reinterpret_cast<const __nv_fp8_e4m3*>(V),
+            O,
+            batch_size, q_seq_len, kv_seq_len,
+            num_q_heads, num_kv_heads, head_dim,
+            causal
+        );
+    } else {
+        fprintf(stderr, "launch_fp8_flash_attention: unsupported head_dim=%d\n", head_dim);
+    }
 }
 
 } // extern "C"

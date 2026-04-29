@@ -199,7 +199,15 @@ impl ContinuousBatcher {
         }
 
         // Try to add new requests from waiting queue
+        // Sort by prefix_len descending so cache-hit requests are scheduled first
         let mut waiting = self.waiting.lock();
+        {
+            let mut waiting_vec: Vec<Request> = waiting.drain(..).collect();
+            waiting_vec.sort_by(|a, b| b.prefix_len.cmp(&a.prefix_len));
+            for req in waiting_vec {
+                waiting.push_back(req);
+            }
+        }
 
         while !waiting.is_empty() {
             let request = waiting.front().unwrap();
@@ -381,6 +389,7 @@ mod tests {
             head_dim: 64,
             dtype: rullur_core::DataType::F32,
             turboquant_config: None,
+            fp8_kv_cache: false,
         };
 
         let allocator = Arc::new(BlockAllocator::new(config.block_size, config.num_blocks));
@@ -473,6 +482,7 @@ mod tests {
                         head_dim: 64,
                         dtype: rullur_core::DataType::F32,
                         turboquant_config: None,
+                        fp8_kv_cache: false,
                     },
                     Arc::new(BlockAllocator::new(16, 100)),
                 )

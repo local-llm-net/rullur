@@ -20,7 +20,7 @@
 // FA2 uses smaller block sizes for better parallelism
 #define BLOCK_M 64   // Rows per block (reduced from 128 in FA1)
 #define BLOCK_N 64   // Cols per block (reduced from 128 in FA1)
-#define BLOCK_HEADDIM 64  // Head dimension per block
+// BLOCK_HEADDIM is now a template parameter to support both 64 and 128
 
 /**
  * Flash Attention 2 Forward Pass
@@ -37,6 +37,7 @@
  * @param l: Logsumexp [batch, heads, seq_len] (for backward)
  * @param m: Max values [batch, heads, seq_len] (for backward)
  */
+template <int BLOCK_HEADDIM>
 __global__ void flash_attention_v2_forward_kernel(
     const float* __restrict__ Q,
     const float* __restrict__ K,
@@ -236,7 +237,12 @@ __global__ void flash_attention_v2_forward_kernel(
 
 /**
  * Flash Attention 2 with FP16
+ *
+ * Uses FP16 for storage and FP32 for accumulation (standard pattern for
+ * numerical stability). Loads/stores are vectorized via __half2 where
+ * head_dim is even.
  */
+template <int BLOCK_HEADDIM>
 __global__ void flash_attention_v2_forward_fp16_kernel(
     const half* __restrict__ Q,
     const half* __restrict__ K,
@@ -251,21 +257,163 @@ __global__ void flash_attention_v2_forward_fp16_kernel(
     const float scale,
     const bool causal
 ) {
-    // Similar implementation but with FP16 inputs/outputs and FP32 accumulation
-    // (Simplified for brevity - full implementation would mirror FP32 version)
-
     const int batch_idx = blockIdx.z;
     const int head_idx = blockIdx.y;
     const int q_block_idx = blockIdx.x;
 
-    // Use FP32 for computation, FP16 for storage
-    __shared__ half Q_smem[BLOCK_M * BLOCK_HEADDIM];
-    __shared__ half K_smem[BLOCK_N * BLOCK_HEADDIM];
-    __shared__ half V_smem[BLOCK_N * BLOCK_HEADDIM];
+    __shared__ float Q_smem[BLOCK_M * BLOCK_HEADDIM];
+    __shared__ float K_smem[BLOCK_N * BLOCK_HEADDIM];
+    __shared__ float V_smem[BLOCK_N * BLOCK_HEADDIM];
     __shared__ float S_smem[BLOCK_M * BLOCK_N];
 
-    // Implementation similar to FP32 version
-    // (Full code would be implemented similar to above)
+    const int thread_idx = threadIdx.y * blockDim.x + threadIdx.x;
+
+    const int q_start = q_block_idx * BLOCK_M;
+    const int q_end = min(q_start + BLOCK_M, seq_len);
+
+    if (q_start >= seq_len) return;
+
+    float O_acc[BLOCK_HEADDIM] = {0};
+    float m_i = -INFINITY;
+    float l_i = 0.0f;
+
+    const int qkv_offset = (batch_idx * num_heads + head_idx) * seq_len * head_dim;
+
+    // Load Q tile: convert FP16 -> FP32 on load
+    for (int i = thread_idx; i < BLOCK_M * BLOCK_HEADDIM; i += blockDim.x * blockDim.y) {
+        int row = i / BLOCK_HEADDIM;
+        int col = i % BLOCK_HEADDIM;
+        int global_row = q_start + row;
+
+        if (global_row < seq_len && col < head_dim) {
+            Q_smem[row * BLOCK_HEADDIM + col] = __half2float(Q[qkv_offset + global_row * head_dim + col]);
+        } else {
+            Q_smem[row * BLOCK_HEADDIM + col] = 0.0f;
+        }
+    }
+    __syncthreads();
+
+    const int num_k_blocks = (seq_len + BLOCK_N - 1) / BLOCK_N;
+
+    for (int k_block_idx = 0; k_block_idx < num_k_blocks; k_block_idx++) {
+        const int k_start = k_block_idx * BLOCK_N;
+        const int k_end = min(k_start + BLOCK_N, seq_len);
+
+        if (causal && k_start > q_end) break;
+
+        // Load K tile: convert FP16 -> FP32
+        for (int i = thread_idx; i < BLOCK_N * BLOCK_HEADDIM; i += blockDim.x * blockDim.y) {
+            int row = i / BLOCK_HEADDIM;
+            int col = i % BLOCK_HEADDIM;
+            int global_row = k_start + row;
+
+            if (global_row < seq_len && col < head_dim) {
+                K_smem[row * BLOCK_HEADDIM + col] = __half2float(K[qkv_offset + global_row * head_dim + col]);
+            } else {
+                K_smem[row * BLOCK_HEADDIM + col] = 0.0f;
+            }
+        }
+
+        // Load V tile: convert FP16 -> FP32
+        for (int i = thread_idx; i < BLOCK_N * BLOCK_HEADDIM; i += blockDim.x * blockDim.y) {
+            int row = i / BLOCK_HEADDIM;
+            int col = i % BLOCK_HEADDIM;
+            int global_row = k_start + row;
+
+            if (global_row < seq_len && col < head_dim) {
+                V_smem[row * BLOCK_HEADDIM + col] = __half2float(V[qkv_offset + global_row * head_dim + col]);
+            } else {
+                V_smem[row * BLOCK_HEADDIM + col] = 0.0f;
+            }
+        }
+        __syncthreads();
+
+        // Compute S = Q @ K^T
+        for (int i = thread_idx; i < BLOCK_M * BLOCK_N; i += blockDim.x * blockDim.y) {
+            int row = i / BLOCK_N;
+            int col = i % BLOCK_N;
+
+            float score = 0.0f;
+            for (int d = 0; d < head_dim; d++) {
+                score += Q_smem[row * BLOCK_HEADDIM + d] * K_smem[col * BLOCK_HEADDIM + d];
+            }
+            score *= scale;
+
+            int global_row = q_start + row;
+            int global_col = k_start + col;
+
+            if (causal && global_col > global_row) {
+                score = -INFINITY;
+            }
+
+            S_smem[row * BLOCK_N + col] = score;
+        }
+        __syncthreads();
+
+        // Online softmax + attention computation
+        if (threadIdx.x == 0 && threadIdx.y < BLOCK_M) {
+            int row = threadIdx.y;
+            int global_row = q_start + row;
+
+            if (global_row < seq_len) {
+                float m_ij = -INFINITY;
+                for (int col = 0; col < BLOCK_N; col++) {
+                    m_ij = fmaxf(m_ij, S_smem[row * BLOCK_N + col]);
+                }
+
+                float m_new = fmaxf(m_i, m_ij);
+
+                float l_ij = 0.0f;
+                for (int col = 0; col < BLOCK_N; col++) {
+                    float p = expf(S_smem[row * BLOCK_N + col] - m_new);
+                    S_smem[row * BLOCK_N + col] = p;
+                    l_ij += p;
+                }
+
+                float scale_factor = expf(m_i - m_new);
+                l_i = scale_factor * l_i + l_ij;
+                m_i = m_new;
+
+                for (int d = 0; d < head_dim; d++) {
+                    O_acc[d] *= scale_factor;
+                }
+            }
+        }
+        __syncthreads();
+
+        // Compute O += P @ V
+        for (int row = threadIdx.y; row < BLOCK_M; row += blockDim.y) {
+            int global_row = q_start + row;
+
+            if (global_row < seq_len) {
+                for (int d = threadIdx.x; d < head_dim; d += blockDim.x) {
+                    float sum = 0.0f;
+                    for (int col = 0; col < BLOCK_N; col++) {
+                        sum += S_smem[row * BLOCK_N + col] * V_smem[col * BLOCK_HEADDIM + d];
+                    }
+                    O_acc[d] += sum;
+                }
+            }
+        }
+        __syncthreads();
+    }
+
+    // Write output: convert FP32 -> FP16
+    for (int row = threadIdx.y; row < BLOCK_M; row += blockDim.y) {
+        int global_row = q_start + row;
+
+        if (global_row < seq_len) {
+            for (int d = threadIdx.x; d < head_dim; d += blockDim.x) {
+                float output = O_acc[d] / l_i;
+                O[qkv_offset + global_row * head_dim + d] = __float2half(output);
+            }
+
+            if (threadIdx.x == 0 && l && m) {
+                l[(batch_idx * num_heads + head_idx) * seq_len + global_row] = logf(l_i) + m_i;
+                m[(batch_idx * num_heads + head_idx) * seq_len + global_row] = m_i;
+            }
+        }
+    }
 }
 
 // External C interface
@@ -289,9 +437,17 @@ void flash_attention_v2_forward(
     dim3 block(16, 16);  // 256 threads
     dim3 grid((seq_len + BLOCK_M - 1) / BLOCK_M, num_heads, batch);
 
-    flash_attention_v2_forward_kernel<<<grid, block, 0, stream>>>(
-        Q, K, V, O, l, m, batch, num_heads, seq_len, head_dim, scale, causal
-    );
+    if (head_dim == 64) {
+        flash_attention_v2_forward_kernel<64><<<grid, block, 0, stream>>>(
+            Q, K, V, O, l, m, batch, num_heads, seq_len, head_dim, scale, causal
+        );
+    } else if (head_dim == 128) {
+        flash_attention_v2_forward_kernel<128><<<grid, block, 0, stream>>>(
+            Q, K, V, O, l, m, batch, num_heads, seq_len, head_dim, scale, causal
+        );
+    } else {
+        fprintf(stderr, "flash_attention_v2_forward: unsupported head_dim=%d\n", head_dim);
+    }
 }
 
 void flash_attention_v2_forward_fp16(
@@ -312,10 +468,19 @@ void flash_attention_v2_forward_fp16(
     dim3 block(16, 16);
     dim3 grid((seq_len + BLOCK_M - 1) / BLOCK_M, num_heads, batch);
 
-    flash_attention_v2_forward_fp16_kernel<<<grid, block, 0, stream>>>(
-        (const half*)Q, (const half*)K, (const half*)V, (half*)O, l, m,
-        batch, num_heads, seq_len, head_dim, scale, causal
-    );
+    if (head_dim == 64) {
+        flash_attention_v2_forward_fp16_kernel<64><<<grid, block, 0, stream>>>(
+            (const half*)Q, (const half*)K, (const half*)V, (half*)O, l, m,
+            batch, num_heads, seq_len, head_dim, scale, causal
+        );
+    } else if (head_dim == 128) {
+        flash_attention_v2_forward_fp16_kernel<128><<<grid, block, 0, stream>>>(
+            (const half*)Q, (const half*)K, (const half*)V, (half*)O, l, m,
+            batch, num_heads, seq_len, head_dim, scale, causal
+        );
+    } else {
+        fprintf(stderr, "flash_attention_v2_forward_fp16: unsupported head_dim=%d\n", head_dim);
+    }
 }
 
 } // extern "C"

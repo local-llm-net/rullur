@@ -191,7 +191,7 @@ __global__ void paged_attention_fp32_kernel(
     }
 }
 
-/// Paged Attention Kernel (FP16) - stub
+/// Paged Attention Kernel (FP16) - FP32 accumulation for numerical stability
 __global__ void paged_attention_fp16_kernel(
     half* __restrict__ output,
     const half* __restrict__ query,
@@ -206,7 +206,146 @@ __global__ void paged_attention_fp16_kernel(
     const int max_num_blocks_per_seq,
     const float scale
 ) {
-    // Fallback: not fully implemented in v1
+    const int batch_idx = blockIdx.x;
+    const int head_idx = blockIdx.y;
+    const int seq_len = seq_lens[batch_idx];
+
+    if (seq_len == 0) return;
+
+    __shared__ float qk_max[NUM_WARPS];
+    __shared__ float exp_sum[NUM_WARPS];
+    __shared__ float out_shared[BLOCK_THREADS];
+
+    const int warp_id = threadIdx.x / WARP_SIZE;
+    const int lane_id = threadIdx.x % WARP_SIZE;
+
+    const int query_offset = (batch_idx * num_heads + head_idx) * head_dim;
+
+    const int layer_offset = layer_idx * num_blocks * BLOCK_SIZE * num_heads * head_dim;
+
+    float thread_max = -INFINITY;
+
+    for (int token_idx = threadIdx.x; token_idx < seq_len; token_idx += BLOCK_THREADS) {
+        const int block_idx = token_idx / BLOCK_SIZE;
+        const int block_offset = token_idx % BLOCK_SIZE;
+        const int physical_block = block_tables[batch_idx * max_num_blocks_per_seq + block_idx];
+
+        const int key_offset = layer_offset
+            + physical_block * BLOCK_SIZE * num_heads * head_dim
+            + block_offset * num_heads * head_dim
+            + head_idx * head_dim;
+
+        const half* k_ptr = key_cache + key_offset;
+
+        float qk = 0.0f;
+        for (int d = 0; d < head_dim; ++d) {
+            qk += __half2float(query[query_offset + d]) * __half2float(k_ptr[d]);
+        }
+        qk *= scale;
+
+        thread_max = fmaxf(thread_max, qk);
+    }
+
+    for (int offset = WARP_SIZE / 2; offset > 0; offset /= 2) {
+        thread_max = fmaxf(thread_max, __shfl_down_sync(0xffffffff, thread_max, offset));
+    }
+
+    if (lane_id == 0) {
+        qk_max[warp_id] = thread_max;
+    }
+    __syncthreads();
+
+    if (threadIdx.x < NUM_WARPS) {
+        thread_max = qk_max[threadIdx.x];
+    }
+    __syncthreads();
+
+    if (threadIdx.x == 0) {
+        float global_max = thread_max;
+        for (int i = 1; i < NUM_WARPS; ++i) {
+            global_max = fmaxf(global_max, qk_max[i]);
+        }
+        qk_max[0] = global_max;
+    }
+    __syncthreads();
+
+    const float qk_max_val = qk_max[0];
+
+    float thread_sum = 0.0f;
+
+    for (int token_idx = threadIdx.x; token_idx < seq_len; token_idx += BLOCK_THREADS) {
+        const int block_idx = token_idx / BLOCK_SIZE;
+        const int block_offset = token_idx % BLOCK_SIZE;
+        const int physical_block = block_tables[batch_idx * max_num_blocks_per_seq + block_idx];
+
+        const int key_offset = layer_offset
+            + physical_block * BLOCK_SIZE * num_heads * head_dim
+            + block_offset * num_heads * head_dim
+            + head_idx * head_dim;
+
+        const half* k_ptr = key_cache + key_offset;
+
+        float qk = 0.0f;
+        for (int d = 0; d < head_dim; ++d) {
+            qk += __half2float(query[query_offset + d]) * __half2float(k_ptr[d]);
+        }
+        qk *= scale;
+
+        const float exp_qk = expf(qk - qk_max_val);
+        thread_sum += exp_qk;
+
+        out_shared[threadIdx.x] = exp_qk;
+    }
+
+    for (int offset = WARP_SIZE / 2; offset > 0; offset /= 2) {
+        thread_sum += __shfl_down_sync(0xffffffff, thread_sum, offset);
+    }
+
+    if (lane_id == 0) {
+        exp_sum[warp_id] = thread_sum;
+    }
+    __syncthreads();
+
+    if (threadIdx.x == 0) {
+        float global_sum = 0.0f;
+        for (int i = 0; i < NUM_WARPS; ++i) {
+            global_sum += exp_sum[i];
+        }
+        exp_sum[0] = global_sum;
+    }
+    __syncthreads();
+
+    const float exp_sum_val = exp_sum[0];
+
+    for (int d = 0; d < head_dim; ++d) {
+        float thread_out = 0.0f;
+
+        for (int token_idx = threadIdx.x; token_idx < seq_len; token_idx += BLOCK_THREADS) {
+            const int block_idx = token_idx / BLOCK_SIZE;
+            const int block_offset = token_idx % BLOCK_SIZE;
+            const int physical_block = block_tables[batch_idx * max_num_blocks_per_seq + block_idx];
+
+            const float attn_weight = out_shared[threadIdx.x] / exp_sum_val;
+
+            const int value_offset = layer_offset
+                + physical_block * BLOCK_SIZE * num_heads * head_dim
+                + block_offset * num_heads * head_dim
+                + head_idx * head_dim;
+
+            const half* v_ptr = value_cache + value_offset;
+
+            thread_out += attn_weight * __half2float(v_ptr[d]);
+        }
+
+        for (int offset = WARP_SIZE / 2; offset > 0; offset /= 2) {
+            thread_out += __shfl_down_sync(0xffffffff, thread_out, offset);
+        }
+
+        if (threadIdx.x == 0) {
+            const int out_offset = (batch_idx * num_heads + head_idx) * head_dim + d;
+            output[out_offset] = __float2half(thread_out);
+        }
+    }
 }
 
 // ============================================================================

@@ -286,22 +286,34 @@ mod tests {
         let config = ParallelConfig::new(2, 2, 2, 8);
         let groups = HybridProcessGroups::from_config(&config);
 
-        // TP groups: 4 groups of 2
+        // TP groups: 4 groups of 2 (one per stage, dp_replica)
         assert_eq!(groups.tensor_parallel.len(), 4);
-        // PP groups: 4 groups of 2
+        // PP groups: 4 groups of 2 (one per tp_rank, dp_replica)
         assert_eq!(groups.pipeline_parallel.len(), 4);
-        // DP groups: 4 groups of 2
+        // DP groups: 4 groups of 2 (one per stage, tp_rank)
         assert_eq!(groups.data_parallel.len(), 4);
 
-        // Rank 0 should be in TP group with rank 1
+        // Layout formula: rank = stage * tp * dp + t * dp + replica
+        // For TP=2, PP=2, DP=2:
+        //   stage=0,t=0,rep=0 -> 0    stage=0,t=0,rep=1 -> 1
+        //   stage=0,t=1,rep=0 -> 2    stage=0,t=1,rep=1 -> 3
+        //   stage=1,t=0,rep=0 -> 4    stage=1,t=0,rep=1 -> 5
+        //   stage=1,t=1,rep=0 -> 6    stage=1,t=1,rep=1 -> 7
+        //
+        // Rank 0 is in TP group [0, 2] (same stage=0, same replica=0)
         let tp0 = groups.tp_group_for_rank(0).unwrap();
         assert!(tp0.ranks.contains(&0));
-        assert!(tp0.ranks.contains(&1));
+        assert!(tp0.ranks.contains(&2));
 
-        // Rank 0 should be in PP group with rank 2
+        // Rank 0 is in PP group [0, 4] (same tp_rank=0, same replica=0)
         let pp0 = groups.pp_group_for_rank(0).unwrap();
         assert!(pp0.ranks.contains(&0));
-        assert!(pp0.ranks.contains(&2));
+        assert!(pp0.ranks.contains(&4));
+
+        // Rank 0 is in DP group [0, 1] (same stage=0, same tp_rank=0)
+        let dp0 = groups.dp_group_for_rank(0).unwrap();
+        assert!(dp0.ranks.contains(&0));
+        assert!(dp0.ranks.contains(&1));
     }
 
     #[tokio::test]

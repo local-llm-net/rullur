@@ -737,6 +737,77 @@ impl ServableModel for SessionBackedModel {
         }
     }
 
+    fn forward_decode(
+        &self,
+        input_ids: &Array2<u32>,
+        positions: &Array2<u32>,
+        kv_cache: &PagedKVCache,
+        block_tables: &[Vec<usize>],
+        seq_lens: &[usize],
+        request_ids: &[rullur_executor::paged_attention::block_manager::RequestId],
+    ) -> rullur_core::Result<Array2<f32>> {
+        let batch_size = input_ids.shape()[0];
+        let seq_len = input_ids.shape()[1];
+        let total_seq_len = seq_lens.get(0).copied().unwrap_or(seq_len);
+
+        // Set input token IDs
+        let input_bytes: Vec<u8> = input_ids
+            .iter()
+            .flat_map(|&id| id.to_le_bytes())
+            .collect();
+        self.session
+            .set_input(0, &input_bytes)
+            .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to set input_ids: {}", e)))?;
+
+        // Set position IDs if the graph has a second input
+        if self.session.input_ids().len() > 1 {
+            let pos_bytes: Vec<u8> = positions
+                .iter()
+                .flat_map(|&p| p.to_le_bytes())
+                .collect();
+            self.session
+                .set_input(1, &pos_bytes)
+                .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to set positions: {}", e)))?;
+        }
+
+        // Decode: GPU KV cache handled automatically by CudaBackend
+        let start_pos = total_seq_len.saturating_sub(1);
+        self.session.set_rope_start_pos(start_pos);
+        self.session.set_attention_seq_len(total_seq_len);
+
+        // Use CUDA graph replay when enabled (static-shape decode step)
+        self.session
+            .run_with_graph(batch_size)
+            .map_err(|e| rullur_core::RullurError::Backend(format!("Decode run_with_graph failed: {}", e)))?;
+
+        // TP all-reduce placeholder after decode forward
+        if self.distributed_backend.is_some() && self.tp_group.is_some() {
+            tracing::info!("TP all-reduce would run here on decode output");
+        }
+
+        let output_size = {
+            let graph = self.session.graph();
+            let output_shape = graph
+                .tensor_shapes
+                .get(&self.session.output_ids()[0])
+                .ok_or_else(|| rullur_core::RullurError::Backend("No output tensor shape".to_string()))?;
+            output_shape.size_bytes()
+        };
+        let mut output_bytes = vec![0u8; output_size];
+        self.session
+            .get_output(0, &mut output_bytes)
+            .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to get output: {}", e)))?;
+
+        let output_f32: Vec<f32> = output_bytes
+            .chunks_exact(4)
+            .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+            .collect();
+
+        let vocab_size = self.vocab_size;
+        ndarray::Array2::from_shape_vec((batch_size, vocab_size), output_f32)
+            .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to reshape output: {}", e)))
+    }
+
     fn vocab_size(&self) -> usize {
         self.vocab_size
     }
@@ -981,6 +1052,17 @@ impl InferenceEngine {
             .map_err(|e| ApiError::Internal(format!("Failed to initialize KV cache: {}", e)))?;
         tracing::info!("GPU-resident KV cache initialized: {} layers, batch=32, seq_len={}", num_layers, max_seq_len);
 
+        // Enable CUDA graph capture on Ampere+ GPUs for static-shape decode steps.
+        #[cfg(feature = "cuda")]
+        {
+            if let Some(cuda_backend) = backend.as_any().downcast_ref::<rullur_cuda::CudaBackend>() {
+                if cuda_backend.backend_type().is_cuda() && cuda_backend.sm_version() >= 80 {
+                    cuda_backend.set_graph_capture_enabled(true);
+                    tracing::info!("CUDA graph capture enabled for decode steps (SM{}+)", cuda_backend.sm_version());
+                }
+            }
+        }
+
         let serving_config = ServingConfig {
             max_batch_size: 32,
             max_tokens_per_batch: 4096,
@@ -998,7 +1080,20 @@ impl InferenceEngine {
             chunk_size: 512,
             dtype,
             draft_model_path: None,
-            use_cuda_graphs: false,
+            use_cuda_graphs: {
+                #[cfg(feature = "cuda")]
+                {
+                    backend.backend_type().is_cuda()
+                }
+                #[cfg(not(feature = "cuda"))]
+                {
+                    false
+                }
+            },
+            multi_step_size: 3,
+            fp8_kv_cache: false,
+            n_speculate: 4,
+            disaggregated_config: None,
         };
 
         let model = SessionBackedModel {
@@ -1051,10 +1146,11 @@ impl InferenceEngine {
         let shutdown_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let shutdown_flag_clone = shutdown_flag.clone();
 
-        // Start the background step loop
+        // Start the background step loop on a dedicated OS thread
+        // to avoid Tokio scheduler interference and enable true CPU-GPU overlap.
         let engine_clone = serving_engine.clone();
-        let step_handle = tokio::spawn(async move {
-            Self::run_step_loop(engine_clone, request_rx, shutdown_flag_clone).await;
+        let step_handle = tokio::task::spawn_blocking(move || {
+            Self::run_step_loop_blocking(engine_clone, request_rx, shutdown_flag_clone);
         });
 
         // Initialize speculative generator if draft model is available
@@ -1065,6 +1161,7 @@ impl InferenceEngine {
                 min_acceptance_rate: 0.4,
                 adaptive: true,
                 vocab_size,
+                ngram_cache: None,
             };
             parking_lot::Mutex::new(SpeculativeGenerator::new(
                 session.clone(),
@@ -1100,8 +1197,11 @@ impl InferenceEngine {
         })
     }
 
-    /// Background step loop that drives the serving engine
-    async fn run_step_loop(
+    /// Background step loop that drives the serving engine (blocking thread).
+    ///
+    /// Runs on a dedicated OS thread via `tokio::task::spawn_blocking` to avoid
+    /// Tokio scheduler interference and enable true CPU-GPU overlap.
+    fn run_step_loop_blocking(
         engine: Arc<ServingEngine<SessionBackedModel>>,
         mut request_rx: mpsc::UnboundedReceiver<GenerationRequest>,
         shutdown_flag: Arc<std::sync::atomic::AtomicBool>,
@@ -1111,6 +1211,10 @@ impl InferenceEngine {
         // Track pending requests by request_id
         let pending: Arc<parking_lot::Mutex<std::collections::HashMap<u64, PendingRequest>>> =
             Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new()));
+
+        // Timeout check interval
+        let timeout_check_interval = std::time::Duration::from_secs(1);
+        let mut last_timeout_check = std::time::Instant::now();
 
         loop {
             // Check for shutdown
@@ -1137,40 +1241,33 @@ impl InferenceEngine {
                 break;
             }
 
-            // Drain incoming requests
-            while let Ok(mut req) = request_rx.try_recv() {
-                let params = GenerationParams {
-                    max_tokens: req.max_tokens,
-                    temperature: req.temperature,
-                    top_p: req.top_p,
-                    top_k: 0,
-                    stop_sequences: Vec::new(),
-                    stream: req.stream_tx.is_some(),
-                    constraint: req.constraint.take(),
-                    logprobs: req.logprobs,
-                };
+            // Enforce request timeouts periodically
+            if last_timeout_check.elapsed() >= timeout_check_interval {
+                let cancelled = engine.check_timeouts();
+                if cancelled > 0 {
+                    tracing::info!("Cancelled {} timed-out requests", cancelled);
+                }
+                last_timeout_check = std::time::Instant::now();
+            }
 
-                let stream_tx = req.stream_tx.take();
-                match engine.add_request_tokens(req.prompt_tokens, params) {
-                    Ok(rid) => {
-                        pending.lock().insert(
-                            rid.0,
-                            PendingRequest {
-                                result_tx: req.result_tx,
-                                stream_tx,
-                                position: 0,
-                                logprobs: Vec::new(),
-                            },
+            // If no pending work, block waiting for a new request instead of busy-polling.
+            let has_work = engine.has_pending() || !pending.lock().is_empty();
+            if !has_work {
+                match request_rx.blocking_recv() {
+                    Some(req) => {
+                        Self::handle_generation_request(&engine,&pending,
+                            req,
                         );
                     }
-                    Err(e) => {
-                        tracing::warn!("Failed to add request: {}", e);
-                        let _ = req.result_tx.send(GenerationResult {
-                            tokens: Vec::new(),
-                            finish_reason: "error".to_string(),
-                            logprobs: Vec::new(),
-                        });
-                    }
+                    None => break, // channel closed
+                }
+                // Fall through to step the engine with this new request
+            } else {
+                // Drain any additional requests that arrived while we were stepping
+                while let Ok(mut req) = request_rx.try_recv() {
+                    Self::handle_generation_request(&engine,&pending,
+                        req,
+                    );
                 }
             }
 
@@ -1223,8 +1320,54 @@ impl InferenceEngine {
                 }
             }
 
-            // Yield to other tasks
-            tokio::task::yield_now().await;
+            // Small sleep to avoid tight-spinning when there is pending work
+            // but no requests are completing (e.g., long-running generation).
+            if engine.has_pending() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+    }
+
+    /// Helper to add a generation request to the serving engine from the step loop.
+    fn handle_generation_request(
+        engine: &Arc<ServingEngine<SessionBackedModel>>,
+        pending: &Arc<parking_lot::Mutex<std::collections::HashMap<u64, PendingRequest>>>,
+        mut req: GenerationRequest,
+    ) {
+        use rullur_executor::GenerationParams;
+
+        let params = GenerationParams {
+            max_tokens: req.max_tokens,
+            temperature: req.temperature,
+            top_p: req.top_p,
+            top_k: 0,
+            stop_sequences: Vec::new(),
+            stream: req.stream_tx.is_some(),
+            constraint: req.constraint.take(),
+            logprobs: req.logprobs,
+        };
+
+        let stream_tx = req.stream_tx.take();
+        match engine.add_request_tokens(req.prompt_tokens, params) {
+            Ok(rid) => {
+                pending.lock().insert(
+                    rid.0,
+                    PendingRequest {
+                        result_tx: req.result_tx,
+                        stream_tx,
+                        position: 0,
+                        logprobs: Vec::new(),
+                    },
+                );
+            }
+            Err(e) => {
+                tracing::warn!("Failed to add request: {}", e);
+                let _ = req.result_tx.send(GenerationResult {
+                    tokens: Vec::new(),
+                    finish_reason: "error".to_string(),
+                    logprobs: Vec::new(),
+                });
+            }
         }
     }
 

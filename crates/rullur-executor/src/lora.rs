@@ -180,7 +180,7 @@ impl LoRAWeights {
 }
 
 /// LoRA adapter that can be applied to a model
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct LoRAAdapter {
     /// Adapter name/ID
     pub name: String,
@@ -207,18 +207,182 @@ impl LoRAAdapter {
     /// Expected structure:
     /// ```text
     /// adapter_dir/
-    ///   config.json
-    ///   layer_0_q_proj.bin
-    ///   layer_0_v_proj.bin
-    ///   layer_1_q_proj.bin
-    ///   ...
+    ///   adapter_config.json (or config.json)
+    ///   adapter_model.safetensors
     /// ```
-    pub fn load_from_directory(_path: &Path) -> Result<Self> {
-        // TODO: Implement actual loading from safetensors/bin files
-        // For now, return a placeholder
+    ///
+    /// Supports PEFT-style LoRA adapters with standard HuggingFace format.
+    pub fn load_from_directory(path: &Path) -> Result<Self> {
+        use regex::Regex;
+        use rullur_model_loader::SafeTensorsLoader;
 
-        let config = LoRAConfig::default();
-        Ok(Self::new("loaded_adapter".to_string(), config))
+        // Find config file
+        let config_path = if path.join("adapter_config.json").exists() {
+            path.join("adapter_config.json")
+        } else if path.join("config.json").exists() {
+            path.join("config.json")
+        } else {
+            return Err(RullurError::ModelLoadError(
+                "No adapter_config.json or config.json found in adapter directory".into(),
+            ));
+        };
+
+        let config_content = std::fs::read_to_string(&config_path).map_err(|e| {
+            RullurError::ModelLoadError(format!("Failed to read config file: {}", e))
+        })?;
+
+        let config_json: serde_json::Value = serde_json::from_str(&config_content).map_err(|e| {
+            RullurError::ModelLoadError(format!("Failed to parse config JSON: {}", e))
+        })?;
+
+        let r = config_json["r"].as_u64().unwrap_or(16) as usize;
+        let alpha = config_json["lora_alpha"].as_f64().unwrap_or(32.0) as f32;
+        let dropout = config_json["lora_dropout"].as_f64().unwrap_or(0.0) as f32;
+        let target_modules = config_json["target_modules"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_else(|| {
+                vec![
+                    "q_proj".to_string(),
+                    "v_proj".to_string(),
+                    "k_proj".to_string(),
+                    "o_proj".to_string(),
+                ]
+            });
+
+        let config = LoRAConfig {
+            r,
+            alpha,
+            dropout,
+            target_modules,
+        };
+
+        // Find weight file
+        let safetensors_path = path.join("adapter_model.safetensors");
+
+        if !safetensors_path.exists() {
+            return Err(RullurError::ModelLoadError(format!(
+                "No adapter_model.safetensors found in {:?}",
+                path
+            )));
+        }
+
+        let loader = SafeTensorsLoader::from_file(&safetensors_path)?;
+
+        // Temporary storage for parsed weights:
+        // (module_name, layer_idx) -> (Option<lora_a>, Option<lora_b>, Option<shape_a>, Option<shape_b>)
+        let mut pending: HashMap<(String, usize), (Option<Vec<f32>>, Option<Vec<f32>>, Option<Vec<usize>>, Option<Vec<usize>>)> =
+            HashMap::new();
+
+        let re = Regex::new(r".*layers\.(\d+)\.(?:[^.]+\.)*([^.]+)\.lora_(A|B)\.weight")
+            .map_err(|e| RullurError::ModelLoadError(format!("Regex error: {}", e)))?;
+
+        for name in loader.tensor_names() {
+            if let Some(caps) = re.captures(&name) {
+                let layer_idx = caps[1].parse::<usize>().map_err(|e| {
+                    RullurError::ModelLoadError(format!("Failed to parse layer index: {}", e))
+                })?;
+                let module_name = caps[2].to_string();
+                let is_a = &caps[3] == "A";
+
+                let shape = loader.tensor_shape(&name).map_err(|e| {
+                    RullurError::ModelLoadError(format!(
+                        "Failed to get shape for '{}': {}",
+                        name, e
+                    ))
+                })?;
+                let data = loader.tensor_f32(&name).map_err(|e| {
+                    RullurError::ModelLoadError(format!(
+                        "Failed to load tensor '{}': {}",
+                        name, e
+                    ))
+                })?;
+
+                let entry = pending.entry((module_name, layer_idx)).or_default();
+                if is_a {
+                    entry.0 = Some(data);
+                    entry.2 = Some(shape);
+                } else {
+                    entry.1 = Some(data);
+                    entry.3 = Some(shape);
+                }
+            }
+        }
+
+        if pending.is_empty() {
+            return Err(RullurError::ModelLoadError(
+                "No LoRA tensors found in adapter file".into(),
+            ));
+        }
+
+        let mut weights_map: HashMap<String, HashMap<usize, LoRAWeights>> = HashMap::new();
+
+        for ((module_name, layer_idx), (lora_a, lora_b, shape_a, shape_b)) in pending {
+            let lora_a = lora_a.ok_or_else(|| {
+                RullurError::ModelLoadError(format!(
+                    "Missing lora_A for {} layer {}",
+                    module_name, layer_idx
+                ))
+            })?;
+            let lora_b = lora_b.ok_or_else(|| {
+                RullurError::ModelLoadError(format!(
+                    "Missing lora_B for {} layer {}",
+                    module_name, layer_idx
+                ))
+            })?;
+            let shape_a = shape_a.unwrap();
+            let shape_b = shape_b.unwrap();
+
+            if shape_a.len() != 2 || shape_b.len() != 2 {
+                return Err(RullurError::ModelLoadError(format!(
+                    "LoRA tensors must be 2D for {} layer {}: A={:?}, B={:?}",
+                    module_name, layer_idx, shape_a, shape_b
+                )));
+            }
+
+            // Standard PEFT format: A=[r, k], B=[d, r]
+            let r_actual = shape_a[0];
+            let k = shape_a[1];
+            let d = shape_b[0];
+            let r_b = shape_b[1];
+
+            if r_actual != r_b {
+                return Err(RullurError::ModelLoadError(format!(
+                    "Rank mismatch for {} layer {}: lora_A has r={}, lora_B has r={}",
+                    module_name, layer_idx, r_actual, r_b
+                )));
+            }
+
+            let weights = LoRAWeights {
+                lora_a,
+                lora_b,
+                d,
+                k,
+                r: r_actual,
+                scaling: alpha / r_actual as f32,
+            };
+
+            weights_map
+                .entry(module_name)
+                .or_insert_with(HashMap::new)
+                .insert(layer_idx, weights);
+        }
+
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("adapter")
+            .to_string();
+
+        Ok(LoRAAdapter {
+            name,
+            config,
+            weights: Arc::new(RwLock::new(weights_map)),
+        })
     }
 
     /// Add weights for a specific module and layer
@@ -437,5 +601,83 @@ mod tests {
 
         manager.clear_active();
         assert!(manager.active_adapters().is_empty());
+    }
+
+    #[test]
+    fn test_load_from_directory() {
+        use safetensors::tensor::{serialize_to_file, TensorView};
+        use safetensors::Dtype;
+
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let adapter_dir = tmp_dir.path().join("test_adapter");
+        std::fs::create_dir(&adapter_dir).unwrap();
+
+        // Write adapter_config.json
+        let config = r#"{
+            "r": 8,
+            "lora_alpha": 16.0,
+            "lora_dropout": 0.0,
+            "target_modules": ["q_proj", "v_proj"],
+            "peft_type": "LORA"
+        }"#;
+        std::fs::write(adapter_dir.join("adapter_config.json"), config).unwrap();
+
+        // Create fake lora_A and lora_B tensors
+        // lora_A: shape [8, 64] (r=8, k=64)
+        let lora_a_data: Vec<u8> = vec![0.5f32; 8 * 64]
+            .into_iter()
+            .flat_map(|f| f.to_le_bytes())
+            .collect();
+        let lora_a = TensorView::new(Dtype::F32, vec![8, 64], &lora_a_data).unwrap();
+
+        // lora_B: shape [128, 8] (d=128, r=8)
+        let lora_b_data: Vec<u8> = vec![0.25f32; 128 * 8]
+            .into_iter()
+            .flat_map(|f| f.to_le_bytes())
+            .collect();
+        let lora_b = TensorView::new(Dtype::F32, vec![128, 8], &lora_b_data).unwrap();
+
+        let tensors = vec![
+            (
+                "base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight",
+                lora_a,
+            ),
+            (
+                "base_model.model.model.layers.0.self_attn.q_proj.lora_B.weight",
+                lora_b,
+            ),
+        ];
+
+        let model_path = adapter_dir.join("adapter_model.safetensors");
+        serialize_to_file(tensors, &None, &model_path).unwrap();
+
+        // Load the adapter
+        let adapter = LoRAAdapter::load_from_directory(&adapter_dir).unwrap();
+
+        assert_eq!(adapter.name, "test_adapter");
+        assert_eq!(adapter.config.r, 8);
+        assert_eq!(adapter.config.alpha, 16.0);
+        assert!(adapter.config.target_modules.contains(&"q_proj".to_string()));
+
+        // Check loaded weights
+        let weights = adapter.get_weights("q_proj", 0).unwrap();
+        assert_eq!(weights.r, 8);
+        assert_eq!(weights.k, 64);
+        assert_eq!(weights.d, 128);
+        assert_eq!(weights.lora_a.len(), 8 * 64);
+        assert_eq!(weights.lora_b.len(), 128 * 8);
+        assert!((weights.scaling - 2.0).abs() < 1e-6); // alpha/r = 16/8 = 2.0
+    }
+
+    #[test]
+    fn test_load_from_directory_no_config() {
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let adapter_dir = tmp_dir.path().join("no_config");
+        std::fs::create_dir(&adapter_dir).unwrap();
+
+        let result = LoRAAdapter::load_from_directory(&adapter_dir);
+        assert!(result.is_err());
+        let err_msg = format!("{}", result.unwrap_err());
+        assert!(err_msg.contains("adapter_config.json") || err_msg.contains("config.json"));
     }
 }

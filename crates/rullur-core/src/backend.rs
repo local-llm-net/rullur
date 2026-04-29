@@ -14,6 +14,9 @@ pub trait MicroOpTrait: Send + Sync {
 
 /// Backend trait that all hardware backends must implement
 pub trait Backend: Send + Sync {
+    /// Get as `&dyn Any` for downcasting to concrete backend types.
+    fn as_any(&self) -> &dyn std::any::Any;
+
     /// Execute a single micro-op
     fn execute_micro_op(&self, op: &dyn MicroOpTrait, buffers: &BufferMap) -> Result<()>;
 

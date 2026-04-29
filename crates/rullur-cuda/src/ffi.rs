@@ -949,6 +949,41 @@ extern "C" {
     pub fn cudaGraphLaunch(graphExec: CudaGraphExecT, stream: CudaStreamT) -> c_int;
     pub fn cudaGraphDestroy(graph: CudaGraphT) -> c_int;
     pub fn cudaGraphExecDestroy(graphExec: CudaGraphExecT) -> c_int;
+
+    // ========================================================================
+    // Marlin Quantized GEMM Kernels
+    // ========================================================================
+    pub fn marlin_gemm(
+        a: *const c_float,
+        qweight: *const c_void,
+        scales: *const c_float,
+        c: *mut c_float,
+        m: c_int,
+        n: c_int,
+        k: c_int,
+        group_size: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn marlin_gemm_v2(
+        a: *const c_float,
+        qweight: *const c_void,
+        scales: *const c_float,
+        c: *mut c_float,
+        m: c_int,
+        n: c_int,
+        k: c_int,
+        group_size: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn marlin_pack_weights(
+        qweight_in: *const c_void,
+        qweight_out: *mut c_void,
+        n: c_int,
+        k: c_int,
+        stream: CudaStreamT,
+    );
 }
 
 // CUDA constants

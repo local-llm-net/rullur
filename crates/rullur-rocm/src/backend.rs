@@ -893,6 +893,10 @@ impl RocmBackend {
 
 #[cfg(feature = "rocm")]
 impl Backend for RocmBackend {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
     fn execute_micro_op(&self,
         op: &dyn MicroOpTrait,
         buffers: &BufferMap,

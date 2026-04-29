@@ -1331,6 +1331,10 @@ impl CpuBackend {
 }
 
 impl Backend for CpuBackend {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
     fn execute_micro_op(&self, op: &dyn MicroOpTrait, buffers: &BufferMap) -> Result<()> {
         // Downcast to concrete MicroOp
         let op = op
@@ -1390,6 +1394,12 @@ impl Backend for CpuBackend {
             // AWQ operations
             MicroOpType::AwqDequantize { .. } => self.execute_awq_dequantize(op, buffers),
             MicroOpType::AwqGemm { .. } => self.execute_awq_gemm(op, buffers),
+            MicroOpType::MarlinGemm { .. } => {
+                // Marlin is CUDA-only; CPU fallback would require dequantizing first
+                Err(RullurError::UnsupportedOp(
+                    "Marlin GEMM requires CUDA backend".to_string()
+                ))
+            }
             _ => Err(RullurError::UnsupportedOp(format!(
                 "CPU backend does not support {:?} yet",
                 std::mem::discriminant(&op.op_type)

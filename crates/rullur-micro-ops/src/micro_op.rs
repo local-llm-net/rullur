@@ -569,6 +569,16 @@ pub enum MicroOpType {
         symmetric: bool,
     },
 
+    /// Marlin 4-bit quantized GEMM
+    /// High-performance kernel for 4-bit weight inference.
+    /// Weights must be pre-packed to Marlin interleaved format.
+    MarlinGemm {
+        m: usize,
+        n: usize,
+        k: usize,
+        group_size: usize,
+    },
+
     // ==========================================
     // VISION ENCODER OPS
     // ==========================================

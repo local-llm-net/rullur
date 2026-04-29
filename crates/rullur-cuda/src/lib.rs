@@ -85,6 +85,14 @@ pub mod bf16_kernels;
 #[cfg(feature = "cuda")]
 pub mod fp8_kernels;
 
+// Custom kernel runtime compilation and loading (Triton-equivalent)
+#[cfg(feature = "cuda")]
+pub mod custom_kernels;
+
+// Mamba State-Space Model kernels
+#[cfg(feature = "cuda")]
+pub mod mamba;
+
 #[cfg(feature = "cuda")]
 pub use flash_attention::{FlashAttention, FlashAttentionConfig};
 #[cfg(feature = "cuda")]
@@ -125,6 +133,14 @@ pub use gptq_kernels::{GptqDequantizeInt4, GptqDequantizeInt8, GptqGemmInt4};
 // CUDA Graph export
 #[cfg(feature = "cuda")]
 pub use cuda_graph::CudaGraph;
+
+// Custom kernel exports
+#[cfg(feature = "cuda")]
+pub use custom_kernels::{CustomKernelRegistry, KernelInfo};
+
+// Mamba exports
+#[cfg(feature = "cuda")]
+pub use mamba::{DiscretizeDelta, MambaConfig, SelectiveScan};
 
 use thiserror::Error;
 

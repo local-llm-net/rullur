@@ -34,3 +34,21 @@ models/
 # Environment
 .env
 .env.local
+
+# Claude / AI assistant worktrees
+.claude/
+
+# CUDA build artifacts (when compiled outside target/)
+*.o
+*.ptx
+*.cubin
+
+# Temporary directories for custom kernel compilation
+/tmp/rullur_kernels/
+
+# Memory-mapped files
+*.mmap
+
+# Core dumps
+core
+core.*

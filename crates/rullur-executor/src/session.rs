@@ -84,6 +84,65 @@ impl InferenceSession {
         self.executor.execute(&graph)
     }
 
+    /// Run inference on the full graph with CUDA graph capture/replay.
+    ///
+    /// If the backend is a `CudaBackend` and graph capture is enabled,
+    /// this builds a key from the batch size and graph structure and
+    /// attempts to replay a captured graph. On the first call with a
+    /// given key, the graph is captured by executing the closure.
+    ///
+    /// Falls back to normal execution for non-CUDA backends or when
+    /// graph capture is disabled.
+    ///
+    /// # Arguments
+    /// * `batch_size` - Number of sequences in the current batch (used for key generation)
+    pub fn run_with_graph(&self, batch_size: usize) -> Result<()> {
+        #[cfg(feature = "cuda")]
+        {
+            use rullur_core::BackendType;
+
+            if self.backend_type().is_cuda() {
+                if let Some(cuda_backend) = self
+                    .backend()
+                    .as_any()
+                    .downcast_ref::<rullur_cuda::CudaBackend>()
+                {
+                    if cuda_backend.is_graph_capture_enabled() {
+                        let num_ops = self.num_ops();
+                        let key = format!("decode_b{}_ops{}", batch_size, num_ops);
+
+                        let result = cuda_backend.run_with_graph(&key, || {
+                            let graph = self.graph.read();
+                            self.executor.execute(&graph)
+                        });
+
+                        match result {
+                            Ok(replayed) => {
+                                if replayed {
+                                    tracing::trace!("CUDA graph replayed for key: {}", key);
+                                } else {
+                                    tracing::trace!("CUDA graph captured for key: {}", key);
+                                }
+                                return Ok(());
+                            }
+                            Err(e) => {
+                                tracing::warn!(
+                                    "CUDA graph capture/replay failed for key {}: {:?}. Falling back to normal execution.",
+                                    key,
+                                    e
+                                );
+                                // Fall through to normal execution
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Normal execution (non-CUDA or graph disabled/failed)
+        self.run()
+    }
+
     /// Run a subset of ops in the graph (for layer-by-layer execution)
     ///
     /// Executes ops from `start` to `end` (exclusive).
@@ -550,6 +609,10 @@ mod tests {
     }
 
     impl Backend for MockBackend {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
         fn execute_micro_op(&self, _op: &dyn MicroOpTrait, _buffers: &BufferMap) -> Result<()> {
             Ok(())
         }

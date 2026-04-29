@@ -39,7 +39,8 @@ fn main() {
     println!("cargo:rerun-if-changed=src/multimodal_kernels.cu");
     println!("cargo:rerun-if-changed=src/tensor_cores.cu");
     println!("cargo:rerun-if-changed=src/paged_attention.cu");
-    println!("cargo:rerun-if-changed=src/paged_attention_v2.cu");
+    // NOTE: paged_attention_v2.cu is intentionally excluded from compilation
+    // to avoid duplicate symbol conflicts with paged_attention.cu
     println!("cargo:rerun-if-changed=src/gptq_kernels.cu");
     println!("cargo:rerun-if-changed=src/fp8_gemm.cu");
     println!("cargo:rerun-if-changed=src/fp8_flash_attention.cu");
@@ -47,6 +48,12 @@ fn main() {
     println!("cargo:rerun-if-changed=src/bf16_flash_attention.cu");
     println!("cargo:rerun-if-changed=src/bf16_rmsnorm.cu");
     println!("cargo:rerun-if-changed=src/bf16_rope.cu");
+    println!("cargo:rerun-if-changed=src/fused_rope_flash_attention.cu");
+    println!("cargo:rerun-if-changed=src/marlin.cu");
+    println!("cargo:rerun-if-changed=src/moe_kernels.cu");
+    println!("cargo:rerun-if-changed=src/partial_rope_kernels.cu");
+    println!("cargo:rerun-if-changed=src/turboquant_kernels.cu");
+    println!("cargo:rerun-if-changed=src/mamba_kernels.cu");
 }
 
 fn has_cuda() -> bool {
@@ -118,7 +125,9 @@ fn compile_cuda_kernels(cuda_path: &PathBuf) {
         "multimodal_kernels",
         "tensor_cores",
         "paged_attention",
-        "paged_attention_v2",
+        // NOTE: paged_attention_v2.cu is NOT compiled here because paged_attention.cu
+        // already contains the complete PagedAttention v2 implementation with split-KV
+        // and BF16 support. Compiling both would cause duplicate symbol linker errors.
         "gptq_kernels",
         "fp8_gemm",
         "fp8_flash_attention",
@@ -126,6 +135,12 @@ fn compile_cuda_kernels(cuda_path: &PathBuf) {
         "bf16_flash_attention",
         "bf16_rmsnorm",
         "bf16_rope",
+        "fused_rope_flash_attention",
+        "marlin",
+        "moe_kernels",
+        "partial_rope_kernels",
+        "turboquant_kernels",
+        "mamba_kernels",
     ];
 
     let mut object_files = Vec::new();

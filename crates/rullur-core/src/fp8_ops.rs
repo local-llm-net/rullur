@@ -22,7 +22,8 @@ pub enum Fp8Format {
 const E4M3_BIAS: i32 = 7; // 2^(4-1) - 1
 const E4M3_MAX_EXP: i32 = 15; // All 1s in exponent is NaN for E4M3
 const E4M3_MANTISSA_BITS: u32 = 3;
-const E4M3_MAX_VALUE: f32 = 448.0; // (2 - 2^-3) * 2^8
+/// Maximum representable value in FP8 E4M3 format.
+pub const E4M3_MAX_VALUE: f32 = 448.0; // (2 - 2^-3) * 2^8
 
 // E5M2 constants
 const E5M2_BIAS: i32 = 15; // 2^(5-1) - 1

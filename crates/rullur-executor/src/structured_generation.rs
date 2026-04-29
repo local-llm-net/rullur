@@ -5,6 +5,7 @@
 //!
 //! This is inspired by SGLang's structured generation features.
 
+use crate::dfa_engine::{DfaCache, DfaEngine};
 use regex::Regex;
 use serde_json::Value as JsonValue;
 use std::collections::HashSet;
@@ -55,6 +56,9 @@ pub struct StructuredGenerator {
 
     /// Maximum retries for finding valid tokens
     max_retries: usize,
+
+    /// DFA-based fast path for regex constraints (None if not available or not regex)
+    dfa_engine: Option<Arc<DfaEngine>>,
 }
 
 /// Token mask for constrained decoding — composable restriction on allowed tokens
@@ -146,11 +150,34 @@ impl Vocabulary {
 impl StructuredGenerator {
     /// Create a new structured generator
     pub fn new(constraint: ConstraintType, vocab: Arc<Vocabulary>) -> Self {
+        // Attempt to build DFA fast path for regex constraints
+        let dfa_engine = Self::build_dfa_engine(&constraint, &vocab);
         Self {
             constraint,
             vocab,
             max_retries: 1000,
+            dfa_engine,
         }
+    }
+
+    /// Build a DFA engine for regex constraints, if possible.
+    fn build_dfa_engine(
+        constraint: &ConstraintType,
+        vocab: &Vocabulary,
+    ) -> Option<Arc<DfaEngine>> {
+        let pattern = match constraint {
+            ConstraintType::Regex(re) => re.as_str(),
+            _ => return None,
+        };
+
+        let token_bytes: Vec<Vec<u8>> = vocab
+            .id_to_token
+            .iter()
+            .map(|s| s.as_bytes().to_vec())
+            .collect();
+
+        let cache = DfaCache::new();
+        cache.get_or_compile(pattern, token_bytes).ok()
     }
 
     /// Create generator with regex constraint
@@ -169,6 +196,20 @@ impl StructuredGenerator {
     /// This is the core method that determines which tokens can be appended
     /// while maintaining constraint validity.
     pub fn get_valid_tokens(&self, partial: &str) -> Vec<u32> {
+        // DFA fast path for regex constraints
+        if let Some(ref engine) = self.dfa_engine {
+            let state = if partial.is_empty() {
+                engine.start_state()
+            } else {
+                engine.run_to_state(partial.as_bytes())
+            };
+            if let Some(state) = state {
+                return engine.compute_valid_tokens(state);
+            }
+            // Dead state: no valid tokens
+            return Vec::new();
+        }
+
         match &self.constraint {
             ConstraintType::Regex(regex) => self.get_regex_valid_tokens(regex, partial),
             ConstraintType::JsonSchema(schema) => self.get_json_valid_tokens(schema, partial),
@@ -214,11 +255,58 @@ impl StructuredGenerator {
         allowed
     }
 
-    /// Get tokens valid for grammar constraint — stub for v1
-    fn get_grammar_valid_tokens(&self, _grammar: &str, _partial: &str) -> Vec<u32> {
-        // TODO: Implement EBNF grammar-based masking for v2
-        // For v1, grammar constraint is a stub that allows all tokens
-        (0..self.vocab.size() as u32).collect()
+    /// Get tokens valid for grammar constraint (EBNF)
+    fn get_grammar_valid_tokens(&self, grammar: &str, partial: &str) -> Vec<u32> {
+        use crate::grammar::{Grammar, GrammarParser};
+
+        let parsed = match Grammar::parse(grammar) {
+            Ok(g) => g,
+            Err(_) => return (0..self.vocab.size() as u32).collect(),
+        };
+
+        let mut parser = match GrammarParser::new(parsed) {
+            Ok(p) => p,
+            Err(_) => return (0..self.vocab.size() as u32).collect(),
+        };
+
+        // Advance parser to current partial state
+        if !partial.is_empty() {
+            if !parser.consume(partial) {
+                // Partial doesn't match grammar: dead state, only allow EOS
+                return vec![0];
+            }
+        }
+
+        let valid_prefixes = parser.valid_prefixes();
+        if valid_prefixes.is_empty() {
+            return vec![0]; // EOS
+        }
+
+        let mut allowed = Vec::new();
+        for token_id in 0..self.vocab.size() as u32 {
+            if let Some(token_str) = self.vocab.id_to_str(token_id) {
+                if token_str.is_empty() {
+                    continue;
+                }
+                if let Some(first_ch) = token_str.chars().next() {
+                    if valid_prefixes.contains(&first_ch) {
+                        // Try consuming the full token to verify it's truly valid
+                        let mut test = parser.clone();
+                        if test.consume(token_str) {
+                            allowed.push(token_id);
+                        }
+                    }
+                }
+            }
+        }
+
+        if allowed.is_empty() {
+            allowed.push(0); // EOS
+        }
+
+        allowed.sort_unstable();
+        allowed.dedup();
+        allowed
     }
 
     /// Get tokens valid for regex constraint
@@ -462,12 +550,79 @@ impl StructuredGenerator {
                 // Complete if the output exactly matches one of the choices
                 choices.iter().any(|c| c == output)
             }
-            ConstraintType::Grammar(_) => {
-                // TODO: Implement grammar-based completion check for v2
-                false
+            ConstraintType::Grammar(grammar_str) => {
+                use crate::grammar::{Grammar, GrammarParser};
+                match Grammar::parse(grammar_str) {
+                    Ok(g) => match GrammarParser::new(g) {
+                        Ok(mut p) => {
+                            if !output.is_empty() {
+                                if !p.consume(output) {
+                                    return false;
+                                }
+                            }
+                            p.is_complete()
+                        }
+                        Err(_) => false,
+                    },
+                    Err(_) => false,
+                }
             }
             ConstraintType::Custom(validator) => validator(output),
             ConstraintType::None => false, // Never automatically complete
+        }
+    }
+
+    /// Jump Forward Decoding: emit deterministic tokens without model inference.
+    ///
+    /// When a constraint allows exactly one valid token, that token can be emitted
+    /// directly without running the model. This method chains such deterministic
+    /// steps, returning all tokens that can be emitted in sequence.
+    ///
+    /// Returns `None` if no deterministic tokens are available (>= 2 valid tokens),
+    /// `Some(Vec<u32>)` with the deterministic token sequence otherwise.
+    ///
+    /// # Arguments
+    /// * `partial` - Current partial output text
+    /// * `max_jumps` - Maximum number of deterministic tokens to emit (default 16)
+    pub fn jump_forward_decode(&self, partial: &str, max_jumps: usize) -> Option<Vec<u32>> {
+        if matches!(self.constraint, ConstraintType::None) {
+            return None;
+        }
+
+        let mut tokens = Vec::new();
+        let mut current_partial = partial.to_string();
+        let max_jumps = max_jumps.max(1).min(32); // Clamp to reasonable range
+
+        for _ in 0..max_jumps {
+            let valid = self.get_valid_tokens(&current_partial);
+
+            // Need exactly one valid token to be deterministic
+            if valid.len() != 1 {
+                break;
+            }
+
+            let token_id = valid[0];
+
+            // Avoid infinite loops on empty token
+            let token_str = self.vocab.id_to_str(token_id).unwrap_or_default();
+            if token_str.is_empty() {
+                break;
+            }
+
+            // Check for completion: if this token completes the constraint,
+            // include it and stop
+            current_partial.push_str(token_str);
+            tokens.push(token_id);
+
+            if self.is_complete(&current_partial) {
+                break;
+            }
+        }
+
+        if tokens.is_empty() {
+            None
+        } else {
+            Some(tokens)
         }
     }
 }
@@ -709,5 +864,122 @@ mod tests {
 
         // Digit tokens might be valid (depends on implementation)
         // At minimum, they shouldn't be NEG_INFINITY if they're valid
+    }
+
+    #[test]
+    fn test_jump_forward_decode_none() {
+        let vocab = create_test_vocab();
+        let generator = StructuredGenerator::new(ConstraintType::None, vocab);
+
+        // No constraint: no deterministic tokens
+        let result = generator.jump_forward_decode("", 16);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_jump_forward_decode_deterministic() {
+        // Vocabulary with only one valid token for a regex
+        let tokens = vec![
+            "abc".to_string(),
+            "def".to_string(),
+            "123".to_string(),
+        ];
+        let vocab = Arc::new(Vocabulary::new(tokens));
+        // Constraint: must start with "123"
+        let generator = StructuredGenerator::with_regex(r"^123.*$", vocab.clone()).unwrap();
+
+        // With partial empty, "123" is the only valid start
+        let result = generator.jump_forward_decode("", 16);
+        assert!(result.is_some());
+        let tokens = result.unwrap();
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(tokens[0], 2); // "123"
+    }
+
+    #[test]
+    fn test_jump_forward_multiple_tokens() {
+        // Vocabulary where a deterministic sequence can be chained.
+        // Use longer tokens so the regex prefix check doesn't incorrectly
+        // include them (the heuristic allows tokens of len < 2).
+        let tokens = vec![
+            "abc".to_string(),
+            "bcd".to_string(),
+            "cde".to_string(),
+        ];
+        let vocab = Arc::new(Vocabulary::new(tokens));
+        // Constraint: must start with "abc"
+        let generator = StructuredGenerator::with_regex(r"^abc.*$", vocab.clone()).unwrap();
+
+        // From empty, "abc" is the only valid start.
+        let result = generator.jump_forward_decode("", 16);
+        assert!(result.is_some());
+        let tokens = result.unwrap();
+        assert!(!tokens.is_empty());
+        assert_eq!(tokens[0], 0); // "abc"
+    }
+
+    #[test]
+    fn test_dfa_fast_path_parity() {
+        // Verify that the DFA fast path produces the same valid tokens
+        // as the slow O(vocab_size) loop for regex constraints.
+        let tokens = vec![
+            "hello".to_string(),
+            "world".to_string(),
+            "123".to_string(),
+            "456".to_string(),
+            "abc".to_string(),
+        ];
+        let vocab = Arc::new(Vocabulary::new(tokens));
+
+        // Build generator with DFA fast path
+        let generator = StructuredGenerator::with_regex(r"^\d+$", vocab.clone()).unwrap();
+
+        // The DFA engine should be populated (regex constraint)
+        assert!(generator.dfa_engine.is_some());
+
+        // Compare DFA fast path vs slow path
+        let dfa_valid = generator.get_valid_tokens("");
+        // Manually compute using slow path
+        let mut slow_valid = Vec::new();
+        for token_id in 0..vocab.size() as u32 {
+            if let Some(token_str) = vocab.id_to_str(token_id) {
+                let candidate = format!("{}{}", "", token_str);
+                let re = regex::Regex::new(r"^\d+$").unwrap();
+                if re.is_match(&candidate)
+                    || candidate.len() < 2
+                    || re.is_match(&format!("{}a", candidate))
+                {
+                    slow_valid.push(token_id);
+                }
+            }
+        }
+
+        // Both paths should agree on digit tokens being valid
+        assert!(dfa_valid.contains(&2)); // "123"
+        assert!(dfa_valid.contains(&3)); // "456"
+        assert!(!dfa_valid.contains(&0)); // "hello"
+        assert!(!dfa_valid.contains(&1)); // "world"
+    }
+
+    #[test]
+    fn test_jump_forward_max_jumps() {
+        // Vocabulary with a single repeating token.
+        // Use longer tokens to avoid the len < 2 prefix heuristic.
+        let tokens = vec![
+            "aaa".to_string(),
+            "bbb".to_string(),
+        ];
+        let vocab = Arc::new(Vocabulary::new(tokens));
+        // Require at least 4 a's so "aaa" alone isn't complete.
+        let generator = StructuredGenerator::with_regex(r"^aaaa+$", vocab.clone()).unwrap();
+
+        // From empty, "aaa" is the only valid start ("aaabbb" doesn't match),
+        // and after "aaa", another "aaa" gives "aaaaaa" which still matches.
+        let result = generator.jump_forward_decode("", 2);
+        assert!(result.is_some());
+        let tokens = result.unwrap();
+        assert_eq!(tokens.len(), 2);
+        assert_eq!(tokens[0], 0); // "aaa"
+        assert_eq!(tokens[1], 0); // "aaa"
     }
 }

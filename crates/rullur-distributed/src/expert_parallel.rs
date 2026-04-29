@@ -54,23 +54,19 @@ impl TokenRouting {
 
 /// All-to-all token exchange across ranks.
 ///
-/// In a real distributed setting this uses the backend's `send`/`recv` or
-/// `all_gather` + `reduce_scatter`.  For single-process testing it is a no-op.
+/// Uses `all_gather_group` to exchange tensors across all ranks in the group.
+/// In a real distributed setting this would use `send`/`recv` or
+/// `all_gather` + `reduce_scatter`. For single-process testing it is a no-op.
 pub async fn all_to_all_tokens(
     tokens: &DistributedTensor,
     backend: &Arc<dyn DistributedBackend>,
-    _group: &ProcessGroup,
+    group: &ProcessGroup,
 ) -> Result<Vec<DistributedTensor>> {
     if backend.world_size() == 1 {
         return Ok(vec![tokens.clone()]);
     }
 
-    // MOCK: In production this would:
-    // 1. Determine how many tokens go to each rank
-    // 2. Send/recv tokens via backend.send / backend.recv
-    // 3. Return received tensors per rank
-    tracing::warn!("all_to_all_tokens is mocked for single-process testing");
-    Ok(vec![tokens.clone(); backend.world_size()])
+    backend.all_gather_group(tokens, group).await
 }
 
 /// Expert parallel MoE layer.
@@ -274,12 +270,19 @@ impl ExpertParallelMoELayer {
                 expert,
             )?;
 
-            // Scatter back to output.
+            // Scatter back to output, applying gate weights.
             let mut expert_token_idx = 0;
             for (token_idx, &mask) in token_mask.iter().enumerate() {
                 if mask {
+                    // Find the weight for this expert in this token's routing
+                    let weight = routing.expert_indices[token_idx]
+                        .iter()
+                        .position(|&idx| idx == global_expert_idx)
+                        .map(|pos| routing.expert_weights[token_idx][pos])
+                        .unwrap_or(1.0);
+
                     for d in 0..self.hidden_size {
-                        output[[token_idx, d]] += mlp_out[expert_token_idx * self.hidden_size + d];
+                        output[[token_idx, d]] += mlp_out[expert_token_idx * self.hidden_size + d] * weight;
                     }
                     expert_token_idx += 1;
                 }
@@ -356,26 +359,26 @@ impl ExpertParallelMoELayer {
     /// Combine expert outputs from all ranks using the routing weights.
     fn combine_expert_outputs(
         &self,
-        _combined: &[DistributedTensor],
-        routing: &TokenRouting,
+        combined: &[DistributedTensor],
+        _routing: &TokenRouting,
         num_tokens: usize,
         device: Device,
     ) -> Result<DistributedTensor> {
-        // In the mock single-rank path we just return zeros and rely on
-        // the all-reduce to sum everything.  For real multi-rank the
-        // combined tensors would be unpacked and weighted here.
-        let output = Array2::zeros((num_tokens, self.hidden_size));
-
-        // Apply weights (mock: just use the first weight for each token)
-        let mut weighted = output.clone();
-        for (t, weights) in routing.expert_weights.iter().enumerate() {
-            let scale = weights.iter().sum::<f32>();
-            for d in 0..self.hidden_size {
-                weighted[[t, d]] = output[[t, d]] * scale;
+        // Sum outputs from all ranks. Each rank contributed its local experts'
+        // outputs (already weighted in run_local_experts).
+        let mut output = Array2::zeros((num_tokens, self.hidden_size));
+        for tensor in combined {
+            let arr = tensor.to_array2_f32()?;
+            let n_rows = arr.nrows().min(num_tokens);
+            let n_cols = arr.ncols().min(self.hidden_size);
+            for r in 0..n_rows {
+                for c in 0..n_cols {
+                    output[[r, c]] += arr[[r, c]];
+                }
             }
         }
 
-        Ok(DistributedTensor::from_array2_f32(&weighted,
+        Ok(DistributedTensor::from_array2_f32(&output,
             device,
         ))
     }

@@ -16,6 +16,7 @@ use rullur_core::{
 use rullur_executor::{
     multimodal::{
         AudioEncoderConfig, MultiModalInput, MultiModalLLM, ProjectionType, VisionEncoderConfig,
+        VisionEncoderWeights, ViTLayerWeights, MultiModalProjectorWeights, AudioEncoderWeights,
     },
     paged_attention::{
         chunked_prefill::{ChunkConfig, ChunkedPrefillScheduler},
@@ -92,6 +93,7 @@ fn test_chunked_prefill_integration() {
         head_dim: 64,
         dtype: DataType::F32,
         turboquant_config: None,
+        fp8_kv_cache: false,
     };
     let kv_cache = Arc::new(PagedKVCache::new(cache_config, block_allocator.clone()).unwrap());
 
@@ -288,15 +290,102 @@ fn test_structured_generation_integration() {
     );
 }
 
+fn create_test_vision_weights(config: &VisionEncoderConfig) -> VisionEncoderWeights {
+    let num_patches = (config.image_size / config.patch_size).pow(2);
+    let patch_pixels = 3 * config.patch_size * config.patch_size;
+
+    let mut layers = Vec::new();
+    for _ in 0..config.num_layers {
+        layers.push(ViTLayerWeights {
+            norm1_weight: Array1::ones(config.hidden_dim),
+            norm1_bias: None,
+            qkv_weight: Array2::zeros((config.hidden_dim * 3, config.hidden_dim)),
+            qkv_bias: None,
+            o_weight: Array2::zeros((config.hidden_dim, config.hidden_dim)),
+            o_bias: None,
+            norm2_weight: Array1::ones(config.hidden_dim),
+            norm2_bias: None,
+            mlp_fc1_weight: Array2::zeros((config.hidden_dim * 4, config.hidden_dim)),
+            mlp_fc1_bias: None,
+            mlp_fc2_weight: Array2::zeros((config.hidden_dim, config.hidden_dim * 4)),
+            mlp_fc2_bias: None,
+        });
+    }
+
+    VisionEncoderWeights {
+        patch_embed: Array2::zeros((config.hidden_dim, patch_pixels)),
+        patch_embed_bias: Some(Array1::zeros(config.hidden_dim)),
+        pos_embed: Array2::zeros((num_patches, config.hidden_dim)),
+        layers,
+        post_norm_weight: Array1::ones(config.hidden_dim),
+        post_norm_bias: None,
+    }
+}
+
+fn create_test_audio_weights(config: &AudioEncoderConfig) -> AudioEncoderWeights {
+    let mut layers = Vec::new();
+    for _ in 0..config.num_layers {
+        layers.push(ViTLayerWeights {
+            norm1_weight: Array1::ones(config.hidden_dim),
+            norm1_bias: None,
+            qkv_weight: Array2::zeros((config.hidden_dim * 3, config.hidden_dim)),
+            qkv_bias: None,
+            o_weight: Array2::zeros((config.hidden_dim, config.hidden_dim)),
+            o_bias: None,
+            norm2_weight: Array1::ones(config.hidden_dim),
+            norm2_bias: None,
+            mlp_fc1_weight: Array2::zeros((config.hidden_dim * 4, config.hidden_dim)),
+            mlp_fc1_bias: None,
+            mlp_fc2_weight: Array2::zeros((config.hidden_dim, config.hidden_dim * 4)),
+            mlp_fc2_bias: None,
+        });
+    }
+
+    AudioEncoderWeights {
+        conv_weight: Array2::zeros((config.hidden_dim, 3)),
+        conv_bias: Some(Array1::zeros(config.hidden_dim)),
+        pos_embed: Array2::zeros((100, config.hidden_dim)),
+        layers,
+        post_norm_weight: Array1::ones(config.hidden_dim),
+        post_norm_bias: None,
+    }
+}
+
 /// Test 6: Multi-modal Support with vision and audio
 #[test]
 fn test_multimodal_integration() {
     let llm_dim = 4096;
 
     // Create multi-modal LLM with both vision and audio
-    let llm = MultiModalLLM::new(llm_dim)
+    let mut llm = MultiModalLLM::new(llm_dim)
         .with_vision(VisionEncoderConfig::default(), ProjectionType::Linear)
         .with_audio(AudioEncoderConfig::default(), ProjectionType::Mlp);
+
+    // Load vision weights
+    let vision_config = VisionEncoderConfig::default();
+    let vision_weights = create_test_vision_weights(&vision_config);
+    llm.vision_encoder_mut().unwrap().load_weights(vision_weights).unwrap();
+
+    let vision_projector_weights = MultiModalProjectorWeights {
+        weight1: Array2::zeros((llm_dim, vision_config.hidden_dim)),
+        bias1: Some(Array1::zeros(llm_dim)),
+        weight2: None,
+        bias2: None,
+    };
+    llm.vision_projector_mut().unwrap().load_weights(vision_projector_weights).unwrap();
+
+    // Load audio weights
+    let audio_config = AudioEncoderConfig::default();
+    let audio_weights = create_test_audio_weights(&audio_config);
+    llm.audio_encoder_mut().unwrap().load_weights(audio_weights).unwrap();
+
+    let audio_projector_weights = MultiModalProjectorWeights {
+        weight1: Array2::zeros((llm_dim, audio_config.hidden_dim)),
+        bias1: Some(Array1::zeros(llm_dim)),
+        weight2: Some(Array2::zeros((llm_dim, llm_dim))),
+        bias2: Some(Array1::zeros(llm_dim)),
+    };
+    llm.audio_projector_mut().unwrap().load_weights(audio_projector_weights).unwrap();
 
     // Test image processing
     let image = Array3::zeros((3, 224, 224)); // RGB image 224x224
@@ -370,8 +459,20 @@ async fn test_e2e_multifeature_integration() {
     println!("   RadixAttention: Cached system prompt ({} tokens)", system_prompt.len());
 
     // 2. Setup multi-modal processing
-    let llm = MultiModalLLM::new(4096)
+    let mut llm = MultiModalLLM::new(4096)
         .with_vision(VisionEncoderConfig::default(), ProjectionType::Linear);
+
+    let vision_config = VisionEncoderConfig::default();
+    let vision_weights = create_test_vision_weights(&vision_config);
+    llm.vision_encoder_mut().unwrap().load_weights(vision_weights).unwrap();
+
+    let projector_weights = MultiModalProjectorWeights {
+        weight1: Array2::zeros((4096, vision_config.hidden_dim)),
+        bias1: Some(Array1::zeros(4096)),
+        weight2: None,
+        bias2: None,
+    };
+    llm.vision_projector_mut().unwrap().load_weights(projector_weights).unwrap();
 
     let image = Array3::zeros((3, 224, 224));
     let image_embeddings = llm
@@ -398,6 +499,7 @@ async fn test_e2e_multifeature_integration() {
         head_dim: 64,
         dtype: DataType::F32,
         turboquant_config: None,
+        fp8_kv_cache: false,
     };
     let e2e_allocator = Arc::new(BlockAllocator::new(16, num_blocks));
     let kv_cache = Arc::new(PagedKVCache::new(cache_config, e2e_allocator.clone()).unwrap());

@@ -27,6 +27,9 @@ use crate::backend::CollectiveOp;
 use crate::{Device, DistributedBackend, DistributedTensor, ProcessGroup};
 use rullur_core::{DataType, Result, RullurError, TensorShape};
 
+#[cfg(feature = "cuda")]
+use std::sync::OnceLock;
+
 /// Dispatch GEMM to CPU or CUDA backend.
 ///
 /// For CPU tensors this delegates to `rullur_cpu::ops::gemm_f32`.
@@ -57,6 +60,73 @@ fn dispatch_gemm_f32(
 
     // CPU fallback
     rullur_cpu::ops::gemm_f32(a, b, c, alpha, beta, trans_a, trans_b)
+}
+
+#[cfg(feature = "cuda")]
+use cudarc::cublas::{CudaBlas, GemmConfig, Gemm};
+#[cfg(feature = "cuda")]
+use cudarc::driver::CudaDevice;
+
+/// Cached CUDA devices per ordinal to avoid repeated context creation.
+#[cfg(feature = "cuda")]
+static CUDA_DEVICES: OnceLock<std::sync::Mutex<std::collections::HashMap<usize, Arc<CudaDevice>>>> =
+    OnceLock::new();
+
+#[cfg(feature = "cuda")]
+fn get_cuda_device(ordinal: usize) -> Result<Arc<CudaDevice>> {
+    let cache = CUDA_DEVICES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut devices = cache.lock().unwrap();
+
+    if let Some(dev) = devices.get(&ordinal) {
+        return Ok(dev.clone());
+    }
+
+    let dev = CudaDevice::new(ordinal)
+        .map_err(|e| RullurError::Backend(format!("Failed to create CUDA device {}: {:?}", ordinal, e)))?;
+    devices.insert(ordinal, dev.clone());
+    Ok(dev)
+}
+
+/// GPU-resident GEMM using cudarc's safe cuBLAS bindings.
+/// Skips all H<->D copies when inputs and output are already on GPU.
+#[cfg(feature = "cuda")]
+fn cuda_gemm_f32_fast(
+    a: &cudarc::driver::CudaSlice<f32>,
+    b: &cudarc::driver::CudaSlice<f32>,
+    c: &mut cudarc::driver::CudaSlice<f32>,
+    alpha: f32,
+    beta: f32,
+    trans_a: bool,
+    trans_b: bool,
+    m: usize,
+    n: usize,
+    k: usize,
+    device_id: usize,
+) -> Result<()> {
+    let dev = get_cuda_device(device_id)?;
+    let blas = CudaBlas::new(dev)
+        .map_err(|e| RullurError::Backend(format!("Failed to create CudaBlas: {:?}", e)))?;
+
+    // cublas uses column-major, so we swap the roles of A and B compared to row-major
+    let cfg = GemmConfig {
+        transa: if trans_b { cudarc::cublas::sys::cublasOperation_t::CUBLAS_OP_T } else { cudarc::cublas::sys::cublasOperation_t::CUBLAS_OP_N },
+        transb: if trans_a { cudarc::cublas::sys::cublasOperation_t::CUBLAS_OP_T } else { cudarc::cublas::sys::cublasOperation_t::CUBLAS_OP_N },
+        m: n as i32,
+        n: m as i32,
+        k: k as i32,
+        alpha,
+        lda: if trans_b { k as i32 } else { n as i32 },
+        ldb: if trans_a { m as i32 } else { k as i32 },
+        beta,
+        ldc: n as i32,
+    };
+
+    unsafe {
+        blas.gemm(cfg, b, a, c)
+            .map_err(|e| RullurError::Backend(format!("cuBLAS GEMM failed: {:?}", e)))?;
+    }
+
+    Ok(())
 }
 
 #[cfg(feature = "cuda")]
@@ -340,6 +410,38 @@ impl ColumnParallelLinear {
     // weight: [out_features_per_gpu, in_features]
     // output: [batch, out_features_per_gpu]
     fn matmul(&self, input: &DistributedTensor) -> Result<DistributedTensor> {
+        #[cfg(feature = "cuda")]
+        {
+            if let (Some(input_slice), Some(weight_slice)) = (input.cuda_slice(), self.weight.cuda_slice()) {
+                if let (Device::Cuda(device_id), Device::Cuda(_)) = (input.device(), self.weight.device()) {
+                    let batch_size = input.shape().dims[0];
+                    let in_features = input.shape().dims[1];
+                    let out_features = self.weight.shape().dims[0];
+
+                    let m = batch_size;
+                    let n = out_features;
+                    let k = in_features;
+
+                    let dev = get_cuda_device(device_id)?;
+                    let mut output_slice = dev.alloc_zeros::<f32>(m * n)
+                        .map_err(|e| RullurError::Backend(format!("Failed to allocate CUDA output: {:?}", e)))?;
+
+                    cuda_gemm_f32_fast(
+                        input_slice, weight_slice, &mut output_slice,
+                        1.0, 0.0, false, true,
+                        m, n, k, device_id,
+                    )?;
+
+                    let mut output = DistributedTensor::zeros(
+                        TensorShape::new(vec![m, n], DataType::F32),
+                        input.device(),
+                    );
+                    output.set_cuda_slice(output_slice);
+                    return Ok(output);
+                }
+            }
+        }
+
         let input_array = input.to_array2_f32()?;
         let weight_array = self.weight.to_array2_f32()?;
 
@@ -521,6 +623,38 @@ impl RowParallelLinear {
     // weight: [out_features, in_features_per_gpu]
     // output: [batch, out_features]
     fn matmul(&self, input: &DistributedTensor) -> Result<DistributedTensor> {
+        #[cfg(feature = "cuda")]
+        {
+            if let (Some(input_slice), Some(weight_slice)) = (input.cuda_slice(), self.weight.cuda_slice()) {
+                if let (Device::Cuda(device_id), Device::Cuda(_)) = (input.device(), self.weight.device()) {
+                    let batch_size = input.shape().dims[0];
+                    let in_features = input.shape().dims[1];
+                    let out_features = self.weight.shape().dims[0];
+
+                    let m = batch_size;
+                    let n = out_features;
+                    let k = in_features;
+
+                    let dev = get_cuda_device(device_id)?;
+                    let mut output_slice = dev.alloc_zeros::<f32>(m * n)
+                        .map_err(|e| RullurError::Backend(format!("Failed to allocate CUDA output: {:?}", e)))?;
+
+                    cuda_gemm_f32_fast(
+                        input_slice, weight_slice, &mut output_slice,
+                        1.0, 0.0, false, true,
+                        m, n, k, device_id,
+                    )?;
+
+                    let mut output = DistributedTensor::zeros(
+                        TensorShape::new(vec![m, n], DataType::F32),
+                        input.device(),
+                    );
+                    output.set_cuda_slice(output_slice);
+                    return Ok(output);
+                }
+            }
+        }
+
         let input_array = input.to_array2_f32()?;
         let weight_array = self.weight.to_array2_f32()?;
 

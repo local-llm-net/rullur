@@ -19,18 +19,22 @@ rand = { workspace = true }
 ndarray = { workspace = true }
 serde_json = { workspace = true }
 regex = "1.10"
+regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-search", "hybrid", "unicode-perl"] }
 serde = { workspace = true }
 num_cpus = "1.16"
 tokenizers = { workspace = true }
 tracing = { workspace = true }
+rullur-cuda = { path = "../rullur-cuda", optional = true }
 
 [dev-dependencies]
 rullur-cpu = { path = "../rullur-cpu" }
 rullur-distributed = { path = "../rullur-distributed" }
 criterion = { workspace = true }
+safetensors = "0.4"
+tempfile = "3.8"
 
 [features]
 default = []
-cuda = []
+cuda = ["rullur-cuda/cuda"]
 rocm = []
 metal = []
