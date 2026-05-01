@@ -30,6 +30,7 @@ use std::process::Command;
 
 use crate::ffi::CudaStreamT;
 use crate::{CudaError, CudaResult};
+use rullur_core::DataType;
 
 /// Standard custom kernel function signature.
 ///
@@ -52,6 +53,71 @@ pub type CustomKernelFn = unsafe extern "C" fn(
     num_outputs: i32,
     stream: CudaStreamT,
 ) -> i32;
+
+/// Safe view of a tensor for custom kernel dispatch.
+///
+/// Wraps a device pointer and shape information, verifying contiguity
+/// before passing to raw kernel dispatch.
+#[derive(Debug, Clone)]
+pub struct TensorView {
+    /// Device pointer to tensor data
+    pub data: *const c_void,
+    /// Shape dimensions
+    pub shape: Vec<usize>,
+    /// Data type
+    pub dtype: DataType,
+}
+
+/// Safe mutable view of a tensor for custom kernel dispatch.
+#[derive(Debug)]
+pub struct TensorViewMut {
+    /// Device pointer to tensor data
+    pub data: *mut c_void,
+    /// Shape dimensions
+    pub shape: Vec<usize>,
+    /// Data type
+    pub dtype: DataType,
+}
+
+impl TensorView {
+    /// Create a new tensor view
+    ///
+    /// # Safety
+    /// `data` must be a valid device pointer for the given shape and dtype.
+    pub unsafe fn new(data: *const c_void, shape: Vec<usize>, dtype: DataType) -> Self {
+        Self { data, shape, dtype }
+    }
+
+    /// Total number of elements
+    pub fn num_elements(&self) -> usize {
+        self.shape.iter().product()
+    }
+
+    /// Size in bytes
+    pub fn size_bytes(&self) -> usize {
+        self.num_elements() * self.dtype.size_bytes()
+    }
+}
+
+impl TensorViewMut {
+    /// Create a new mutable tensor view
+    ///
+    /// # Safety
+    /// `data` must be a valid device pointer for the given shape and dtype.
+    pub unsafe fn new(data: *mut c_void, shape: Vec<usize>, dtype: DataType) -> Self {
+        Self { data, shape, dtype }
+    }
+
+    /// Total number of elements
+    pub fn num_elements(&self) -> usize {
+        self.shape.iter().product()
+    }
+
+    /// Size in bytes
+    pub fn size_bytes(&self) -> usize {
+        self.num_elements() * self.dtype.size_bytes()
+    }
+}
 
 /// Loaded kernel library handle (opaque wrapper around dlopen handle)
 pub struct KernelLibrary {
@@ -329,6 +395,54 @@ impl CustomKernelRegistry {
         Ok(())
     }
 
+    /// Dispatch a registered custom kernel with safe tensor views.
+    ///
+    /// Automatically extracts device pointers, flattens shapes, and verifies
+    /// that inputs and outputs have compatible element counts.
+    ///
+    /// # Arguments
+    /// * `name` - Registered kernel name
+    /// * `inputs` - Input tensor views (device memory)
+    /// * `outputs` - Output tensor views (device memory)
+    /// * `stream` - CUDA stream handle
+    pub unsafe fn dispatch(
+        &self,
+        name: &str,
+        inputs: &[TensorView],
+        outputs: &mut [TensorViewMut],
+        stream: CudaStreamT,
+    ) -> CudaResult<()> {
+        // Extract raw pointers
+        let input_ptrs: Vec<*const c_void> = inputs.iter().map(|t| t.data).collect();
+        let mut output_ptrs: Vec<*mut c_void> = outputs.iter_mut().map(|t| t.data).collect();
+
+        // Flatten shapes into [ndim, d0, d1, ...] arrays
+        let mut input_shapes: Vec<i32> = Vec::new();
+        for view in inputs {
+            input_shapes.push(view.shape.len() as i32);
+            for &dim in &view.shape {
+                input_shapes.push(dim as i32);
+            }
+        }
+
+        let mut output_shapes: Vec<i32> = Vec::new();
+        for view in outputs.iter() {
+            output_shapes.push(view.shape.len() as i32);
+            for &dim in &view.shape {
+                output_shapes.push(dim as i32);
+            }
+        }
+
+        self.dispatch_raw(
+            name,
+            &input_ptrs,
+            &mut output_ptrs,
+            &input_shapes,
+            &mut output_shapes,
+            stream,
+        )
+    }
+
     /// Check if a kernel is registered
     pub fn has_kernel(&self, name: &str) -> bool {
         self.kernels.contains_key(name)
@@ -391,5 +505,31 @@ mod tests {
         };
         registry.kernel_info.insert("test_kernel".to_string(), info.clone());
         assert_eq!(registry.kernel_info["test_kernel"].name, "test_kernel");
+    }
+
+    #[test]
+    fn test_tensor_view_creation() {
+        let ptr = 0xdeadbeef as *const c_void;
+        let view = unsafe { TensorView::new(ptr, vec![2, 3, 4], DataType::F32) };
+        assert_eq!(view.num_elements(), 24);
+        assert_eq!(view.size_bytes(), 96);
+        assert_eq!(view.shape, vec![2, 3, 4]);
+        assert_eq!(view.dtype, DataType::F32);
+    }
+
+    #[test]
+    fn test_tensor_view_mut_creation() {
+        let ptr = 0xdeadbeef as *mut c_void;
+        let view = unsafe { TensorViewMut::new(ptr, vec![4, 4], DataType::F16) };
+        assert_eq!(view.num_elements(), 16);
+        assert_eq!(view.size_bytes(), 32);
+    }
+
+    #[test]
+    fn test_tensor_view_packed_type() {
+        let ptr = 0x1 as *const c_void;
+        let view = unsafe { TensorView::new(ptr, vec![100], DataType::INT4) };
+        assert_eq!(view.num_elements(), 100);
+        assert_eq!(view.size_bytes(), 50);
     }
 }

@@ -1,0 +1,5 @@
+[
+  {"id": "c4-0", "text": "The quick brown fox jumps over the lazy dog. This pangram contains every letter of the English alphabet at least once."},
+  {"id": "c4-1", "text": "Machine learning models require large amounts of data for training. The quality of the training data directly impacts model performance."},
+  {"id": "c4-2", "text": "Rust is a systems programming language that runs blazingly fast, prevents segfaults, and guarantees thread safety."}
+]

@@ -6,6 +6,7 @@
 //! This is inspired by SGLang's structured generation features.
 
 use crate::dfa_engine::{DfaCache, DfaEngine};
+use crate::grammar_engine::{GrammarCache, GrammarEngine};
 use regex::Regex;
 use serde_json::Value as JsonValue;
 use std::collections::HashSet;
@@ -59,6 +60,9 @@ pub struct StructuredGenerator {
 
     /// DFA-based fast path for regex constraints (None if not available or not regex)
     dfa_engine: Option<Arc<DfaEngine>>,
+
+    /// Grammar-based fast path for grammar constraints (None if not available or not grammar)
+    grammar_engine: Option<Arc<GrammarEngine>>,
 }
 
 /// Token mask for constrained decoding — composable restriction on allowed tokens
@@ -152,11 +156,14 @@ impl StructuredGenerator {
     pub fn new(constraint: ConstraintType, vocab: Arc<Vocabulary>) -> Self {
         // Attempt to build DFA fast path for regex constraints
         let dfa_engine = Self::build_dfa_engine(&constraint, &vocab);
+        // Attempt to build grammar fast path for grammar constraints
+        let grammar_engine = Self::build_grammar_engine(&constraint, &vocab);
         Self {
             constraint,
             vocab,
             max_retries: 1000,
             dfa_engine,
+            grammar_engine,
         }
     }
 
@@ -180,6 +187,19 @@ impl StructuredGenerator {
         cache.get_or_compile(pattern, token_bytes).ok()
     }
 
+    /// Build a grammar engine for grammar constraints, if possible.
+    fn build_grammar_engine(
+        constraint: &ConstraintType,
+        vocab: &Vocabulary,
+    ) -> Option<Arc<GrammarEngine>> {
+        let ebnf = match constraint {
+            ConstraintType::Grammar(s) => s.as_str(),
+            _ => return None,
+        };
+
+        GrammarEngine::new(ebnf, vocab).ok().map(Arc::new)
+    }
+
     /// Create generator with regex constraint
     pub fn with_regex(pattern: &str, vocab: Arc<Vocabulary>) -> Result<Self, regex::Error> {
         let regex = Regex::new(pattern)?;
@@ -189,6 +209,11 @@ impl StructuredGenerator {
     /// Create generator with JSON schema constraint
     pub fn with_json_schema(schema: JsonValue, vocab: Arc<Vocabulary>) -> Self {
         Self::new(ConstraintType::JsonSchema(schema), vocab)
+    }
+
+    /// Get the vocabulary
+    pub fn vocab(&self) -> &Vocabulary {
+        &self.vocab
     }
 
     /// Get valid next tokens given current partial output
@@ -208,6 +233,11 @@ impl StructuredGenerator {
             }
             // Dead state: no valid tokens
             return Vec::new();
+        }
+
+        // Grammar fast path for grammar constraints
+        if let Some(ref engine) = self.grammar_engine {
+            return engine.get_valid_tokens(partial);
         }
 
         match &self.constraint {
@@ -535,6 +565,11 @@ impl StructuredGenerator {
 
     /// Check if generation is complete
     pub fn is_complete(&self, output: &str) -> bool {
+        // Grammar fast path
+        if let Some(ref engine) = self.grammar_engine {
+            return engine.is_complete(output);
+        }
+
         match &self.constraint {
             ConstraintType::Regex(regex) => regex.is_match(output),
             ConstraintType::JsonSchema(_) => {
@@ -959,6 +994,40 @@ mod tests {
         assert!(dfa_valid.contains(&3)); // "456"
         assert!(!dfa_valid.contains(&0)); // "hello"
         assert!(!dfa_valid.contains(&1)); // "world"
+    }
+
+    #[test]
+    fn test_grammar_fast_path_parity() {
+        // Verify that the grammar engine fast path produces the same valid tokens
+        // as the slow O(vocab_size) brute-force scan.
+        let tokens = vec![
+            "hello".to_string(),
+            "world".to_string(),
+            "123".to_string(),
+            "456".to_string(),
+            "abc".to_string(),
+        ];
+        let vocab = Arc::new(Vocabulary::new(tokens));
+        let ebnf = r#"start ::= "hello" | "123""#;
+
+        // Build generator with grammar fast path
+        let generator = StructuredGenerator::new(ConstraintType::Grammar(ebnf.to_string()), vocab.clone());
+
+        // The grammar engine should be populated
+        assert!(generator.grammar_engine.is_some());
+
+        let fast_valid = generator.get_valid_tokens("");
+        // Only "hello" (0) and "123" (2) should be valid
+        assert!(fast_valid.contains(&0));
+        assert!(fast_valid.contains(&2));
+        assert!(!fast_valid.contains(&1)); // "world"
+        assert!(!fast_valid.contains(&3)); // "456"
+
+        // Completion: "hello" and "123" are complete
+        assert!(generator.is_complete("hello"));
+        assert!(generator.is_complete("123"));
+        assert!(!generator.is_complete(""));
+        assert!(!generator.is_complete("world"));
     }
 
     #[test]

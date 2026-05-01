@@ -1,6 +1,7 @@
 //! Text generation with autoregressive decoding
 
 use crate::{sample_token, InferenceSession, KVCache, LoRAManager, SamplingStrategy};
+use crate::structured_generation::{ConstraintType, StructuredGenerator, Vocabulary};
 use rullur_core::{Result, RullurError};
 use std::sync::Arc;
 
@@ -41,6 +42,7 @@ pub struct TextGenerator {
     config: GenerationConfig,
     kv_cache: Option<KVCache>,
     lora_manager: Option<LoRAManager>,
+    constraint: Option<StructuredGenerator>,
 }
 
 impl TextGenerator {
@@ -57,6 +59,7 @@ impl TextGenerator {
             config,
             kv_cache,
             lora_manager: None,
+            constraint: None,
         }
     }
 
@@ -77,6 +80,7 @@ impl TextGenerator {
             config,
             kv_cache,
             lora_manager: Some(lora_manager),
+            constraint: None,
         }
     }
 
@@ -93,6 +97,21 @@ impl TextGenerator {
     /// Get mutable reference to LoRA manager
     pub fn lora_manager_mut(&mut self) -> Option<&mut LoRAManager> {
         self.lora_manager.as_mut()
+    }
+
+    /// Set a structured generation constraint
+    pub fn set_constraint(&mut self, constraint: ConstraintType, vocab: Arc<Vocabulary>) {
+        self.constraint = Some(StructuredGenerator::new(constraint, vocab));
+    }
+
+    /// Clear the structured generation constraint
+    pub fn clear_constraint(&mut self) {
+        self.constraint = None;
+    }
+
+    /// Get the current constraint generator
+    pub fn constraint(&self) -> Option<&StructuredGenerator> {
+        self.constraint.as_ref()
     }
 
     /// Generate text autoregressively
@@ -120,6 +139,9 @@ impl TextGenerator {
         // For simplicity, we'll process one token at a time
         // In production, you'd batch the prompt for efficiency
 
+        // Track generated text for constraint validation
+        let mut partial_text = String::new();
+
         // Generate new tokens autoregressively
         for _step in 0..self.config.max_new_tokens {
             // Check if we've hit max sequence length
@@ -127,11 +149,36 @@ impl TextGenerator {
                 break;
             }
 
+            // Jump-forward decoding: if constraint allows exactly one token, emit it directly
+            if let Some(ref constraint) = self.constraint {
+                if let Some(jump_tokens) = constraint.jump_forward_decode(&partial_text, 16) {
+                    for token_id in jump_tokens {
+                        if let Some(token_str) = constraint.vocab().id_to_str(token_id) {
+                            partial_text.push_str(token_str);
+                        }
+                        generated_tokens.push(token_id);
+                        if generated_tokens.len() >= self.config.max_seq_len {
+                            break;
+                        }
+                    }
+                    // After jump-forward, check completion
+                    if constraint.is_complete(&partial_text) {
+                        break;
+                    }
+                    continue;
+                }
+            }
+
             // Get the last token to process
             let current_token = generated_tokens[generated_tokens.len() - 1];
 
             // Run inference for current token
-            let logits = self.forward_step(current_token)?;
+            let mut logits = self.forward_step(current_token)?;
+
+            // Apply constraint logit mask if present
+            if let Some(ref constraint) = self.constraint {
+                constraint.apply_logit_mask(&mut logits, &partial_text);
+            }
 
             // Sample next token
             let next_token = sample_token(&logits, &self.config.sampling_strategy)?;
@@ -139,6 +186,18 @@ impl TextGenerator {
             // Check for stop tokens
             if self.config.stop_token_ids.contains(&(next_token as u32)) {
                 break;
+            }
+
+            // Update partial text for next constraint check
+            if let Some(ref constraint) = self.constraint {
+                if let Some(token_str) = constraint.vocab().id_to_str(next_token as u32) {
+                    partial_text.push_str(token_str);
+                }
+                // Check if constraint is satisfied
+                if constraint.is_complete(&partial_text) {
+                    generated_tokens.push(next_token as u32);
+                    break;
+                }
             }
 
             // Add to sequence

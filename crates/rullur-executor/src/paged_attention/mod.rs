@@ -13,12 +13,14 @@ pub mod cache;
 pub mod scheduler;
 pub mod radix_cache;
 pub mod chunked_prefill;
+pub mod offloader;
 
 pub use block_manager::{BlockAllocator, BlockId, BlockTable, RequestId};
 pub use cache::{PagedKVCache, CacheConfig};
 pub use scheduler::{ContinuousBatcher, Request, Batch, RequestState};
 pub use radix_cache::{RadixCache, RadixStats, TokenSeq};
 pub use chunked_prefill::{ChunkedBatch, ChunkedPrefillScheduler, ChunkedRequest, ChunkConfig};
+pub use offloader::{KVCacheOffloader, CpuKVBlock};
 
 use rullur_core::Result;
 

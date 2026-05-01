@@ -204,8 +204,10 @@ pub struct CudaBackend {
     kv_cache: RwLock<Option<CudaKVCache>>,
     /// Tracks which attention layer we're currently processing (resets each forward pass).
     attn_layer_counter: AtomicU64,
-    /// Optional CUDA graph for static-shape op replay.
-    cuda_graph: RwLock<Option<CudaGraph>>,
+    /// Cache of captured CUDA graphs keyed by operation signature.
+    graph_cache: RwLock<HashMap<String, CudaGraph>>,
+    /// Whether to use CUDA graph capture/replay for eligible operations.
+    use_cuda_graphs: AtomicBool,
 }
 
 #[cfg(feature = "cuda")]
@@ -273,7 +275,8 @@ impl CudaBackend {
             total_memory_bytes: detect_total_memory_bytes(),
             kv_cache: RwLock::new(None),
             attn_layer_counter: AtomicU64::new(0),
-            cuda_graph: RwLock::new(None),
+            graph_cache: RwLock::new(HashMap::new()),
+            use_cuda_graphs: AtomicBool::new(false),
         })
     }
 
@@ -362,22 +365,106 @@ impl CudaBackend {
         }
     }
 
+    /// Run a closure under CUDA graph capture/replay.
+    ///
+    /// On the first call with a given key, captures the graph by recording
+    /// all CUDA operations launched by `f`. On subsequent calls, replays the
+    /// captured graph instead of re-executing `f`.
+    ///
+    /// # Returns
+    /// * `Ok(true)` - Graph was replayed from cache
+    /// * `Ok(false)` - Graph was captured for the first time
+    /// * `Err(e)` - Capture or replay failed
+    ///
+    /// # Arguments
+    /// * `key` - Unique identifier for this graph (typically op name + shape hash)
+    /// * `f` - Closure that launches the CUDA operations to capture
+    pub fn run_with_graph<F>(&self,
+        key: &str,
+        f: F,
+    ) -> CudaResult<bool>
+    where
+        F: FnOnce() -> CudaResult<()>,
+    {
+        // Check if we already have a captured graph for this key
+        {
+            let cache = self.graph_cache.read();
+            if let Some(graph) = cache.get(key) {
+                if graph.is_ready() {
+                    graph.launch(self.stream)?;
+                    return Ok(true);
+                }
+            }
+        }
+
+        // No cached graph: capture a new one
+        let mut graph = CudaGraph::new();
+        graph.capture_begin(self.stream)?;
+
+        f()?;
+
+        graph.capture_end(self.stream)?;
+
+        // Store in cache
+        let mut cache = self.graph_cache.write();
+        cache.insert(key.to_string(), graph);
+
+        Ok(false)
+    }
+
+    /// Enable or disable CUDA graph usage.
+    pub fn set_use_cuda_graphs(&self, enabled: bool) {
+        self.use_cuda_graphs.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Check if CUDA graphs are enabled.
+    pub fn use_cuda_graphs(&self) -> bool {
+        self.use_cuda_graphs.load(Ordering::Relaxed)
+    }
+
+    /// Alias for use_cuda_graphs, used by InferenceSession.
+    pub fn is_graph_capture_enabled(&self) -> bool {
+        self.use_cuda_graphs()
+    }
+
     /// Attempt to capture or replay a CUDA graph for the given micro-op.
     ///
     /// Returns `Ok(true)` if the op was handled via graph capture/replay,
     /// `Ok(false)` if normal execution should proceed.
     pub fn maybe_capture_graph(
         &self,
-        _op: &MicroOp,
+        op: &MicroOp,
         _buffers: &BufferMap,
     ) -> RullurResult<bool> {
+        if !self.use_cuda_graphs() {
+            return Ok(false);
+        }
+
         // Graph capture requires SM 80+ (Ampere, Ada, Hopper, Blackwell)
         match self.backend_type {
             BackendType::CudaAmpere
             | BackendType::CudaAda
             | BackendType::CudaHopper
             | BackendType::CudaBlackwell => {
-                // Stub: full graph capture/replay logic to be implemented
+                // Build a stable key from the op type and dimensions
+                let key = format!("{:?}", op.op_type);
+
+                // Check if we have a cached graph
+                {
+                    let cache = self.graph_cache.read();
+                    if let Some(graph) = cache.get(&key) {
+                        if graph.is_ready() {
+                            return graph.launch(self.stream).map(|_| true).map_err(|e| {
+                                RullurError::Backend(format!("CUDA graph launch failed: {}", e))
+                            });
+                        }
+                    }
+                }
+
+                // Not cached: fall through to normal execution for now.
+                // Full capture would require executing the op inside capture_begin/end,
+                // which is complex because execute_micro_op_native already launches kernels.
+                // The caller should use run_with_graph for explicit capture instead.
                 Ok(false)
             }
             _ => Ok(false),
@@ -2636,6 +2723,10 @@ impl CudaBackend {
 
 #[cfg(feature = "cuda")]
 impl Backend for CudaBackend {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
     fn execute_micro_op(&self, op: &dyn MicroOpTrait, buffers: &BufferMap) -> RullurResult<()> {
         let micro_op = op
             .as_any()

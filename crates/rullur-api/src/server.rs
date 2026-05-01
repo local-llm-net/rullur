@@ -226,6 +226,7 @@ impl ApiServer {
     fn build_router(&self) -> Router {
         let state = AppState {
             engine: self.engine.clone(),
+            metrics: crate::metrics_registry::MetricsRegistry::new(),
         };
 
         // Auth state
@@ -250,7 +251,11 @@ impl ApiServer {
             .route("/generate", post(generate))
             .route("/health", get(health))
             .route("/health/ready", get(health_ready))
-            .route("/metrics", get(prometheus_metrics));
+            .route("/metrics", get(prometheus_metrics))
+            .route("/lora/load", post(load_lora_adapter))
+            .route("/lora/unload", post(unload_lora_adapter))
+            .route("/lora/activate", post(activate_lora_adapter))
+            .route("/lora/list", get(list_lora_adapters));
 
         // Combine all routes
         let mut app = Router::new()

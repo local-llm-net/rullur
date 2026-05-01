@@ -87,6 +87,8 @@ pub struct PagedKVCache {
 
     /// Per-request per-layer TurboQuant compressed value caches.
     turboquant_value_caches: Mutex<HashMap<RequestId, Vec<TurboQuantCache>>>,
+    /// Optional CPU offloader for KV cache blocks.
+    offloader: parking_lot::Mutex<Option<super::offloader::KVCacheOffloader>>,
 }
 
 #[derive(Debug, Clone)]
@@ -167,7 +169,14 @@ impl PagedKVCache {
             request_metadata: Mutex::new(HashMap::new()),
             turboquant_key_caches: Mutex::new(HashMap::new()),
             turboquant_value_caches: Mutex::new(HashMap::new()),
+            offloader: parking_lot::Mutex::new(None),
         })
+    }
+
+    /// Attach a CPU offloader to this cache.
+    pub fn with_offloader(self, offloader: super::offloader::KVCacheOffloader) -> Self {
+        *self.offloader.lock() = Some(offloader);
+        self
     }
 
     /// Allocate cache for a new request.

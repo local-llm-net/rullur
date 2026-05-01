@@ -1,0 +1,8 @@
+[
+  {"id": "sharegpt-1x-0", "suite": "sharegpt", "concurrency": 1, "prompt": "Hello, how are you today?", "max_tokens": 128},
+  {"id": "sharegpt-1x-1", "suite": "sharegpt", "concurrency": 1, "prompt": "Can you explain quantum computing in simple terms?", "max_tokens": 128},
+  {"id": "sharegpt-4x-0", "suite": "sharegpt", "concurrency": 4, "prompt": "Write a Python function to reverse a string.", "max_tokens": 128},
+  {"id": "sharegpt-4x-1", "suite": "sharegpt", "concurrency": 4, "prompt": "What are the main differences between REST and GraphQL?", "max_tokens": 128},
+  {"id": "sharegpt-16x-0", "suite": "sharegpt", "concurrency": 16, "prompt": "Generate a short story about a robot learning to paint.", "max_tokens": 128},
+  {"id": "sharegpt-16x-1", "suite": "sharegpt", "concurrency": 16, "prompt": "List 5 ways to improve database query performance.", "max_tokens": 128}
+]

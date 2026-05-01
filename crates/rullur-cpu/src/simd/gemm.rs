@@ -92,6 +92,45 @@ pub fn rmsnorm_f32(x: ArrayView2<f32>, eps: f32) -> ndarray::Array2<f32> {
     }
 }
 
+/// GELU with automatic SIMD dispatch
+pub fn gelu_f32(x: ArrayView2<f32>) -> ndarray::Array2<f32> {
+    match simd_level() {
+        #[cfg(target_arch = "aarch64")]
+        SimdLevel::Neon => unsafe { super::neon::gelu_f32_neon(x) },
+        _ => super::fallback::gelu_f32_scalar(x),
+    }
+}
+
+/// SiLU with automatic SIMD dispatch
+pub fn silu_f32(x: ArrayView2<f32>) -> ndarray::Array2<f32> {
+    match simd_level() {
+        #[cfg(target_arch = "aarch64")]
+        SimdLevel::Neon => unsafe { super::neon::silu_f32_neon(x) },
+        _ => super::fallback::silu_f32_scalar(x),
+    }
+}
+
+/// SwiGLU with automatic SIMD dispatch
+pub fn swiglu_f32(
+    gate: ArrayView2<f32>,
+    up: ArrayView2<f32>,
+) -> ndarray::Array2<f32> {
+    match simd_level() {
+        #[cfg(target_arch = "aarch64")]
+        SimdLevel::Neon => unsafe { super::neon::swiglu_f32_neon(gate, up) },
+        _ => super::fallback::swiglu_f32_scalar(gate, up),
+    }
+}
+
+/// Layer Normalization with automatic SIMD dispatch
+pub fn layer_norm_f32(x: ArrayView2<f32>, eps: f32) -> ndarray::Array2<f32> {
+    match simd_level() {
+        #[cfg(target_arch = "aarch64")]
+        SimdLevel::Neon => unsafe { super::neon::layer_norm_f32_neon(x, eps) },
+        _ => super::fallback::layer_norm_f32_scalar(x, eps),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

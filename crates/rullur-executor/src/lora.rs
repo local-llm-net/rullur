@@ -486,6 +486,11 @@ impl LoRAManager {
         &self.active_adapters
     }
 
+    /// List all registered adapter names
+    pub fn list_adapters(&self) -> Vec<String> {
+        self.registry.keys().cloned().collect()
+    }
+
     /// Apply all active adapters to output
     ///
     /// This is called during inference to add LoRA contributions.

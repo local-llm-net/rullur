@@ -26,6 +26,7 @@ pub mod structured_gen;
 pub mod paged_attention;
 pub mod structured_generation;
 pub mod grammar;
+pub mod grammar_engine;
 pub mod dfa_engine;
 pub mod disaggregated;
 pub mod serving_engine;
@@ -60,6 +61,7 @@ pub use structured_generation::{
     ConstraintType, StructuredGenerator, Vocabulary,
     TokenMask, JsonGenerator, RegexGenerator, ChoiceGenerator,
 };
+pub use grammar_engine::{GrammarEngine, GrammarCache};
 pub use serving_engine::{
     ServingEngine, ServingConfig, GenerationParams, GenerationOutput,
     StopReason as ServingStopReason, StreamToken as ServingStreamToken, EngineStats,

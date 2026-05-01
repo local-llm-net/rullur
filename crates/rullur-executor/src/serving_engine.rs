@@ -37,6 +37,7 @@ use crate::paged_attention::{
 };
 use crate::sampling::{sample_token, SamplingStrategy};
 use crate::speculative::{apply_temperature_softmax, sample_categorical};
+use crate::lora::{LoRAAdapter, LoRAManager};
 use crate::structured_generation::{ConstraintType, StructuredGenerator, Vocabulary};
 use ndarray::Array2;
 use parking_lot::Mutex;
@@ -93,6 +94,26 @@ pub struct ServingConfig {
     pub n_speculate: usize,
     /// Disaggregated serving configuration (None = combined prefill+decode).
     pub disaggregated_config: Option<DisaggregatedConfig>,
+    /// KV cache CPU offloading configuration (None = no offloading).
+    pub offload_config: Option<OffloadConfig>,
+}
+
+/// Configuration for weight / KV cache offloading to CPU.
+#[derive(Debug, Clone)]
+pub struct OffloadConfig {
+    /// Enable KV cache CPU offloading: copy blocks to host memory when not in use.
+    pub cpu_offload: bool,
+    /// Enable layer-wise weight streaming (stub: not yet implemented).
+    pub layer_streaming: bool,
+}
+
+impl Default for OffloadConfig {
+    fn default() -> Self {
+        Self {
+            cpu_offload: false,
+            layer_streaming: false,
+        }
+    }
 }
 
 impl Default for ServingConfig {
@@ -119,6 +140,7 @@ impl Default for ServingConfig {
             fp8_kv_cache: false,
             n_speculate: 4,
             disaggregated_config: None,
+            offload_config: None,
         }
     }
 }
@@ -142,6 +164,8 @@ pub struct GenerationParams {
     pub constraint: Option<ConstraintType>,
     /// Number of top logprobs to return (0 = disabled)
     pub logprobs: usize,
+    /// Optional LoRA adapter name to use for this generation
+    pub lora_adapter: Option<String>,
 }
 
 impl Default for GenerationParams {
@@ -155,6 +179,7 @@ impl Default for GenerationParams {
             stop_sequences: Vec::new(),
             constraint: None,
             logprobs: 0,
+            lora_adapter: None,
         }
     }
 }
@@ -259,6 +284,11 @@ pub trait ServableModel: Send + Sync {
     fn vocab_size(&self) -> usize;
 
     fn eos_token_ids(&self) -> Vec<u32>;
+
+    /// Set the currently active LoRA adapter by name.
+    ///
+    /// Default implementation is a no-op for models that don't support LoRA.
+    fn set_current_adapter(&self, _adapter_name: Option<String>) {}
 }
 
 /// Per-request state for the draft model in speculative decoding.
@@ -309,6 +339,8 @@ pub struct ServingEngine<M: ServableModel> {
     kv_connector: Mutex<Option<Arc<dyn KvTransferConnector>>>,
     /// Pending decode requests waiting for KV transfer (decode nodes only)
     pending_decode_requests: Mutex<HashMap<RequestId, (Vec<u32>, GenerationParams)>>,
+    /// LoRA adapter manager for dynamic LoRA serving
+    lora_manager: Mutex<Option<Arc<std::sync::RwLock<LoRAManager>>>>,
 }
 
 impl<M: ServableModel> ServingEngine<M> {
@@ -331,7 +363,16 @@ impl<M: ServableModel> ServingEngine<M> {
         };
 
         let block_allocator = Arc::new(BlockAllocator::new(config.block_size, config.max_blocks));
-        let kv_cache = Arc::new(PagedKVCache::new(cache_config.clone(), block_allocator.clone())?);
+        let kv_cache = {
+            let cache = PagedKVCache::new(cache_config.clone(), block_allocator.clone())?;
+            if let Some(ref offload) = config.offload_config {
+                Arc::new(cache.with_offloader(super::paged_attention::KVCacheOffloader::new(
+                    offload.cpu_offload,
+                )))
+            } else {
+                Arc::new(cache)
+            }
+        };
         let radix_cache = RadixCache::new(block_allocator.clone());
         let batcher = ContinuousBatcher::new(
             config.max_batch_size,
@@ -394,12 +435,70 @@ impl<M: ServableModel> ServingEngine<M> {
             draft_request_states: Mutex::new(HashMap::new()),
             kv_connector: Mutex::new(None),
             pending_decode_requests: Mutex::new(HashMap::new()),
+            lora_manager: Mutex::new(None),
         })
     }
 
     /// Set the KV transfer connector for disaggregated serving.
     pub fn set_kv_connector(&self, connector: Arc<dyn KvTransferConnector>) {
         *self.kv_connector.lock() = Some(connector);
+    }
+
+    /// Set the LoRA manager for dynamic adapter serving.
+    pub fn set_lora_manager(&self, manager: Arc<std::sync::RwLock<LoRAManager>>) {
+        *self.lora_manager.lock() = Some(manager);
+    }
+
+    /// Load a LoRA adapter from a directory and register it with the manager.
+    ///
+    /// Returns the adapter name on success.
+    pub fn load_lora_adapter(&self, path: &std::path::Path) -> Result<String> {
+        let adapter = LoRAAdapter::load_from_directory(path)?;
+        let name = adapter.name.clone();
+        let manager = self.lora_manager.lock();
+        if let Some(ref mgr) = *manager {
+            mgr.write().unwrap().register(adapter);
+            Ok(name)
+        } else {
+            Err(RullurError::InvalidRequest(
+                "LoRA manager not initialized. Call set_lora_manager first.".to_string(),
+            ))
+        }
+    }
+
+    /// Unload a LoRA adapter by name.
+    pub fn unload_lora_adapter(&self, name: &str) {
+        let manager = self.lora_manager.lock();
+        if let Some(ref mgr) = *manager {
+            mgr.write().unwrap().deactivate(name);
+        }
+    }
+
+    /// Activate a LoRA adapter for subsequent requests.
+    pub fn activate_lora_adapter(&self, name: &str) -> Result<()> {
+        let manager = self.lora_manager.lock();
+        if let Some(ref mgr) = *manager {
+            mgr.write().unwrap().activate(name)
+        } else {
+            Err(RullurError::InvalidRequest(
+                "LoRA manager not initialized. Call set_lora_manager first.".to_string(),
+            ))
+        }
+    }
+
+    /// Get the LoRA manager if set.
+    pub fn lora_manager(&self) -> Option<Arc<std::sync::RwLock<LoRAManager>>> {
+        self.lora_manager.lock().clone()
+    }
+
+    /// List all registered LoRA adapter names.
+    pub fn list_lora_adapters(&self) -> Vec<String> {
+        let manager = self.lora_manager.lock();
+        if let Some(ref mgr) = *manager {
+            mgr.read().unwrap().list_adapters()
+        } else {
+            Vec::new()
+        }
     }
 
     /// Add a new request to the engine
@@ -1483,6 +1582,18 @@ impl<M: ServableModel> ServingEngine<M> {
                         RullurError::Backend(format!("Failed to create position array: {}", e))
                     })?;
 
+                // Activate LoRA adapter if any request in the batch specifies one.
+                // For mixed-adapter batches, use the first request's adapter.
+                let adapter = active_decode
+                    .first()
+                    .and_then(|(_, req_id, _)| {
+                        self.request_states
+                            .lock()
+                            .get(req_id)
+                            .and_then(|s| s.params.lora_adapter.clone())
+                    });
+                self.model.set_current_adapter(adapter);
+
                 // Use CUDA graph replay for static-shape decode steps when enabled.
                 let logits = if self.config.use_cuda_graphs {
                     self.model.forward_decode(
@@ -2376,6 +2487,7 @@ mod tests {
             fp8_kv_cache: false,
             n_speculate: 4,
             disaggregated_config: None,
+            offload_config: None,
         };
 
         let model = MockModel {
@@ -2416,6 +2528,7 @@ mod tests {
             fp8_kv_cache: false,
             n_speculate: 4,
             disaggregated_config: None,
+            offload_config: None,
         };
 
         let model = MockModel {
@@ -2460,6 +2573,7 @@ mod tests {
             fp8_kv_cache: false,
             n_speculate: 4,
             disaggregated_config: None,
+            offload_config: None,
         };
 
         let model = MockModel {
@@ -2507,6 +2621,7 @@ mod tests {
             fp8_kv_cache: false,
             n_speculate: 0,
             disaggregated_config: None,
+            offload_config: None,
         };
 
         let mut prefill_config = base_config.clone();

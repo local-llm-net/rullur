@@ -99,6 +99,10 @@ pub struct CompletionRequest {
     /// Stream options (e.g. include_usage)
     #[serde(default)]
     pub stream_options: Option<StreamOptions>,
+
+    /// LoRA adapter name to use for this generation
+    #[serde(default)]
+    pub lora_adapter: Option<String>,
 }
 
 /// Prompt input (can be string or list of strings)
@@ -287,6 +291,10 @@ pub struct ChatCompletionRequest {
     /// Stream options (e.g. include_usage)
     #[serde(default)]
     pub stream_options: Option<StreamOptions>,
+
+    /// LoRA adapter name to use for this generation
+    #[serde(default)]
+    pub lora_adapter: Option<String>,
 }
 
 impl ChatCompletionRequest {
@@ -481,6 +489,10 @@ pub struct SamplingParams {
     /// Constraint for structured generation (derived from regex/json_schema fields)
     #[serde(skip)]
     pub constraint: Option<rullur_executor::ConstraintType>,
+
+    /// LoRA adapter name to use for this generation
+    #[serde(default)]
+    pub lora_adapter: Option<String>,
 }
 
 impl Default for SamplingParams {
@@ -497,8 +509,66 @@ impl Default for SamplingParams {
             ignore_eos: false,
             logprobs: None,
             constraint: None,
+            lora_adapter: None,
         }
     }
+}
+
+/// LoRA adapter load request
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct LoRALoadRequest {
+    /// Path to the LoRA adapter directory
+    pub path: String,
+}
+
+/// LoRA adapter load response
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoRALoadResponse {
+    /// Name of the loaded adapter
+    pub adapter_name: String,
+    /// Whether the load succeeded
+    pub success: bool,
+    /// Error message if load failed
+    pub error: Option<String>,
+}
+
+/// LoRA adapter unload request
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct LoRAUnloadRequest {
+    /// Name of the adapter to unload
+    pub adapter_name: String,
+}
+
+/// LoRA adapter unload response
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoRAUnloadResponse {
+    /// Whether the unload succeeded
+    pub success: bool,
+}
+
+/// LoRA adapter activation request
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct LoRAActivateRequest {
+    /// Name of the adapter to activate
+    pub adapter_name: String,
+}
+
+/// LoRA adapter activation response
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoRAActivateResponse {
+    /// Whether the activation succeeded
+    pub success: bool,
+    /// Error message if activation failed
+    pub error: Option<String>,
+}
+
+/// LoRA adapter list response
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoRAListResponse {
+    /// Names of all registered adapters
+    pub adapters: Vec<String>,
+    /// Currently active adapter (if any)
+    pub active_adapter: Option<String>,
 }
 
 /// vLLM-style generate response

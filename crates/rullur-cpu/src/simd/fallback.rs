@@ -88,6 +88,52 @@ pub fn rmsnorm_f32_fallback(input: &[f32], weight: &[f32], output: &mut [f32], e
     }
 }
 
+/// Scalar GELU activation
+pub fn gelu_f32_scalar(x: ArrayView2<f32>) -> ndarray::Array2<f32> {
+    let sqrt_2_over_pi = (2.0_f32 / std::f32::consts::PI).sqrt();
+    x.mapv(|v| {
+        let inner = sqrt_2_over_pi * (v + 0.044715 * v.powi(3));
+        0.5 * v * (1.0 + inner.tanh())
+    })
+}
+
+/// Scalar SiLU activation
+pub fn silu_f32_scalar(x: ArrayView2<f32>) -> ndarray::Array2<f32> {
+    x.mapv(|v| {
+        let sigmoid = 1.0 / (1.0 + (-v).exp());
+        v * sigmoid
+    })
+}
+
+/// Scalar SwiGLU activation
+pub fn swiglu_f32_scalar(
+    gate: ArrayView2<f32>,
+    up: ArrayView2<f32>,
+) -> ndarray::Array2<f32> {
+    let mut output = ndarray::Array2::zeros(gate.dim());
+    for ((i, j), &g) in gate.indexed_iter() {
+        let sigmoid = 1.0 / (1.0 + (-g).exp());
+        let swish = g * sigmoid;
+        output[[i, j]] = swish * up[[i, j]];
+    }
+    output
+}
+
+/// Scalar Layer Normalization
+pub fn layer_norm_f32_scalar(x: ArrayView2<f32>, eps: f32) -> ndarray::Array2<f32> {
+    let (rows, cols) = x.dim();
+    let mut output = ndarray::Array2::zeros((rows, cols));
+    for i in 0..rows {
+        let mean: f32 = x.row(i).iter().sum::<f32>() / cols as f32;
+        let var: f32 = x.row(i).iter().map(|&v| (v - mean).powi(2)).sum::<f32>() / cols as f32;
+        let std = (var + eps).sqrt();
+        for j in 0..cols {
+            output[[i, j]] = (x[[i, j]] - mean) / std;
+        }
+    }
+    output
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

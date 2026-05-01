@@ -65,28 +65,11 @@ pub fn rms_norm_f32(x: ArrayView2<f32>, eps: f32) -> Array2<f32> {
     crate::simd::gemm::rmsnorm_f32(x, eps)
 }
 
-/// Layer Normalization
+/// Layer Normalization (SIMD-optimized)
 /// Normalizes using mean and variance: y = (x - mean) / sqrt(var + eps)
 /// Used by BLOOM, Falcon, and other architectures
 pub fn layer_norm_f32(x: ArrayView2<f32>, eps: f32) -> Array2<f32> {
-    let (rows, cols) = x.dim();
-    let mut output = Array2::zeros((rows, cols));
-
-    for i in 0..rows {
-        // Compute mean
-        let mean: f32 = x.row(i).iter().sum::<f32>() / cols as f32;
-
-        // Compute variance
-        let variance: f32 = x.row(i).iter().map(|&v| (v - mean).powi(2)).sum::<f32>() / cols as f32;
-
-        // Normalize
-        let std = (variance + eps).sqrt();
-        for j in 0..cols {
-            output[[i, j]] = (x[[i, j]] - mean) / std;
-        }
-    }
-
-    output
+    crate::simd::gemm::layer_norm_f32(x, eps)
 }
 
 /// Layer Normalization with learnable scale (gamma) and bias (beta)
@@ -97,24 +80,14 @@ pub fn layer_norm_affine_f32(
     beta: ArrayView2<f32>,
     eps: f32,
 ) -> Array2<f32> {
-    let (rows, cols) = x.dim();
+    let normalized = crate::simd::gemm::layer_norm_f32(x, eps);
+    let (rows, cols) = normalized.dim();
     let mut output = Array2::zeros((rows, cols));
-
     for i in 0..rows {
-        // Compute mean
-        let mean: f32 = x.row(i).iter().sum::<f32>() / cols as f32;
-
-        // Compute variance
-        let variance: f32 = x.row(i).iter().map(|&v| (v - mean).powi(2)).sum::<f32>() / cols as f32;
-
-        // Normalize with affine transform
-        let std = (variance + eps).sqrt();
         for j in 0..cols {
-            let normalized = (x[[i, j]] - mean) / std;
-            output[[i, j]] = gamma[[0, j]] * normalized + beta[[0, j]];
+            output[[i, j]] = gamma[[0, j]] * normalized[[i, j]] + beta[[0, j]];
         }
     }
-
     output
 }
 
@@ -232,22 +205,9 @@ pub fn rope_f32(
     (q_out, k_out)
 }
 
-/// SwiGLU activation: swish(gate) * up
+/// SwiGLU activation: swish(gate) * up (SIMD-optimized)
 pub fn swiglu_f32(gate: ArrayView2<f32>, up: ArrayView2<f32>) -> Array2<f32> {
-    assert_eq!(gate.dim(), up.dim(), "Gate and up must have same shape");
-
-    let mut output = Array2::zeros(gate.dim());
-
-    for ((i, j), &g) in gate.indexed_iter() {
-        // Swish(x) = x * sigmoid(x)
-        let sigmoid = 1.0 / (1.0 + (-g).exp());
-        let swish = g * sigmoid;
-
-        // SwiGLU = swish(gate) * up
-        output[[i, j]] = swish * up[[i, j]];
-    }
-
-    output
+    crate::simd::gemm::swiglu_f32(gate, up)
 }
 
 /// Multi-head attention (MHA)
@@ -534,15 +494,10 @@ pub fn embedding_lookup_u32(
     Ok(output)
 }
 
-/// GELU activation function
+/// GELU activation function (SIMD-optimized)
 /// Uses the approximation: 0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3)))
 pub fn gelu_f32(x: ArrayView2<f32>) -> Array2<f32> {
-    let sqrt_2_over_pi = (2.0_f32 / std::f32::consts::PI).sqrt();
-
-    x.mapv(|v| {
-        let inner = sqrt_2_over_pi * (v + 0.044715 * v.powi(3));
-        0.5 * v * (1.0 + inner.tanh())
-    })
+    crate::simd::gemm::gelu_f32(x)
 }
 
 /// ReLU activation function: max(0, x)
@@ -550,12 +505,9 @@ pub fn relu_f32(x: ArrayView2<f32>) -> Array2<f32> {
     x.mapv(|v| v.max(0.0))
 }
 
-/// SiLU (Swish) activation function: x * sigmoid(x)
+/// SiLU (Swish) activation function (SIMD-optimized)
 pub fn silu_f32(x: ArrayView2<f32>) -> Array2<f32> {
-    x.mapv(|v| {
-        let sigmoid = 1.0 / (1.0 + (-v).exp());
-        v * sigmoid
-    })
+    crate::simd::gemm::silu_f32(x)
 }
 
 /// Bias addition with broadcasting

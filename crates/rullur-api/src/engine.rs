@@ -102,6 +102,10 @@ struct SessionBackedModel {
     distributed_backend: Option<Arc<dyn DistributedBackend>>,
     /// Tensor-parallel process group
     tp_group: Option<ProcessGroup>,
+    /// LoRA manager for dynamic adapter application
+    lora_manager: std::sync::Mutex<Option<Arc<std::sync::RwLock<rullur_executor::LoRAManager>>>>,
+    /// Currently active LoRA adapter name
+    current_adapter: std::sync::Mutex<Option<String>>,
 }
 
 impl SessionBackedModel {
@@ -610,9 +614,40 @@ impl SessionBackedModel {
 
         Ok(())
     }
+
+    /// Set the LoRA manager for dynamic adapter application.
+    pub fn set_lora_manager(
+        &self,
+        manager: Arc<std::sync::RwLock<rullur_executor::LoRAManager>>,
+    ) {
+        *self.lora_manager.lock().unwrap() = Some(manager);
+    }
+
+    /// Set the currently active LoRA adapter by name.
+    ///
+    /// The adapter must have been loaded into the LoRA manager first.
+    pub fn set_current_adapter(&self, adapter_name: Option<String>) {
+        *self.current_adapter.lock().unwrap() = adapter_name.clone();
+        if let Some(name) = adapter_name {
+            if let Ok(mgr) = self.lora_manager.lock() {
+                if let Some(ref manager) = mgr.as_ref() {
+                    let _ = manager.write().unwrap().activate(&name);
+                }
+            }
+        }
+    }
+
+    /// Get the currently active LoRA adapter name.
+    pub fn current_adapter(&self) -> Option<String> {
+        self.current_adapter.lock().unwrap().clone()
+    }
 }
 
 impl ServableModel for SessionBackedModel {
+    fn set_current_adapter(&self, adapter_name: Option<String>) {
+        self.set_current_adapter(adapter_name);
+    }
+
     fn forward(
         &self,
         input_ids: &Array2<u32>,
@@ -887,6 +922,8 @@ struct GenerationRequest {
     logprobs: usize,
     /// Optional constraint for structured generation (regex, JSON schema, etc.)
     constraint: Option<rullur_executor::ConstraintType>,
+    /// Optional LoRA adapter name for this generation
+    lora_adapter: Option<String>,
     result_tx: tokio::sync::oneshot::Sender<GenerationResult>,
     /// Optional streaming channel for token-by-token delivery
     stream_tx: Option<mpsc::Sender<ExecutorStreamEvent>>,
@@ -1109,6 +1146,8 @@ impl InferenceEngine {
             hidden_size,
             distributed_backend: distributed_backend.clone(),
             tp_group,
+            lora_manager: std::sync::Mutex::new(None),
+            current_adapter: std::sync::Mutex::new(None),
         };
 
         // Wrap draft session as a ServableModel if available
@@ -1133,6 +1172,8 @@ impl InferenceEngine {
                 hidden_size: draft_hidden_size,
                 distributed_backend: distributed_backend.clone(),
                 tp_group,
+                lora_manager: std::sync::Mutex::new(None),
+                current_adapter: std::sync::Mutex::new(None),
             }) as Arc<dyn ServableModel>
         });
 
@@ -1345,6 +1386,7 @@ impl InferenceEngine {
             stream: req.stream_tx.is_some(),
             constraint: req.constraint.take(),
             logprobs: req.logprobs,
+            lora_adapter: req.lora_adapter.clone(),
         };
 
         let stream_tx = req.stream_tx.take();
@@ -1576,6 +1618,7 @@ impl InferenceEngine {
             top_p: params.top_p,
             logprobs: params.logprobs.unwrap_or(0),
             constraint: params.constraint,
+            lora_adapter: params.lora_adapter.clone(),
             result_tx: tx,
             stream_tx: None,
         };
@@ -1677,6 +1720,7 @@ impl InferenceEngine {
             top_p: params.top_p,
             logprobs: params.logprobs.unwrap_or(0),
             constraint: params.constraint,
+            lora_adapter: params.lora_adapter.clone(),
             result_tx,
             stream_tx: Some(stream_tx),
         };
@@ -1937,6 +1981,62 @@ impl InferenceEngine {
     /// Returns None if no session is available.
     pub fn create_serving_engine(&self) -> Option<Arc<ServingEngine<SessionBackedModel>>> {
         self.serving_engine.clone()
+    }
+
+    /// Load a LoRA adapter from a directory.
+    ///
+    /// Returns the adapter name on success.
+    pub fn load_lora_adapter(&self, path: &std::path::Path) -> ApiResult<String> {
+        if let Some(ref engine) = self.serving_engine {
+            engine.load_lora_adapter(path).map_err(|e| {
+                ApiError::Internal(format!("Failed to load LoRA adapter: {}", e))
+            })
+        } else {
+            Err(ApiError::ServiceUnavailable(
+                "No model loaded; cannot load LoRA adapter".to_string(),
+            ))
+        }
+    }
+
+    /// Unload a LoRA adapter by name.
+    pub fn unload_lora_adapter(&self, name: &str) {
+        if let Some(ref engine) = self.serving_engine {
+            engine.unload_lora_adapter(name);
+        }
+    }
+
+    /// Activate a LoRA adapter by name.
+    pub fn activate_lora_adapter(&self, name: &str) -> ApiResult<()> {
+        if let Some(ref engine) = self.serving_engine {
+            engine.activate_lora_adapter(name).map_err(|e| {
+                ApiError::Internal(format!("Failed to activate LoRA adapter: {}", e))
+            })
+        } else {
+            Err(ApiError::ServiceUnavailable(
+                "No model loaded; cannot activate LoRA adapter".to_string(),
+            ))
+        }
+    }
+
+    /// List all registered LoRA adapter names.
+    pub fn list_lora_adapters(&self) -> Vec<String> {
+        if let Some(ref engine) = self.serving_engine {
+            engine.list_lora_adapters()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Get the currently active LoRA adapter name.
+    pub fn current_adapter(&self) -> Option<String> {
+        if let Some(ref engine) = self.serving_engine {
+            // Try to get from the model's current_adapter if it implements it
+            // Since we can't call current_adapter on dyn ServableModel,
+            // we track it locally on the engine for API purposes.
+            None
+        } else {
+            None
+        }
     }
 
     /// Gracefully shut down the inference engine.

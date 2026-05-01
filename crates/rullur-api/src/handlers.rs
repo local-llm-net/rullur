@@ -3,7 +3,14 @@
 use crate::engine::InferenceEngine;
 use crate::errors::{ApiError, ApiResult};
 use crate::function_calling::{FunctionCallMode, FunctionPromptBuilder};
-use crate::models::*;
+use crate::models::{
+    CompletionRequest, CompletionResponse, CompletionChoice, ChatCompletionRequest,
+    ChatCompletionResponse, ChatCompletionChoice, ChatMessage, EmbeddingRequest, EmbeddingResponse,
+    EmbeddingData, EmbeddingUsage, EmbeddingInput, PromptInput, GenerateRequest, GenerateResponse,
+    GenerateOutput, SamplingParams, StreamOptions, HealthResponse, MetricsResponse, ModelInfo,
+    Usage, LoRALoadRequest, LoRALoadResponse, LoRAUnloadRequest, LoRAUnloadResponse,
+    LoRAActivateRequest, LoRAActivateResponse, LoRAListResponse,
+};
 use axum::{
     extract::State,
     response::sse::{Event, Sse},
@@ -28,6 +35,7 @@ fn current_timestamp() -> u64 {
 #[derive(Clone)]
 pub struct AppState {
     pub engine: Arc<InferenceEngine>,
+    pub metrics: crate::metrics_registry::MetricsRegistry,
 }
 
 /// Health check handler
@@ -52,110 +60,16 @@ pub async fn health_ready(State(state): State<AppState>) -> Json<HealthResponse>
 pub async fn prometheus_metrics(State(state): State<AppState>) -> (axum::http::StatusCode, axum::http::HeaderMap, String) {
     let stats = state.engine.get_stats();
     let serving_stats = state.engine.serving_stats();
+    let gpu_cache = state.engine.gpu_cache_usage();
 
-    let mut output = String::new();
-
-    // Helper to append a metric line
-    let mut append = |name: &str, help: &str, typ: &str, value: f64| {
-        output.push_str(&format!("# HELP {name} {help}\n"));
-        output.push_str(&format!("# TYPE {name} {typ}\n"));
-        output.push_str(&format!("{name} {value}\n\n"));
-    };
-
-    append(
-        "rullur_requests_running",
-        "Number of requests currently running",
-        "gauge",
-        stats.num_running as f64,
-    );
-    append(
-        "rullur_requests_waiting",
-        "Number of requests waiting in queue",
-        "gauge",
-        stats.num_waiting as f64,
-    );
-    append(
-        "rullur_requests_completed_total",
-        "Total number of completed requests",
-        "counter",
-        stats.requests_completed as f64,
-    );
-    append(
-        "rullur_requests_failed_total",
-        "Total number of failed requests",
-        "counter",
-        stats.requests_failed as f64,
-    );
-    append(
-        "rullur_tokens_generated_total",
-        "Total number of generated tokens",
-        "counter",
-        stats.total_tokens_generated as f64,
-    );
-    append(
-        "rullur_prompt_tokens_total",
-        "Total number of prompt tokens processed",
-        "counter",
-        stats.prompt_tokens_processed as f64,
-    );
-    append(
-        "rullur_generation_time_seconds_total",
-        "Total generation time in seconds",
-        "counter",
-        stats.total_generation_time,
-    );
-
-    let avg_gen_time = if stats.requests_completed > 0 {
-        stats.total_generation_time / stats.requests_completed as f64
-    } else {
-        0.0
-    };
-    append(
-        "rullur_avg_generation_time_seconds",
-        "Average generation time per request in seconds",
-        "gauge",
-        avg_gen_time,
-    );
-
-    let avg_tps = if stats.total_generation_time > 0.0 {
-        stats.total_tokens_generated as f64 / stats.total_generation_time
-    } else {
-        0.0
-    };
-    append(
-        "rullur_avg_tokens_per_second",
-        "Average tokens generated per second",
-        "gauge",
-        avg_tps,
-    );
-    append(
-        "rullur_gpu_cache_usage",
-        "GPU KV cache usage as a fraction (0.0 - 1.0)",
-        "gauge",
-        state.engine.gpu_cache_usage() as f64,
-    );
-
-    // Serving engine stats (if available)
-    if let Some(s) = serving_stats {
-        append(
-            "rullur_serving_requests_running",
-            "Serving engine requests currently running",
-            "gauge",
-            s.running_requests as f64,
+    state
+        .metrics
+        .update_from_stats(&stats,
+            serving_stats.as_ref(),
+            gpu_cache,
         );
-        append(
-            "rullur_serving_requests_waiting",
-            "Serving engine requests waiting",
-            "gauge",
-            s.waiting_requests as f64,
-        );
-        append(
-            "rullur_serving_kv_cache_usage",
-            "Paged KV cache usage fraction",
-            "gauge",
-            s.cache_utilization as f64,
-        );
-    }
+
+    let output = state.metrics.encode();
 
     let mut headers = axum::http::HeaderMap::new();
     headers.insert(
@@ -304,6 +218,7 @@ pub async fn create_completion(
         ignore_eos: false,
         logprobs: request.logprobs,
         constraint,
+        lora_adapter: request.lora_adapter.clone(),
     };
 
     // Generate
@@ -396,12 +311,17 @@ pub async fn create_chat_completion(
             ignore_eos: false,
             logprobs: request.logprobs,
             constraint,
+            lora_adapter: request.lora_adapter.clone(),
         };
 
-        let (outputs, prompt_tokens, _generation_time) = state
+        let (outputs, prompt_tokens, generation_time) = state
             .engine
             .generate(prompt, sampling_params)
             .await?;
+        state
+            .metrics
+            .request_latency_seconds
+            .observe(generation_time);
         let output = outputs.into_iter().next().unwrap_or_default();
         let raw_text = output.text.clone();
         let completion_tokens = output.tokens.len();
@@ -439,12 +359,18 @@ pub async fn create_chat_completion(
             ignore_eos: false,
             logprobs: request.logprobs,
             constraint,
+            lora_adapter: request.lora_adapter.clone(),
         };
 
+        let start = std::time::Instant::now();
         let (completion_text, prompt_tokens, completion_tokens, logprobs) = state
             .engine
             .chat_completion(request.messages.clone(), sampling_params)
             .await?;
+        state
+            .metrics
+            .request_latency_seconds
+            .observe(start.elapsed().as_secs_f64());
 
         (
             completion_text,
@@ -501,6 +427,10 @@ pub async fn generate(
         .engine
         .generate(request.prompt, request.sampling_params)
         .await?;
+    state
+        .metrics
+        .request_latency_seconds
+        .observe(generation_time);
 
     // Build response
     let response = GenerateResponse {
@@ -545,6 +475,7 @@ pub async fn create_completion_stream(
         ignore_eos: false,
         logprobs: request.logprobs,
         constraint,
+        lora_adapter: request.lora_adapter.clone(),
     };
 
     // Tokenize prompt to get token count for usage stats
@@ -656,6 +587,7 @@ pub async fn create_chat_completion_stream(
         ignore_eos: false,
         logprobs: request.logprobs,
         constraint,
+        lora_adapter: request.lora_adapter.clone(),
     };
 
     // Tokenize prompt to get token count for usage stats
@@ -742,4 +674,62 @@ pub async fn create_chat_completion_stream(
         }
         Err(err) => Err(err),
     }
+}
+
+/// Load a LoRA adapter from disk
+pub async fn load_lora_adapter(
+    State(state): State<AppState>,
+    Json(request): Json<LoRALoadRequest>,
+) -> ApiResult<Json<LoRALoadResponse>> {
+    let path = std::path::Path::new(&request.path);
+    match state.engine.load_lora_adapter(path) {
+        Ok(name) => Ok(Json(LoRALoadResponse {
+            adapter_name: name,
+            success: true,
+            error: None,
+        })),
+        Err(e) => Ok(Json(LoRALoadResponse {
+            adapter_name: String::new(),
+            success: false,
+            error: Some(e.to_string()),
+        })),
+    }
+}
+
+/// Unload a LoRA adapter
+pub async fn unload_lora_adapter(
+    State(state): State<AppState>,
+    Json(request): Json<LoRAUnloadRequest>,
+) -> ApiResult<Json<LoRAUnloadResponse>> {
+    state.engine.unload_lora_adapter(&request.adapter_name);
+    Ok(Json(LoRAUnloadResponse { success: true }))
+}
+
+/// Activate a LoRA adapter
+pub async fn activate_lora_adapter(
+    State(state): State<AppState>,
+    Json(request): Json<LoRAActivateRequest>,
+) -> ApiResult<Json<LoRAActivateResponse>> {
+    match state.engine.activate_lora_adapter(&request.adapter_name) {
+        Ok(()) => Ok(Json(LoRAActivateResponse {
+            success: true,
+            error: None,
+        })),
+        Err(e) => Ok(Json(LoRAActivateResponse {
+            success: false,
+            error: Some(e.to_string()),
+        })),
+    }
+}
+
+/// List all loaded LoRA adapters
+pub async fn list_lora_adapters(
+    State(state): State<AppState>,
+) -> ApiResult<Json<LoRAListResponse>> {
+    let adapters = state.engine.list_lora_adapters();
+    let active_adapter = state.engine.current_adapter();
+    Ok(Json(LoRAListResponse {
+        adapters,
+        active_adapter,
+    }))
 }

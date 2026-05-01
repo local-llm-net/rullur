@@ -20,6 +20,7 @@ pub mod function_calling;
 pub mod auth;
 pub mod rate_limit;
 pub mod security_headers;
+pub mod metrics_registry;
 
 pub use models::{
     CompletionRequest, CompletionResponse, ChatCompletionRequest, ChatCompletionResponse,
