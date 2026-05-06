@@ -4,7 +4,7 @@
 
 use ndarray::{Array2, ArrayView2};
 use rullur_core::{
-    dequantize_block_fp8_e4m3, dequantize_block_fp8_e5m2, f32_to_fp8_e4m3, f32_to_fp8_e5m2,
+    dequantize_block_fp8_e4m3, dequantize_block_fp8_e5m2,
     fp8_e4m3_to_f32, fp8_e5m2_to_f32, quantize_block_fp8_e4m3, quantize_block_fp8_e5m2, Result,
     RullurError,
 };
@@ -64,6 +64,7 @@ pub fn dequantize_fp8_simple(
 /// FP8 GEMM: C = A @ B where A and/or B are FP8 quantized
 /// This implementation dequantizes on-the-fly for correctness.
 /// For production, this should be replaced with fused kernels.
+#[allow(clippy::too_many_arguments)]
 pub fn gemm_fp8(
     a_fp8: &[u8],
     a_scales: &[f32],
@@ -97,6 +98,7 @@ pub fn gemm_fp8(
 
 /// FP8 GEMM with mixed precision: FP32 activations @ FP8 weights
 /// This is the common inference pattern: A is FP32, B is FP8 quantized weights
+#[allow(clippy::too_many_arguments)]
 pub fn gemm_fp32_fp8(
     a: ArrayView2<f32>,
     b_fp8: &[u8],
@@ -137,7 +139,7 @@ pub fn quantize_to_fp8_inplace(
         )));
     }
 
-    let num_blocks = (input.len() + block_size - 1) / block_size;
+    let num_blocks = input.len().div_ceil(block_size);
     if scales_output.len() < num_blocks {
         return Err(RullurError::Backend(format!(
             "Scales buffer too small: {} < {}",

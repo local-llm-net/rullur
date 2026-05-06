@@ -2,7 +2,6 @@
 //!
 //! Provides utilities for working with FP16 (half precision) tensors
 
-use crate::{DataType, Result, RullurError};
 
 /// Convert F32 slice to F16 (stored as u16)
 pub fn f32_to_f16(data: &[f32]) -> Vec<u16> {
@@ -48,7 +47,7 @@ pub fn f32_to_f16_bits(value: f32) -> u16 {
 
     // Normal case
     let new_frac = frac >> 13;
-    ((sign | ((new_exp as u32) << 10) | new_frac) as u16)
+    (sign | ((new_exp as u32) << 10) | new_frac) as u16
 }
 
 /// Convert F16 bits to F32

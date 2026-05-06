@@ -25,7 +25,7 @@ pub fn perceiver_resample(
     num_heads: usize,
     num_layers: usize,
 ) -> Result<Array3<f32>> {
-    let (batch, num_tokens_in, dim) = input.dim();
+    let (batch, _num_tokens_in, dim) = input.dim();
 
     if dim % num_heads != 0 {
         return Err(RullurError::InvalidRequest(format!(
@@ -60,7 +60,7 @@ fn perceiver_layer(
     head_dim: usize,
 ) -> Result<Array3<f32>> {
     let (batch, num_queries, dim) = queries.dim();
-    let (_batch, num_context, _dim) = context.dim();
+    let (_batch, _num_context, _dim) = context.dim();
 
     // 1. Cross-attention: queries attend to context
     let attn_output = cross_attention(queries.view(), context.view(), num_heads, head_dim)?;
@@ -126,7 +126,7 @@ fn cross_attention(
 
             // Scale
             let scale = 1.0 / (head_dim as f32).sqrt();
-            let mut scores = scores * scale;
+            let scores = scores * scale;
 
             // Softmax over context dimension
             let mut attn_weights = Array2::zeros((num_queries, num_context));

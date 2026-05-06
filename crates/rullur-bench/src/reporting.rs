@@ -63,7 +63,7 @@ fn format_console(results: &[BenchmarkResult]) -> String {
             result.config.batch_size,
             result.config.backend
         ));
-        output.push_str("\n");
+        output.push('\n');
         output.push_str(&format!(
             "  Time to First Token: {:.2} ms\n",
             result.time_to_first_token_ms
@@ -88,7 +88,7 @@ fn format_console(results: &[BenchmarkResult]) -> String {
             "  Latency Std Dev: {:.2} ms\n",
             result.latency_std_dev_ms
         ));
-        output.push_str("\n");
+        output.push('\n');
         output.push_str("────────────────────────────────────────────────────────────────\n\n");
     }
 
@@ -98,7 +98,7 @@ fn format_console(results: &[BenchmarkResult]) -> String {
 /// Format results as JSON
 fn format_json(results: &[BenchmarkResult]) -> Result<String, std::io::Error> {
     serde_json::to_string_pretty(results)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+        .map_err(std::io::Error::other)
 }
 
 /// Format results as Markdown table

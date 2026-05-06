@@ -13,7 +13,7 @@ use rullur_distributed::NcclBackend;
 #[cfg(feature = "cuda")]
 use rullur_distributed::NcclId;
 use rullur_distributed::{
-    BackendConfig, CollectiveOp, DistributedBackend, HybridParallelManager, ParallelConfig,
+    DistributedBackend, HybridParallelManager, ParallelConfig,
     ProcessGroup,
 };
 use rullur_executor::serving_engine::StopReason as ServingStopReason;
@@ -54,6 +54,7 @@ pub struct EngineStats {
 
 /// Layer boundary within the compute graph for KV cache interception
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 struct LayerBoundary {
     /// Index of the pre-attention norm op (start of attention block)
     norm_op_idx: usize,
@@ -82,7 +83,8 @@ struct LayerBoundary {
 }
 
 /// Inference model backed by an InferenceSession implementing ServableModel
-struct SessionBackedModel {
+#[allow(dead_code)]
+pub struct SessionBackedModel {
     session: Arc<InferenceSession>,
     vocab_size: usize,
     eos_token_id: u32,
@@ -110,6 +112,7 @@ struct SessionBackedModel {
     current_adapter: std::sync::Mutex<Option<String>>,
 }
 
+#[allow(dead_code)]
 impl SessionBackedModel {
     /// Analyze the compute graph to find layer boundaries for KV cache interception
     fn analyze_graph(session: &InferenceSession) -> Vec<LayerBoundary> {
@@ -494,7 +497,7 @@ impl SessionBackedModel {
                 .to_vec();
 
             let total_k_len = concat_k.len();
-            let total_v_len = concat_v.len();
+            let _total_v_len = concat_v.len();
             let cached_seq_len = total_k_len / kv_hidden;
 
             // Resize K_rope and V_proj buffers to hold full sequence
@@ -628,7 +631,7 @@ impl SessionBackedModel {
         *self.current_adapter.lock().unwrap() = adapter_name.clone();
         if let Some(name) = adapter_name {
             if let Ok(mgr) = self.lora_manager.lock() {
-                if let Some(ref manager) = mgr.as_ref() {
+                if let Some(manager) = mgr.as_ref() {
                     let _ = manager.write().unwrap().activate(&name);
                 }
             }
@@ -650,10 +653,10 @@ impl ServableModel for SessionBackedModel {
         &self,
         input_ids: &Array2<u32>,
         positions: &Array2<u32>,
-        kv_cache: &PagedKVCache,
-        block_tables: &[Vec<usize>],
+        _kv_cache: &PagedKVCache,
+        _block_tables: &[Vec<usize>],
         seq_lens: &[usize],
-        request_ids: &[rullur_executor::paged_attention::block_manager::RequestId],
+        _request_ids: &[rullur_executor::paged_attention::block_manager::RequestId],
     ) -> rullur_core::Result<Array2<f32>> {
         let _batch_size = input_ids.shape()[0];
         let seq_len = input_ids.shape()[1];
@@ -662,7 +665,7 @@ impl ServableModel for SessionBackedModel {
         let total_seq_len = if is_prefill {
             seq_len
         } else {
-            seq_lens.get(0).copied().unwrap_or(seq_len)
+            seq_lens.first().copied().unwrap_or(seq_len)
         };
 
         // Set input token IDs
@@ -721,11 +724,7 @@ impl ServableModel for SessionBackedModel {
 
             let vocab_size = self.vocab_size;
             let total_elements = output_f32.len();
-            let last_token_logits_start = if total_elements > vocab_size {
-                total_elements - vocab_size
-            } else {
-                0
-            };
+            let last_token_logits_start = total_elements.saturating_sub(vocab_size);
 
             let logits: Vec<f32> = output_f32[last_token_logits_start..].to_vec();
             ndarray::Array2::from_shape_vec((1, vocab_size), logits).map_err(|e| {
@@ -776,14 +775,14 @@ impl ServableModel for SessionBackedModel {
         &self,
         input_ids: &Array2<u32>,
         positions: &Array2<u32>,
-        kv_cache: &PagedKVCache,
-        block_tables: &[Vec<usize>],
+        _kv_cache: &PagedKVCache,
+        _block_tables: &[Vec<usize>],
         seq_lens: &[usize],
-        request_ids: &[rullur_executor::paged_attention::block_manager::RequestId],
+        _request_ids: &[rullur_executor::paged_attention::block_manager::RequestId],
     ) -> rullur_core::Result<Array2<f32>> {
         let batch_size = input_ids.shape()[0];
         let seq_len = input_ids.shape()[1];
-        let total_seq_len = seq_lens.get(0).copied().unwrap_or(seq_len);
+        let total_seq_len = seq_lens.first().copied().unwrap_or(seq_len);
 
         // Set input token IDs
         let input_bytes: Vec<u8> = input_ids.iter().flat_map(|&id| id.to_le_bytes()).collect();
@@ -856,6 +855,7 @@ impl ServableModel for SessionBackedModel {
 /// Primary interface between HTTP API handlers and the execution backend.
 /// Uses ServingEngine for continuous batching with PagedAttention when a model
 /// is loaded. Falls back to placeholder mode when no model is available.
+#[allow(dead_code)]
 pub struct InferenceEngine {
     model_name: String,
     tokenizer: Arc<tokenizers::Tokenizer>,
@@ -940,6 +940,15 @@ struct PendingRequest {
     position: usize,
     logprobs: Vec<f32>,
 }
+
+/// Return type for `InferenceEngine::try_init_distributed` to avoid clippy::type_complexity.
+type DistributedInitResult = (
+    Option<Arc<dyn DistributedBackend>>,
+    Option<Arc<HybridParallelManager>>,
+    Option<ParallelConfig>,
+    usize,
+    usize,
+);
 
 impl InferenceEngine {
     /// Create a new inference engine without a loaded model
@@ -1132,6 +1141,7 @@ impl InferenceEngine {
             num_heads,
             num_kv_heads,
             head_dim,
+            offload_config: Some(rullur_executor::OffloadConfig::default()),
             max_seq_len,
             request_timeout_secs: 600,
             bos_token_id,
@@ -1271,6 +1281,7 @@ impl InferenceEngine {
         mut request_rx: mpsc::UnboundedReceiver<GenerationRequest>,
         shutdown_flag: Arc<std::sync::atomic::AtomicBool>,
     ) {
+        #[allow(unused_imports)]
         use rullur_executor::GenerationParams;
 
         // Track pending requests by request_id
@@ -1330,7 +1341,7 @@ impl InferenceEngine {
                 // Fall through to step the engine with this new request
             } else {
                 // Drain any additional requests that arrived while we were stepping
-                while let Ok(mut req) = request_rx.try_recv() {
+                while let Ok(req) = request_rx.try_recv() {
                     Self::handle_generation_request(&engine, &pending, req);
                 }
             }
@@ -2080,7 +2091,7 @@ impl InferenceEngine {
 
     /// Get the currently active LoRA adapter name.
     pub fn current_adapter(&self) -> Option<String> {
-        if let Some(ref engine) = self.serving_engine {
+        if let Some(ref _engine) = self.serving_engine {
             // Try to get from the model's current_adapter if it implements it
             // Since we can't call current_adapter on dyn ServableModel,
             // we track it locally on the engine for API purposes.
@@ -2113,13 +2124,7 @@ impl InferenceEngine {
     /// Detects `RANK` and `WORLD_SIZE` env vars. If world size > 1 and the CUDA
     /// feature is enabled, creates an NCCL backend and a HybridParallelManager.
     #[cfg(feature = "cuda")]
-    fn try_init_distributed() -> (
-        Option<Arc<dyn DistributedBackend>>,
-        Option<Arc<HybridParallelManager>>,
-        Option<ParallelConfig>,
-        usize,
-        usize,
-    ) {
+    fn try_init_distributed() -> DistributedInitResult {
         let config = match BackendConfig::from_env() {
             Ok(c) => c,
             Err(_) => return (None, None, None, 0, 0),
@@ -2162,13 +2167,7 @@ impl InferenceEngine {
     }
 
     #[cfg(not(feature = "cuda"))]
-    fn try_init_distributed() -> (
-        Option<Arc<dyn DistributedBackend>>,
-        Option<Arc<HybridParallelManager>>,
-        Option<ParallelConfig>,
-        usize,
-        usize,
-    ) {
+    fn try_init_distributed() -> DistributedInitResult {
         (None, None, None, 0, 0)
     }
 }

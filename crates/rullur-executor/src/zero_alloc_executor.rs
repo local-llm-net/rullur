@@ -5,7 +5,7 @@
 
 use crate::memory_pool::{BlockHandle, MemoryPoolManager, PoolType};
 use rullur_compiler::MemoryPlan;
-use rullur_core::{Result, RullurError, TensorId};
+use rullur_core::{Result, TensorId};
 use rullur_decomposer::graph::ComputeGraph;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -14,13 +14,13 @@ use std::sync::Arc;
 #[derive(Debug)]
 struct TensorBuffer {
     /// Memory pool handle
-    handle: BlockHandle,
+    _handle: BlockHandle,
 
     /// Size in bytes
-    size: usize,
+    _size: usize,
 
     /// Pool type
-    pool_type: PoolType,
+    _pool_type: PoolType,
 }
 
 /// Zero-allocation executor
@@ -73,9 +73,9 @@ impl ZeroAllocExecutor {
             self.tensor_buffers.insert(
                 tensor_id,
                 TensorBuffer {
-                    handle,
-                    size,
-                    pool_type: PoolType::Weights,
+                    _handle: handle,
+                    _size: size,
+                    _pool_type: PoolType::Weights,
                 },
             );
 
@@ -90,9 +90,9 @@ impl ZeroAllocExecutor {
             self.tensor_buffers.insert(
                 tensor_id,
                 TensorBuffer {
-                    handle,
-                    size,
-                    pool_type: PoolType::KVCache,
+                    _handle: handle,
+                    _size: size,
+                    _pool_type: PoolType::KVCache,
                 },
             );
 
@@ -123,9 +123,9 @@ impl ZeroAllocExecutor {
                 self.tensor_buffers.insert(
                     tensor_id,
                     TensorBuffer {
-                        handle,
-                        size,
-                        pool_type: PoolType::Activations,
+                        _handle: handle,
+                        _size: size,
+                        _pool_type: PoolType::Activations,
                     },
                 );
             }
@@ -145,9 +145,9 @@ impl ZeroAllocExecutor {
                 self.tensor_buffers.insert(
                     tensor_id,
                     TensorBuffer {
-                        handle,
-                        size,
-                        pool_type: PoolType::Activations,
+                        _handle: handle,
+                        _size: size,
+                        _pool_type: PoolType::Activations,
                     },
                 );
 

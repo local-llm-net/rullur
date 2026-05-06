@@ -1,0 +1,850 @@
+    Checking rullur-core v0.1.0 (/Volumes/Github/rullur/crates/rullur-core)
+   Compiling rullur-metal v0.1.0 (/Volumes/Github/rullur/crates/rullur-metal)
+   Compiling rullur-cuda v0.1.0 (/Volumes/Github/rullur/crates/rullur-cuda)
+   Compiling rullur-rocm v0.1.0 (/Volumes/Github/rullur/crates/rullur-rocm)
+error: unused import: `std::env`
+ --> crates/rullur-rocm/build.rs:1:5
+  |
+1 | use std::env;
+  |     ^^^^^^^^
+  |
+  = note: `-D unused-imports` implied by `-D warnings`
+  = help: to override `-D warnings` add `#[allow(unused_imports)]`
+
+error: unused import: `std::path::PathBuf`
+ --> crates/rullur-rocm/build.rs:2:5
+  |
+2 | use std::path::PathBuf;
+  |     ^^^^^^^^^^^^^^^^^^
+
+error: unused import: `std::process::Command`
+ --> crates/rullur-rocm/build.rs:3:5
+  |
+3 | use std::process::Command;
+  |     ^^^^^^^^^^^^^^^^^^^^^
+
+error: function `build_hip_kernels` is never used
+   --> crates/rullur-rocm/build.rs:157:4
+    |
+157 | fn build_hip_kernels() {
+    |    ^^^^^^^^^^^^^^^^^
+    |
+    = note: `-D dead-code` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[expect(dead_code)]` or `#[allow(dead_code)]`
+
+error: the borrowed expression implements the required traits
+  --> crates/rullur-metal/build.rs:32:15
+   |
+32 |           .args(&[
+   |  _______________^
+33 | |             "-sdk",
+34 | |             "macosx",
+35 | |             "metal",
+...  |
+39 | |             air_file.to_str().unwrap(),
+40 | |         ])
+   | |_________^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#needless_borrows_for_generic_args
+   = note: `-D clippy::needless-borrows-for-generic-args` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::needless_borrows_for_generic_args)]`
+help: change this to
+   |
+32 ~         .args([
+33 +             "-sdk",
+34 +             "macosx",
+35 +             "metal",
+36 +             "-c",
+37 +             metal_file,
+38 +             "-o",
+39 +             air_file.to_str().unwrap(),
+40 ~         ])
+   |
+
+error: the borrowed expression implements the required traits
+  --> crates/rullur-metal/build.rs:64:15
+   |
+64 |           .args(&[
+   |  _______________^
+65 | |             "-sdk",
+66 | |             "macosx",
+67 | |             "metallib",
+...  |
+70 | |             metallib_file.to_str().unwrap(),
+71 | |         ])
+   | |_________^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#needless_borrows_for_generic_args
+help: change this to
+   |
+64 ~         .args([
+65 +             "-sdk",
+66 +             "macosx",
+67 +             "metallib",
+68 +             air_file.to_str().unwrap(),
+69 +             "-o",
+70 +             metallib_file.to_str().unwrap(),
+71 ~         ])
+   |
+
+error: could not compile `rullur-rocm` (build script) due to 4 previous errors
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `rullur-metal` (build script) due to 2 previous errors
+error: writing `&PathBuf` instead of `&Path` involves a new object where a slice will do
+  --> crates/rullur-cuda/build.rs:97:36
+   |
+97 | fn compile_cuda_kernels(cuda_path: &PathBuf) {
+   |                                    ^^^^^^^^ help: change this to: `&Path`
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#ptr_arg
+   = note: `-D clippy::ptr-arg` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::ptr_arg)]`
+
+error: writing `&PathBuf` instead of `&Path` involves a new object where a slice will do
+   --> crates/rullur-cuda/build.rs:176:31
+    |
+176 | fn link_cuda_library(out_dir: &PathBuf, object_files: &[PathBuf]) {
+    |                               ^^^^^^^^ help: change this to: `&Path`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#ptr_arg
+
+error: could not compile `rullur-cuda` (build script) due to 2 previous errors
+error: unused imports: `DataType`, `Result`, and `RullurError`
+ --> crates/rullur-core/src/fp16_ops.rs:5:13
+  |
+5 | use crate::{DataType, Result, RullurError};
+  |             ^^^^^^^^  ^^^^^^  ^^^^^^^^^^^
+  |
+  = note: `-D unused-imports` implied by `-D warnings`
+  = help: to override `-D warnings` add `#[allow(unused_imports)]`
+
+error: unnecessary parentheses around block return value
+  --> crates/rullur-core/src/fp16_ops.rs:51:5
+   |
+51 |     ((sign | ((new_exp as u32) << 10) | new_frac) as u16)
+   |     ^                                                   ^
+   |
+   = note: `-D unused-parens` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(unused_parens)]`
+help: remove these parentheses
+   |
+51 -     ((sign | ((new_exp as u32) << 10) | new_frac) as u16)
+51 +     (sign | ((new_exp as u32) << 10) | new_frac) as u16
+   |
+
+error: unused imports: `ArrayView2` and `Axis`
+  --> crates/rullur-core/src/quantization_awq.rs:10:43
+   |
+10 | use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
+   |                                           ^^^^^^^^^^  ^^^^
+
+error: unused imports: `ArrayView2` and `Axis`
+ --> crates/rullur-core/src/quantization_gptq.rs:9:43
+  |
+9 | use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
+  |                                           ^^^^^^^^^^  ^^^^
+
+error: unused variable: `zeros_arr`
+   --> crates/rullur-core/src/quantization_awq.rs:283:29
+    |
+283 |                 if let Some(ref mut zeros_arr) = zeros.as_ref() {
+    |                             ^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_zeros_arr`
+    |
+    = note: `-D unused-variables` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(unused_variables)]`
+
+error: unused variable: `zeros`
+   --> crates/rullur-core/src/quantization_gptq.rs:238:29
+    |
+238 |                 if let Some(ref mut zeros) = zeros.as_ref() {
+    |                             ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_zeros`
+
+error: constant `E4M3_MAX_EXP` is never used
+  --> crates/rullur-core/src/fp8_ops.rs:23:7
+   |
+23 | const E4M3_MAX_EXP: i32 = 15; // All 1s in exponent is NaN for E4M3
+   |       ^^^^^^^^^^^^
+   |
+   = note: `-D dead-code` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[expect(dead_code)]` or `#[allow(dead_code)]`
+
+error: constant `E5M2_MAX_EXP` is never used
+  --> crates/rullur-core/src/fp8_ops.rs:30:7
+   |
+30 | const E5M2_MAX_EXP: i32 = 31;
+   |       ^^^^^^^^^^^^
+
+error: constant `NF4_VALUES` is never used
+   --> crates/rullur-core/src/quantization.rs:179:11
+    |
+179 |     const NF4_VALUES: [f32; 16] = [
+    |           ^^^^^^^^^^
+
+error: manually reimplementing `div_ceil`
+   --> crates/rullur-core/src/fp8_ops.rs:263:22
+    |
+263 |     let num_blocks = (data.len() + block_size - 1) / block_size;
+    |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using `.div_ceil()`: `data.len().div_ceil(block_size)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_div_ceil
+    = note: `-D clippy::manual-div-ceil` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::manual_div_ceil)]`
+
+error: manually reimplementing `div_ceil`
+   --> crates/rullur-core/src/fp8_ops.rs:311:22
+    |
+311 |     let num_blocks = (data.len() + block_size - 1) / block_size;
+    |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using `.div_ceil()`: `data.len().div_ceil(block_size)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_div_ceil
+
+error: manually reimplementing `div_ceil`
+   --> crates/rullur-core/src/quantization.rs:143:41
+    |
+143 |     let mut packed = Vec::with_capacity((quantized.len() + 1) / 2);
+    |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using `.div_ceil()`: `quantized.len().div_ceil(2)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_div_ceil
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:181:10
+    |
+181 |         -0.6961928009986877,
+    |          ^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+    = note: `-D clippy::excessive-precision` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::excessive_precision)]`
+help: consider changing the type or truncating it to
+    |
+181 -         -0.6961928009986877,
+181 +         -0.696_192_8,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:182:10
+    |
+182 |         -0.5250730514526367,
+    |          ^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+182 -         -0.5250730514526367,
+182 +         -0.525_073_05,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:183:10
+    |
+183 |         -0.39491748809814453,
+    |          ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+183 -         -0.39491748809814453,
+183 +         -0.394_917_5,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:184:10
+    |
+184 |         -0.28444138169288635,
+    |          ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+184 -         -0.28444138169288635,
+184 +         -0.284_441_38,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:185:10
+    |
+185 |         -0.18477343022823334,
+    |          ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+185 -         -0.18477343022823334,
+185 +         -0.184_773_43,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:186:10
+    |
+186 |         -0.09105003625154495,
+    |          ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+186 -         -0.09105003625154495,
+186 +         -0.091_050_036,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:188:9
+    |
+188 |         0.07958029955625534,
+    |         ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+188 -         0.07958029955625534,
+188 +         0.079_580_3,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:189:9
+    |
+189 |         0.16093020141124725,
+    |         ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+189 -         0.16093020141124725,
+189 +         0.160_930_2,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:190:9
+    |
+190 |         0.24611230194568634,
+    |         ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+190 -         0.24611230194568634,
+190 +         0.246_112_3,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:191:9
+    |
+191 |         0.33791524171829224,
+    |         ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+191 -         0.33791524171829224,
+191 +         0.337_915_24,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:192:9
+    |
+192 |         0.44070982933044434,
+    |         ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+192 -         0.44070982933044434,
+192 +         0.440_709_83,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:193:9
+    |
+193 |         0.5626170039176941,
+    |         ^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+193 -         0.5626170039176941,
+193 +         0.562_617,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:194:9
+    |
+194 |         0.7229568362236023,
+    |         ^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+194 -         0.7229568362236023,
+194 +         0.722_956_84,
+    |
+
+error: manually reimplementing `div_ceil`
+   --> crates/rullur-core/src/quantization.rs:198:41
+    |
+198 |     let mut output = Vec::with_capacity((input.len() + 1) / 2);
+    |                                         ^^^^^^^^^^^^^^^^^^^^^ help: consider using `.div_ceil()`: `input.len().div_ceil(2)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_div_ceil
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:216:10
+    |
+216 |         -0.6961928009986877,
+    |          ^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+216 -         -0.6961928009986877,
+216 +         -0.696_192_8,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:217:10
+    |
+217 |         -0.5250730514526367,
+    |          ^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+217 -         -0.5250730514526367,
+217 +         -0.525_073_05,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:218:10
+    |
+218 |         -0.39491748809814453,
+    |          ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+218 -         -0.39491748809814453,
+218 +         -0.394_917_5,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:219:10
+    |
+219 |         -0.28444138169288635,
+    |          ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+219 -         -0.28444138169288635,
+219 +         -0.284_441_38,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:220:10
+    |
+220 |         -0.18477343022823334,
+    |          ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+220 -         -0.18477343022823334,
+220 +         -0.184_773_43,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:221:10
+    |
+221 |         -0.09105003625154495,
+    |          ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+221 -         -0.09105003625154495,
+221 +         -0.091_050_036,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:223:9
+    |
+223 |         0.07958029955625534,
+    |         ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+223 -         0.07958029955625534,
+223 +         0.079_580_3,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:224:9
+    |
+224 |         0.16093020141124725,
+    |         ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+224 -         0.16093020141124725,
+224 +         0.160_930_2,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:225:9
+    |
+225 |         0.24611230194568634,
+    |         ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+225 -         0.24611230194568634,
+225 +         0.246_112_3,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:226:9
+    |
+226 |         0.33791524171829224,
+    |         ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+226 -         0.33791524171829224,
+226 +         0.337_915_24,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:227:9
+    |
+227 |         0.44070982933044434,
+    |         ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+227 -         0.44070982933044434,
+227 +         0.440_709_83,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:228:9
+    |
+228 |         0.5626170039176941,
+    |         ^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+228 -         0.5626170039176941,
+228 +         0.562_617,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:229:9
+    |
+229 |         0.7229568362236023,
+    |         ^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+229 -         0.7229568362236023,
+229 +         0.722_956_84,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:252:10
+    |
+252 |         -0.6961928009986877,
+    |          ^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+252 -         -0.6961928009986877,
+252 +         -0.696_192_8,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:253:10
+    |
+253 |         -0.5250730514526367,
+    |          ^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+253 -         -0.5250730514526367,
+253 +         -0.525_073_05,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:254:10
+    |
+254 |         -0.39491748809814453,
+    |          ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+254 -         -0.39491748809814453,
+254 +         -0.394_917_5,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:255:10
+    |
+255 |         -0.28444138169288635,
+    |          ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+255 -         -0.28444138169288635,
+255 +         -0.284_441_38,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:256:10
+    |
+256 |         -0.18477343022823334,
+    |          ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+256 -         -0.18477343022823334,
+256 +         -0.184_773_43,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:257:10
+    |
+257 |         -0.09105003625154495,
+    |          ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+257 -         -0.09105003625154495,
+257 +         -0.091_050_036,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:259:9
+    |
+259 |         0.07958029955625534,
+    |         ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+259 -         0.07958029955625534,
+259 +         0.079_580_3,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:260:9
+    |
+260 |         0.16093020141124725,
+    |         ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+260 -         0.16093020141124725,
+260 +         0.160_930_2,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:261:9
+    |
+261 |         0.24611230194568634,
+    |         ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+261 -         0.24611230194568634,
+261 +         0.246_112_3,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:262:9
+    |
+262 |         0.33791524171829224,
+    |         ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+262 -         0.33791524171829224,
+262 +         0.337_915_24,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:263:9
+    |
+263 |         0.44070982933044434,
+    |         ^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+263 -         0.44070982933044434,
+263 +         0.440_709_83,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:264:9
+    |
+264 |         0.5626170039176941,
+    |         ^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+264 -         0.5626170039176941,
+264 +         0.562_617,
+    |
+
+error: float has excessive precision
+   --> crates/rullur-core/src/quantization.rs:265:9
+    |
+265 |         0.7229568362236023,
+    |         ^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+265 -         0.7229568362236023,
+265 +         0.722_956_84,
+    |
+
+error: manually reimplementing `div_ceil`
+  --> crates/rullur-core/src/quantization_awq.rs:84:26
+   |
+84 |         let num_groups = (in_features + self.group_size - 1) / self.group_size;
+   |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using `.div_ceil()`: `in_features.div_ceil(self.group_size)`
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_div_ceil
+
+error: very complex type used. Consider factoring parts into `type` definitions
+   --> crates/rullur-core/src/quantization_awq.rs:246:10
+    |
+246 |     ) -> Result<(Vec<u8>, Array2<f32>, Option<Array2<f32>>)> {
+    |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#type_complexity
+    = note: `-D clippy::type-complexity` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::type_complexity)]`
+
+error: manually reimplementing `div_ceil`
+   --> crates/rullur-core/src/quantization_awq.rs:248:26
+    |
+248 |         let num_groups = (in_features + self.config.group_size - 1) / self.config.group_size;
+    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using `.div_ceil()`: `in_features.div_ceil(self.config.group_size)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_div_ceil
+
+error: manually reimplementing `div_ceil`
+   --> crates/rullur-core/src/quantization_awq.rs:252:13
+    |
+252 |             (out_features * in_features + 1) / 2
+    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using `.div_ceil()`: `(out_features * in_features).div_ceil(2)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_div_ceil
+
+error: manually reimplementing `div_ceil`
+  --> crates/rullur-core/src/quantization_gptq.rs:70:26
+   |
+70 |         let num_groups = (in_features + self.group_size - 1) / self.group_size;
+   |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using `.div_ceil()`: `in_features.div_ceil(self.group_size)`
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_div_ceil
+
+error: very complex type used. Consider factoring parts into `type` definitions
+   --> crates/rullur-core/src/quantization_gptq.rs:202:10
+    |
+202 |     ) -> Result<(Vec<u8>, Array2<f32>, Option<Array2<f32>>)> {
+    |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#type_complexity
+
+error: manually reimplementing `div_ceil`
+   --> crates/rullur-core/src/quantization_gptq.rs:204:26
+    |
+204 |         let num_groups = (in_features + self.config.group_size - 1) / self.config.group_size;
+    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using `.div_ceil()`: `in_features.div_ceil(self.config.group_size)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_div_ceil
+
+error: manually reimplementing `div_ceil`
+   --> crates/rullur-core/src/quantization_gptq.rs:208:13
+    |
+208 |             (out_features * in_features + 1) / 2
+    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using `.div_ceil()`: `(out_features * in_features).div_ceil(2)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_div_ceil
+
+error: manual implementation of an assign operation
+   --> crates/rullur-core/src/quantization_turboquant.rs:206:13
+    |
+206 |             *level = *level - mid;
+    |             ^^^^^^^^^^^^^^^^^^^^^ help: replace it with: `*level -= mid`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#assign_op_pattern
+    = note: `-D clippy::assign-op-pattern` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::assign_op_pattern)]`
+
+error: this `if` has identical blocks
+   --> crates/rullur-core/src/quantization_turboquant.rs:222:46
+    |
+222 |               return if x == 0.0 && beta < 1.0 {
+    |  ______________________________________________^
+223 | |                 0.0
+224 | |             } else if x == 1.0 && alpha < 1.0 {
+    | |_____________^
+    |
+note: same as this
+   --> crates/rullur-core/src/quantization_turboquant.rs:224:47
+    |
+224 |               } else if x == 1.0 && alpha < 1.0 {
+    |  _______________________________________________^
+225 | |                 0.0
+226 | |             } else {
+    | |_____________^
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#if_same_then_else
+    = note: `-D clippy::if-same-then-else` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::if_same_then_else)]`
+
+error: this `if` has identical blocks
+   --> crates/rullur-core/src/quantization_turboquant.rs:224:47
+    |
+224 |               } else if x == 1.0 && alpha < 1.0 {
+    |  _______________________________________________^
+225 | |                 0.0
+226 | |             } else {
+    | |_____________^
+    |
+note: same as this
+   --> crates/rullur-core/src/quantization_turboquant.rs:226:20
+    |
+226 |               } else {
+    |  ____________________^
+227 | |                 0.0
+228 | |             };
+    | |_____________^
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#if_same_then_else
+
+error: manually reimplementing `div_ceil`
+   --> crates/rullur-core/src/tensor.rs:124:47
+    |
+124 |             DataType::INT4 | DataType::NF4 => (num_elements + 1) / 2,
+    |                                               ^^^^^^^^^^^^^^^^^^^^^^ help: consider using `.div_ceil()`: `num_elements.div_ceil(2)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_div_ceil
+
+error: could not compile `rullur-core` (lib) due to 64 previous errors

@@ -9,11 +9,11 @@ use rullur_core::{Backend, DataType, TensorId, TensorShape};
 use rullur_cpu::CpuBackend;
 use rullur_decomposer::{
     AquilaModel, BaichuanModel, BgeModel, BloomModel, ChatGLMModel, CommandRModel, ComputeGraph,
-    DbrxModel, DeepSeekModel, E5MistralModel, FalconModel, Gemma2Model, Gemma2ModelWeights,
+    DbrxModel, DeepSeekModel, E5MistralModel, FalconModel, Gemma2Model,
     GemmaModel, GptJModel, GptNeoXModel, GraniteModel, GraphBuilder, GteQwenModel, InternLMModel,
-    Llama4Model, Llama4ModelWeights, LlamaModel, LlamaModelWeights, Mamba2Model, MambaModel,
-    MistralModel, MixtralModel, MptModel, Phi4Model, Phi4ModelWeights, PhiModel, Qwen25Model,
-    Qwen25ModelWeights, QwenModel, StableLMModel, StarCoderModel, WhisperModel,
+    Llama4Model, LlamaModel, Mamba2Model, MambaModel,
+    MistralModel, MixtralModel, MptModel, Phi4Model, PhiModel, Qwen25Model,
+    QwenModel, StableLMModel, StarCoderModel, WhisperModel,
 };
 use rullur_executor::InferenceSession;
 use rullur_model_loader::{
@@ -309,7 +309,7 @@ impl ModelConfig {
             "gpt-j" | "gptj" => Ok(ModelArchitecture::GptJ),
             "mpt" => Ok(ModelArchitecture::Mpt),
             "starcoder" | "starcoder2" => Ok(ModelArchitecture::StarCoder),
-            "qwen25" | "qwen2.5" | "qwen3" => Ok(ModelArchitecture::Qwen25),
+            "qwen25" => Ok(ModelArchitecture::Qwen25),
             "llama4" => Ok(ModelArchitecture::Llama4),
             "llava" | "llava-1.5" | "llava-next" | "llava-v1.5" | "llava-v1.6" | "llava-1.6"
             | "llava-7b" | "llava-13b" | "llava-34b" => Ok(ModelArchitecture::Llava),

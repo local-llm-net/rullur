@@ -7,7 +7,7 @@ use crate::internvl::{
     InternVLConfig, InternVLDecomposer, InternVLLLMLayerWeights, InternVLProjectorWeights,
     InternVLVisionLayerWeights, InternVLVisionWeights,
 };
-use rullur_core::{DataType, Result, TensorId, TensorShape};
+use rullur_core::{DataType, TensorId, TensorShape};
 use rullur_model_loader::ModelMetadata;
 
 /// Full InternVL model weights

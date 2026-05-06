@@ -148,22 +148,13 @@ pub struct FusionPattern {
 }
 
 /// Memory layout decisions
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct MemoryLayout {
     /// Tensors that should be kept in contiguous memory
     pub contiguous_groups: Vec<Vec<TensorId>>,
 
     /// Tensors that can share memory (in-place operations)
     pub shared_memory: Vec<(TensorId, TensorId)>,
-}
-
-impl Default for MemoryLayout {
-    fn default() -> Self {
-        Self {
-            contiguous_groups: Vec::new(),
-            shared_memory: Vec::new(),
-        }
-    }
 }
 
 /// Template cache using concurrent hash map
@@ -257,13 +248,13 @@ impl Default for TemplateCache {
 
 /// Global template registry (singleton)
 pub struct TemplateRegistry {
-    cache: TemplateCache,
+    _cache: TemplateCache,
 }
 
 impl TemplateRegistry {
     pub fn global() -> &'static TemplateCache {
         static REGISTRY: once_cell::sync::Lazy<TemplateCache> =
-            once_cell::sync::Lazy::new(|| TemplateCache::new());
+            once_cell::sync::Lazy::new(TemplateCache::new);
         &REGISTRY
     }
 }

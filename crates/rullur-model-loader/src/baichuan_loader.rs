@@ -138,7 +138,7 @@ impl BaichuanWeightNames {
 
     /// Check if this model uses fused W_pack
     pub fn uses_w_pack(&self) -> bool {
-        self.layers.first().map_or(false, |l| l.w_pack.is_some())
+        self.layers.first().is_some_and(|l| l.w_pack.is_some())
     }
 
     /// Get all weight names in order

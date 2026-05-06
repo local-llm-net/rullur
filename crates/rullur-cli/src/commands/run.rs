@@ -196,7 +196,7 @@ pub fn run(
 
         // Stream output (decode and print token)
         if let Ok(text) = tokenizer.decode(&[next_token], false) {
-            pb.println(format!("{}", text));
+            pb.println(&text);
         }
 
         // Forward pass for next token
@@ -354,6 +354,7 @@ fn find_weights_file(model_path: &PathBuf) -> Result<PathBuf> {
 }
 
 /// List available models in cache
+#[allow(dead_code)]
 pub fn list_models() -> Result<Vec<PathBuf>> {
     let cache_dir = super::download::get_cache_dir();
     let mut models = Vec::new();

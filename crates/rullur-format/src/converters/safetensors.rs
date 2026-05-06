@@ -126,7 +126,7 @@ fn parse_dtype(dtype: &str) -> Result<DataType> {
 }
 
 /// Options for SafeTensors to .rullur conversion
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ConvertOptions {
     /// Whether to show progress
     pub verbose: bool,
@@ -158,14 +158,6 @@ pub enum QuantizeOption {
     },
 }
 
-impl Default for ConvertOptions {
-    fn default() -> Self {
-        Self {
-            verbose: false,
-            quantize: None,
-        }
-    }
-}
 
 /// Statistics from conversion
 #[derive(Debug, Clone)]

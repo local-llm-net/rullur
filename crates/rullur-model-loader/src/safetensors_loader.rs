@@ -10,7 +10,7 @@ use std::path::Path;
 /// SafeTensors format loader with memory-mapped access
 pub struct SafeTensorsLoader {
     /// Memory-mapped file data
-    mmap: Mmap,
+    _mmap: Mmap,
     /// Parsed SafeTensors view
     tensors: SafeTensors<'static>,
 }
@@ -34,7 +34,7 @@ impl SafeTensorsLoader {
             })?
         };
 
-        Ok(Self { mmap, tensors })
+        Ok(Self { _mmap: mmap, tensors })
     }
 
     /// Get iterator over tensor names

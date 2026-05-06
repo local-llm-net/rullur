@@ -121,7 +121,7 @@ impl DataType {
     /// Get size in bytes for packed types
     pub fn packed_size_bytes(&self, num_elements: usize) -> usize {
         match self {
-            DataType::INT4 | DataType::NF4 => (num_elements + 1) / 2,
+            DataType::INT4 | DataType::NF4 => num_elements.div_ceil(2),
             DataType::TQ4 | DataType::TQ3 => num_elements, // uint8 indices
             _ => num_elements * self.size_bytes(),
         }

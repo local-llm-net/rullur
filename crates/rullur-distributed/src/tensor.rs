@@ -1,6 +1,6 @@
 //! Distributed tensor wrapper for collective operations
 
-use ndarray::{Array2, ArrayView2};
+use ndarray::Array2;
 use rullur_core::{DataType, Result, RullurError, TensorShape};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -150,7 +150,7 @@ impl DistributedTensor {
 
         let bytes = Arc::make_mut(&mut self.data);
         let num_f32s = bytes.len() / 4;
-        if bytes.len() % 4 != 0 {
+        if !bytes.len().is_multiple_of(4) {
             return Err(RullurError::Backend(
                 "Tensor data size is not a multiple of 4 bytes".to_string(),
             ));

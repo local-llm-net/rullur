@@ -7,7 +7,7 @@
 //!
 //! This enables pre-allocation of all memory before inference begins.
 
-use rullur_core::{Result, RullurError, TensorId};
+use rullur_core::{Result, TensorId};
 use rullur_decomposer::graph::ComputeGraph;
 use std::collections::{HashMap, HashSet};
 
@@ -61,14 +61,14 @@ impl MemoryPlan {
 /// Memory planner for analyzing graphs
 pub struct MemoryPlanner {
     /// Classify tensors based on operation types
-    classify_by_ops: bool,
+    _classify_by_ops: bool,
 }
 
 impl MemoryPlanner {
     /// Create a new memory planner
     pub fn new() -> Self {
         Self {
-            classify_by_ops: true,
+            _classify_by_ops: true,
         }
     }
 
@@ -152,7 +152,7 @@ impl MemoryPlanner {
         let mut activation_tensors = Vec::new();
         let mut kv_cache_tensors = Vec::new();
 
-        for (&tensor_id, &(first_use, last_use)) in lifetimes.iter() {
+        for (&tensor_id, &(_first_use, _last_use)) in lifetimes.iter() {
             // Heuristic: if tensor is never modified (read-only), it's a weight
             let is_weight = self.is_weight_tensor(graph, tensor_id);
 

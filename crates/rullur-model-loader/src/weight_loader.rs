@@ -19,7 +19,7 @@ fn convert_to_f32(data: &[u8], dtype: Dtype) -> std::result::Result<Vec<u8>, Str
         Dtype::F32 => Ok(data.to_vec()),
         Dtype::F16 => {
             // F16 is 2 bytes per element
-            if data.len() % 2 != 0 {
+            if !data.len().is_multiple_of(2) {
                 return Err("F16 data length must be even".to_string());
             }
             let num_elements = data.len() / 2;
@@ -36,7 +36,7 @@ fn convert_to_f32(data: &[u8], dtype: Dtype) -> std::result::Result<Vec<u8>, Str
         }
         Dtype::BF16 => {
             // BF16 is 2 bytes per element
-            if data.len() % 2 != 0 {
+            if !data.len().is_multiple_of(2) {
                 return Err("BF16 data length must be even".to_string());
             }
             let num_elements = data.len() / 2;
@@ -53,7 +53,7 @@ fn convert_to_f32(data: &[u8], dtype: Dtype) -> std::result::Result<Vec<u8>, Str
         }
         Dtype::F64 => {
             // F64 is 8 bytes per element, convert to F32
-            if data.len() % 8 != 0 {
+            if !data.len().is_multiple_of(8) {
                 return Err("F64 data length must be multiple of 8".to_string());
             }
             let num_elements = data.len() / 8;

@@ -21,11 +21,10 @@
 //! └─────────────────┘
 //! ```
 
-use parking_lot::{Mutex, RwLock};
+use parking_lot::RwLock;
 use rullur_core::{Result, RullurError};
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Pool type for different usage patterns
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -171,7 +170,7 @@ impl TypedPool {
 
         self.blocks
             .entry(size_class)
-            .or_insert_with(VecDeque::new)
+            .or_default()
             .push_back(block);
 
         BlockHandle {

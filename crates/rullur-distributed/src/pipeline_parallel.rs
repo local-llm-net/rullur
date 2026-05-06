@@ -17,6 +17,7 @@
 
 use parking_lot::Mutex;
 use rullur_core::{Result, RullurError};
+#[allow(unused_imports)]
 use std::collections::VecDeque;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -44,8 +45,8 @@ impl PipelineConfig {
         let remainder = total_layers % num_stages;
 
         let mut layers_per_stage = vec![layers_per_stage_base; num_stages];
-        for i in 0..remainder {
-            layers_per_stage[i] += 1;
+        for item in layers_per_stage.iter_mut().take(remainder) {
+            *item += 1;
         }
 
         let device_ids = (0..num_stages).collect();
@@ -376,18 +377,18 @@ impl PipelineStage {
                     }
 
                     // Causal mask: future positions get -inf
-                    for k_pos in (q_pos + 1)..seq_len {
-                        scores[k_pos] = f32::NEG_INFINITY;
+                    for score in scores.iter_mut().take(seq_len).skip(q_pos + 1) {
+                        *score = f32::NEG_INFINITY;
                     }
 
                     // Softmax
                     let max_score = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
                     let mut sum_exp = 0.0f32;
-                    for s in 0..=q_pos {
-                        sum_exp += (scores[s] - max_score).exp();
+                    for score in scores.iter().take(q_pos + 1) {
+                        sum_exp += (score - max_score).exp();
                     }
-                    for s in 0..=q_pos {
-                        scores[s] = (scores[s] - max_score).exp() / sum_exp;
+                    for score in scores.iter_mut().take(q_pos + 1) {
+                        *score = (*score - max_score).exp() / sum_exp;
                     }
 
                     // Weighted sum of values
@@ -643,8 +644,11 @@ impl PipelineCommunicator {
 pub struct PipelineScheduler {
     config: PipelineConfig,
     stages: Vec<Arc<Mutex<PipelineStage>>>,
+    #[allow(dead_code)]
     hidden_dim: usize,
+    #[allow(dead_code)]
     intermediate_dim: usize,
+    #[allow(dead_code)]
     num_heads: usize,
 }
 
@@ -777,6 +781,7 @@ impl GPipeScheduler {
         Self { config }
     }
 
+    #[allow(clippy::type_complexity)]
     pub fn generate_schedule(&self) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
         let num_stages = self.config.num_stages;
         let num_microbatches = self.config.num_microbatches;

@@ -134,7 +134,7 @@ impl InternLMWeightNames {
 
     /// Check if this model uses fused wqkv
     pub fn uses_fused_qkv(&self) -> bool {
-        self.layers.first().map_or(false, |l| l.wqkv.is_some())
+        self.layers.first().is_some_and(|l| l.wqkv.is_some())
     }
 
     /// Get all weight names in order

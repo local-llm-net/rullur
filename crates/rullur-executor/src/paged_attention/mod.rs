@@ -22,7 +22,6 @@ pub use offloader::{CpuKVBlock, KVCacheOffloader};
 pub use radix_cache::{RadixCache, RadixStats, TokenSeq};
 pub use scheduler::{Batch, ContinuousBatcher, Request, RequestState};
 
-use rullur_core::Result;
 
 /// Configuration for PagedAttention
 #[derive(Debug, Clone)]

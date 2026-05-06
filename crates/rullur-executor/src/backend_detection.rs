@@ -289,6 +289,7 @@ fn estimate_system_memory() -> usize {
 }
 
 /// Estimate CPU TFLOPS
+#[allow(dead_code)]
 fn estimate_cpu_tflops() -> f64 {
     // Very rough estimate based on cores
     let cores = num_cpus::get() as f64;

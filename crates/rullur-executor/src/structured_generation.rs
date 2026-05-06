@@ -6,7 +6,7 @@
 //! This is inspired by SGLang's structured generation features.
 
 use crate::dfa_engine::{DfaCache, DfaEngine};
-use crate::grammar_engine::{GrammarCache, GrammarEngine};
+use crate::grammar_engine::GrammarEngine;
 use regex::Regex;
 use serde_json::Value as JsonValue;
 use std::collections::HashSet;
@@ -56,7 +56,7 @@ pub struct StructuredGenerator {
     vocab: Arc<Vocabulary>,
 
     /// Maximum retries for finding valid tokens
-    max_retries: usize,
+    _max_retries: usize,
 
     /// DFA-based fast path for regex constraints (None if not available or not regex)
     dfa_engine: Option<Arc<DfaEngine>>,
@@ -161,7 +161,7 @@ impl StructuredGenerator {
         Self {
             constraint,
             vocab,
-            max_retries: 1000,
+            _max_retries: 1000,
             dfa_engine,
             grammar_engine,
         }
@@ -258,8 +258,7 @@ impl StructuredGenerator {
         let mut allowed = Vec::new();
 
         for choice in choices {
-            if choice.starts_with(partial) {
-                let remaining = &choice[partial.len()..];
+            if let Some(remaining) = choice.strip_prefix(partial) {
                 if let Some(next_char) = remaining.chars().next() {
                     for token_id in 0..self.vocab.size() as u32 {
                         if let Some(token_str) = self.vocab.id_to_str(token_id) {
@@ -297,11 +296,9 @@ impl StructuredGenerator {
         };
 
         // Advance parser to current partial state
-        if !partial.is_empty() {
-            if !parser.consume(partial) {
-                // Partial doesn't match grammar: dead state, only allow EOS
-                return vec![0];
-            }
+        if !partial.is_empty() && !parser.consume(partial) {
+            // Partial doesn't match grammar: dead state, only allow EOS
+            return vec![0];
         }
 
         let valid_prefixes = parser.valid_prefixes();
@@ -477,7 +474,7 @@ impl StructuredGenerator {
     /// Check if a continuation maintains valid JSON
     fn is_valid_json_continuation(&self, candidate: &str, state: &JsonState) -> bool {
         // Try parsing as JSON
-        if let Ok(_) = serde_json::from_str::<JsonValue>(candidate) {
+        if serde_json::from_str::<JsonValue>(candidate).is_ok() {
             return true;
         }
 
@@ -571,7 +568,7 @@ impl StructuredGenerator {
             ConstraintType::Regex(regex) => regex.is_match(output),
             ConstraintType::JsonSchema(_) => {
                 // Complete if it's valid JSON and depth is 0
-                if let Ok(_) = serde_json::from_str::<JsonValue>(output) {
+                if serde_json::from_str::<JsonValue>(output).is_ok() {
                     let state = self.analyze_json_state(output);
                     state.depth == 0 && !state.in_string
                 } else {
@@ -587,10 +584,8 @@ impl StructuredGenerator {
                 match Grammar::parse(grammar_str) {
                     Ok(g) => match GrammarParser::new(g) {
                         Ok(mut p) => {
-                            if !output.is_empty() {
-                                if !p.consume(output) {
-                                    return false;
-                                }
+                            if !output.is_empty() && !p.consume(output) {
+                                return false;
                             }
                             p.is_complete()
                         }
@@ -623,7 +618,7 @@ impl StructuredGenerator {
 
         let mut tokens = Vec::new();
         let mut current_partial = partial.to_string();
-        let max_jumps = max_jumps.max(1).min(32); // Clamp to reasonable range
+        let max_jumps = max_jumps.clamp(1, 32); // Clamp to reasonable range
 
         for _ in 0..max_jumps {
             let valid = self.get_valid_tokens(&current_partial);

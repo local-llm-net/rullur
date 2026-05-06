@@ -60,7 +60,7 @@ impl RealWorkloadBench {
         // Measured runs
         for _ in 0..config.iterations {
             let start = Instant::now();
-            let _ = self.run_gemm_iteration(
+            self.run_gemm_iteration(
                 context.as_ref(),
                 config,
                 &mut profiler,
@@ -112,7 +112,7 @@ impl RealWorkloadBench {
         // Measured runs
         for _ in 0..config.iterations {
             let start = Instant::now();
-            let _ = self.run_rmsnorm_iteration(
+            self.run_rmsnorm_iteration(
                 context.as_ref(),
                 config,
                 &mut profiler,
@@ -156,7 +156,7 @@ impl RealWorkloadBench {
         // Measured runs
         for _ in 0..config.iterations {
             let start = Instant::now();
-            let _ = self.run_memory_pool_iteration(context.as_ref(), config)?;
+            self.run_memory_pool_iteration(context.as_ref(), config)?;
             latencies.push(start.elapsed().as_secs_f64() * 1000.0);
         }
 
@@ -200,7 +200,7 @@ impl RealWorkloadBench {
 
     fn run_gemm_iteration(
         &self,
-        context: &dyn std::any::Any,
+        _context: &dyn std::any::Any,
         config: &BenchmarkConfig,
         profiler: &mut Profiler,
         memory_profiler: &mut MemoryProfiler,
@@ -226,7 +226,7 @@ impl RealWorkloadBench {
 
     fn run_rmsnorm_iteration(
         &self,
-        context: &dyn std::any::Any,
+        _context: &dyn std::any::Any,
         config: &BenchmarkConfig,
         profiler: &mut Profiler,
         memory_profiler: &mut MemoryProfiler,
@@ -257,7 +257,7 @@ impl RealWorkloadBench {
 
     fn run_memory_pool_iteration(
         &self,
-        context: &dyn std::any::Any,
+        _context: &dyn std::any::Any,
         config: &BenchmarkConfig,
     ) -> Result<(), RullurError> {
         // Get backend context

@@ -117,7 +117,7 @@ impl InternVLVisionWeightNames {
     /// Create weight names for vision encoder
     pub fn new(num_layers: usize) -> Self {
         let layers = (0..num_layers)
-            .map(|i| InternVLVisionLayerWeightNames::new(i))
+            .map(InternVLVisionLayerWeightNames::new)
             .collect();
 
         Self {
@@ -206,7 +206,7 @@ impl InternVLLanguageWeightNames {
     /// Create weight names for language model
     pub fn new(num_layers: usize) -> Self {
         let layers = (0..num_layers)
-            .map(|i| InternVLLLMLayerWeightNames::new(i))
+            .map(InternVLLLMLayerWeightNames::new)
             .collect();
 
         Self {

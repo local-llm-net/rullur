@@ -89,8 +89,8 @@ pub struct SpeculativeStats {
     pub estimated_speedup: f32,
 }
 
-impl SpeculativeStats {
-    pub fn new() -> Self {
+impl Default for SpeculativeStats {
+    fn default() -> Self {
         Self {
             total_tokens: 0,
             tokens_accepted: 0,
@@ -100,6 +100,12 @@ impl SpeculativeStats {
             verification_time_ms: 0.0,
             estimated_speedup: 1.0,
         }
+    }
+}
+
+impl SpeculativeStats {
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// Update stats with a new verification result
@@ -243,6 +249,7 @@ impl SpeculativeGenerator {
     /// This method assumes the caller has already allocated the KV caches and
     /// block tables. For production serving, use `ServingEngine::step()` which
     /// manages block allocation internally.
+    #[allow(clippy::too_many_arguments)]
     pub fn generate_with_servable_model(
         &mut self,
         target: &dyn ServableModel,
@@ -516,7 +523,7 @@ impl SpeculativeGenerator {
 
         Ok(SpeculativeRoundResult {
             accepted_tokens,
-            acceptance_rate: verification.acceptance_rate,
+            _acceptance_rate: verification.acceptance_rate,
         })
     }
 
@@ -795,7 +802,7 @@ struct DraftResult {
 /// Result from a speculation round
 struct SpeculativeRoundResult {
     accepted_tokens: Vec<u32>,
-    acceptance_rate: f32,
+    _acceptance_rate: f32,
 }
 
 /// N-gram cache for draft-less speculative decoding.

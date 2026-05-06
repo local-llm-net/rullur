@@ -642,7 +642,7 @@ impl MultiModalProjector {
             RullurError::Backend("MultiModalProjector weights not loaded".to_string())
         })?;
 
-        let (num_tokens, input_dim) = features.dim();
+        let (_num_tokens, input_dim) = features.dim();
 
         if input_dim != self.input_dim {
             return Err(RullurError::InvalidRequest(format!(
@@ -688,7 +688,7 @@ impl MultiModalProjector {
                 }
 
                 let mut projected = hidden.dot(&w2.t());
-                if let Some(ref bias) = b2 {
+                if let Some(bias) = b2 {
                     for mut row in projected.axis_iter_mut(Axis(0)) {
                         for j in 0..self.output_dim {
                             row[j] += bias[j];
@@ -716,7 +716,7 @@ impl MultiModalProjector {
                         *x = gelu(*x);
                     }
                     let mut projected = hidden.dot(&w2.t());
-                    if let Some(ref bias) = b2 {
+                    if let Some(bias) = b2 {
                         for mut row in projected.axis_iter_mut(Axis(0)) {
                             for j in 0..self.output_dim {
                                 row[j] += bias[j];

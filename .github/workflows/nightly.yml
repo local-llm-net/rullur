@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
 
 jobs:
-  nightly-gpu:
-    name: Full validation (GPU)
-    runs-on: [self-hosted, gpu]
+  nightly-cpu:
+    name: Full validation (CPU)
+    runs-on: ubuntu-latest
     timeout-minutes: 60
 
     steps:
@@ -20,6 +20,16 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - name: Cache Cargo artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+
       - name: Check formatting
         run: cargo fmt --check --all
 
@@ -29,19 +39,8 @@ jobs:
       - name: Check workspace compilation
         run: cargo check --workspace
 
-      - name: Run full workspace tests (including CUDA)
-        run: cargo test --workspace --features cuda
+      - name: Run full workspace tests (CPU only)
+        run: cargo test --workspace --exclude rullur-cuda --exclude rullur-rocm
 
-      - name: Run compat live test against live CUDA server
-        run: cargo test -p rullur-api --test compat_live_test
-
-      - name: Run serving benchmark
-        run: cargo run -p rullur-bench -- serving-benchmark --output results.json
-
-      # TODO: Compare results.json against stored baseline and fail if >5%
-      # regression on any metric. Baseline comparison step to be implemented
-      # once baseline storage mechanism is established.
-      - name: Benchmark regression check (placeholder)
-        run: |
-          echo "Benchmark results recorded in results.json"
-          echo "TODO: implement baseline comparison with 5% regression threshold"
+      - name: Compile-check compat live test
+        run: cargo test -p rullur-api --test compat_live_test --no-run

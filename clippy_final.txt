@@ -1,0 +1,839 @@
+    Checking rullur-model-loader v0.1.0 (/Volumes/Github/rullur/crates/rullur-model-loader)
+    Checking rullur-cpu v0.1.0 (/Volumes/Github/rullur/crates/rullur-cpu)
+warning: rullur-metal@0.1.0: Compiling Metal shaders...
+warning: rullur-metal@0.1.0: Metal shader compilation failed (Metal Toolchain may not be installed)
+warning: rullur-metal@0.1.0: Install with: xcodebuild -downloadComponent MetalToolchain
+warning: rullur-metal@0.1.0: Skipping shader compilation - runtime shader loading will be used
+    Checking rullur-metal v0.1.0 (/Volumes/Github/rullur/crates/rullur-metal)
+error: field `device` is never read
+  --> crates/rullur-metal/src/buffer.rs:14:5
+   |
+11 | pub struct MetalBuffer {
+   |            ----------- field in this struct
+...
+14 |     device: Arc<MetalDevice>,
+   |     ^^^^^^
+   |
+   = note: `-D dead-code` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[expect(dead_code)]` or `#[allow(dead_code)]`
+
+error: field `group_size` is never read
+   --> crates/rullur-metal/src/ops.rs:170:5
+    |
+169 | pub struct AwqGemmMetal {
+    |            ------------ field in this struct
+170 |     group_size: usize,
+    |     ^^^^^^^^^^
+
+error: this function has too many arguments (8/7)
+  --> crates/rullur-metal/src/attention.rs:39:5
+   |
+39 | /     pub fn forward(
+40 | |         &self,
+41 | |         context: &MetalContext,
+42 | |         Q: &MetalBuffer,
+...  |
+47 | |         head_dim: usize,
+48 | |     ) -> MetalResult<()> {
+   | |________________________^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#too_many_arguments
+   = note: `-D clippy::too-many-arguments` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::too_many_arguments)]`
+
+error: manual slice size calculation
+  --> crates/rullur-metal/src/buffer.rs:39:19
+   |
+39 |         let len = data.len() * std::mem::size_of::<T>();
+   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: try: `std::mem::size_of_val(data)`
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_slice_size_calculation
+   = note: `-D clippy::manual-slice-size-calculation` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::manual_slice_size_calculation)]`
+
+error: this function has too many arguments (10/7)
+  --> crates/rullur-metal/src/gemm.rs:50:5
+   |
+50 | /     pub fn forward(
+51 | |         &self,
+52 | |         context: &MetalContext,
+53 | |         A: &MetalBuffer,
+...  |
+60 | |         beta: f32,
+61 | |     ) -> MetalResult<()> {
+   | |________________________^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#too_many_arguments
+
+error: manually reimplementing `div_ceil`
+   --> crates/rullur-metal/src/gemm.rs:111:17
+    |
+111 |                 (n as u64 + TILE_SIZE - 1) / TILE_SIZE,
+    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using `.div_ceil()`: `(n as u64).div_ceil(TILE_SIZE)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_div_ceil
+    = note: `-D clippy::manual-div-ceil` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::manual_div_ceil)]`
+
+error: manually reimplementing `div_ceil`
+   --> crates/rullur-metal/src/gemm.rs:112:17
+    |
+112 |                 (m as u64 + TILE_SIZE - 1) / TILE_SIZE,
+    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using `.div_ceil()`: `(m as u64).div_ceil(TILE_SIZE)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_div_ceil
+
+error: this function has too many arguments (8/7)
+   --> crates/rullur-metal/src/ops.rs:110:5
+    |
+110 | /     pub fn forward(
+111 | |         &self,
+112 | |         context: &MetalContext,
+113 | |         qweight: &MetalBuffer,
+...   |
+118 | |         in_features: usize,
+119 | |     ) -> MetalResult<()> {
+    | |________________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#too_many_arguments
+
+error: this function has too many arguments (10/7)
+   --> crates/rullur-metal/src/ops.rs:179:5
+    |
+179 | /     pub fn forward(
+180 | |         &self,
+181 | |         _context: &MetalContext,
+182 | |         _input: &MetalBuffer,
+...   |
+189 | |         _k: usize,
+190 | |     ) -> MetalResult<()> {
+    | |________________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#too_many_arguments
+
+error: variable `Q` should have a snake case name
+  --> crates/rullur-metal/src/attention.rs:42:9
+   |
+42 |         Q: &MetalBuffer,
+   |         ^ help: convert the identifier to snake case: `q`
+   |
+   = note: `-D non-snake-case` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(non_snake_case)]`
+
+error: variable `K` should have a snake case name
+  --> crates/rullur-metal/src/attention.rs:43:9
+   |
+43 |         K: &MetalBuffer,
+   |         ^ help: convert the identifier to snake case (notice the capitalization): `k`
+
+error: variable `V` should have a snake case name
+  --> crates/rullur-metal/src/attention.rs:44:9
+   |
+44 |         V: &MetalBuffer,
+   |         ^ help: convert the identifier to snake case (notice the capitalization): `v`
+
+error: variable `O` should have a snake case name
+  --> crates/rullur-metal/src/attention.rs:45:9
+   |
+45 |         O: &mut MetalBuffer,
+   |         ^ help: convert the identifier to snake case (notice the capitalization): `o`
+
+error: variable `A` should have a snake case name
+  --> crates/rullur-metal/src/gemm.rs:53:9
+   |
+53 |         A: &MetalBuffer,
+   |         ^ help: convert the identifier to snake case: `a`
+
+error: variable `B` should have a snake case name
+  --> crates/rullur-metal/src/gemm.rs:54:9
+   |
+54 |         B: &MetalBuffer,
+   |         ^ help: convert the identifier to snake case: `b`
+
+error: variable `C` should have a snake case name
+  --> crates/rullur-metal/src/gemm.rs:55:9
+   |
+55 |         C: &mut MetalBuffer,
+   |         ^ help: convert the identifier to snake case (notice the capitalization): `c`
+
+warning: rullur-metal@0.1.0: Compiling Metal shaders...
+warning: rullur-metal@0.1.0: Metal shader compilation failed (Metal Toolchain may not be installed)
+warning: rullur-metal@0.1.0: Install with: xcodebuild -downloadComponent MetalToolchain
+warning: rullur-metal@0.1.0: Skipping shader compilation - runtime shader loading will be used
+error: could not compile `rullur-metal` (lib) due to 16 previous errors
+warning: build failed, waiting for other jobs to finish...
+error: unreachable expression
+  --> crates/rullur-cpu/src/simd/mod.rs:95:5
+   |
+92 |         return SimdLevel::Neon;
+   |         ---------------------- any code following this expression is unreachable
+...
+95 |     SimdLevel::Fallback
+   |     ^^^^^^^^^^^^^^^^^^^ unreachable expression
+   |
+   = note: `-D unreachable-code` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(unreachable_code)]`
+
+error: you are using an explicit closure for cloning elements
+  --> crates/rullur-cpu/src/allocator.rs:70:9
+   |
+70 |         buffers.get(&buffer_id).map(|b| b.clone()).ok_or_else(|| {
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider calling the dedicated `cloned` method: `buffers.get(&buffer_id).cloned()`
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#map_clone
+   = note: `-D clippy::map-clone` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::map_clone)]`
+
+error: you are using an explicit closure for cloning elements
+  --> crates/rullur-cpu/src/allocator.rs:79:9
+   |
+79 |         buffers.get(&buffer_id).map(|b| b.clone()).ok_or_else(|| {
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider calling the dedicated `cloned` method: `buffers.get(&buffer_id).cloned()`
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#map_clone
+
+error: float has excessive precision
+   --> crates/rullur-cpu/src/backend.rs:460:34
+    |
+460 |             let sqrt_2_over_pi = 0.7978845608_f32;
+    |                                  ^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+    = note: `-D clippy::excessive-precision` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::excessive_precision)]`
+help: consider changing the type or truncating it to
+    |
+460 -             let sqrt_2_over_pi = 0.7978845608_f32;
+460 +             let sqrt_2_over_pi = 0.797_884_6_f32;
+    |
+
+error: manually reimplementing `div_ceil`
+   --> crates/rullur-cpu/src/flash_attention_simple.rs:104:25
+    |
+104 |     let num_kv_blocks = (seq_len + block_size - 1) / block_size;
+    |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using `.div_ceil()`: `seq_len.div_ceil(block_size)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_div_ceil
+    = note: `-D clippy::manual-div-ceil` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::manual_div_ceil)]`
+
+error: manual implementation of `.is_multiple_of()`
+   --> crates/rullur-cpu/src/flash_attention_simple.rs:237:8
+    |
+237 |     if num_q_heads % num_kv_heads != 0 {
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: replace with: `!num_q_heads.is_multiple_of(num_kv_heads)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_is_multiple_of
+    = note: `-D clippy::manual-is-multiple-of` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::manual_is_multiple_of)]`
+
+error: the loop variable `q_head` is used to index `queries`
+   --> crates/rullur-cpu/src/flash_attention_simple.rs:246:19
+    |
+246 |     for q_head in 0..num_q_heads {
+    |                   ^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#needless_range_loop
+    = note: `-D clippy::needless-range-loop` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::needless_range_loop)]`
+help: consider using an iterator and enumerate()
+    |
+246 -     for q_head in 0..num_q_heads {
+246 +     for (q_head, <item>) in queries.iter().enumerate().take(num_q_heads) {
+    |
+
+error: this function has too many arguments (8/7)
+  --> crates/rullur-cpu/src/fp16_gemm.rs:48:1
+   |
+48 | / pub fn gemm_fp16(
+49 | |     a: &[f16],
+50 | |     b: &[f16],
+51 | |     c: &mut [f32],
+...  |
+56 | |     beta: f32,
+57 | | ) {
+   | |_^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#too_many_arguments
+   = note: `-D clippy::too-many-arguments` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::too_many_arguments)]`
+
+error: this function has too many arguments (8/7)
+  --> crates/rullur-cpu/src/fp16_gemm.rs:81:1
+   |
+81 | / fn gemm_fp16_scalar(
+82 | |     a: &[f16],
+83 | |     b: &[f16],
+84 | |     c: &mut [f32],
+...  |
+89 | |     beta: f32,
+90 | | ) {
+   | |_^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#too_many_arguments
+
+error: this function has too many arguments (8/7)
+   --> crates/rullur-cpu/src/fp16_gemm.rs:260:1
+    |
+260 | / pub fn gemm_fp32_fp16(
+261 | |     a_f32: &[f32],
+262 | |     b_fp16: &[f16],
+263 | |     c: &mut [f32],
+...   |
+268 | |     beta: f32,
+269 | | ) {
+    | |_^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#too_many_arguments
+
+error: float has excessive precision
+   --> crates/rullur-cpu/src/fusion/swiglu.rs:193:31
+    |
+193 |     let sqrt_2_over_pi: f32 = 0.7978845608;
+    |                               ^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+193 -     let sqrt_2_over_pi: f32 = 0.7978845608;
+193 +     let sqrt_2_over_pi: f32 = 0.797_884_6;
+    |
+
+error: this function has too many arguments (8/7)
+   --> crates/rullur-cpu/src/ops.rs:155:1
+    |
+155 | / pub fn rope_f32(
+156 | |     q: ArrayView2<f32>,
+157 | |     k: ArrayView2<f32>,
+158 | |     theta: f32,
+...   |
+163 | |     start_pos: usize,
+164 | | ) -> (Array2<f32>, Array2<f32>) {
+    | |_______________________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#too_many_arguments
+
+error: manual implementation of `.is_multiple_of()`
+   --> crates/rullur-cpu/src/ops.rs:622:16
+    |
+622 |             if input.nrows() % n_splits != 0 {
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: replace with: `!input.nrows().is_multiple_of(n_splits)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_is_multiple_of
+
+error: manual implementation of `.is_multiple_of()`
+   --> crates/rullur-cpu/src/ops.rs:639:16
+    |
+639 |             if input.ncols() % n_splits != 0 {
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: replace with: `!input.ncols().is_multiple_of(n_splits)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_is_multiple_of
+
+error: this function has too many arguments (10/7)
+   --> crates/rullur-cpu/src/ops.rs:665:1
+    |
+665 | / pub fn im2col_f32(
+666 | |     input: ArrayView2<f32>,
+667 | |     height: usize,
+668 | |     width: usize,
+...   |
+675 | |     pad_w: usize,
+676 | | ) -> Result<Array2<f32>> {
+    | |________________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#too_many_arguments
+
+error: this function has too many arguments (9/7)
+   --> crates/rullur-cpu/src/ops.rs:883:1
+    |
+883 | / pub fn partial_rope_f32(
+884 | |     q: ArrayView2<f32>,
+885 | |     k: ArrayView2<f32>,
+886 | |     theta: f32,
+...   |
+892 | |     start_pos: usize,
+893 | | ) -> (Array2<f32>, Array2<f32>) {
+    | |_______________________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#too_many_arguments
+
+error: the loop variable `d` is only used to index `acc`
+   --> crates/rullur-cpu/src/paged_attention_kernel.rs:166:26
+    |
+166 |                 for d in 0..head_dim {
+    |                          ^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#needless_range_loop
+help: consider using an iterator
+    |
+166 -                 for d in 0..head_dim {
+166 +                 for <item> in acc.iter_mut().take(head_dim) {
+    |
+
+error: the loop variable `d` is used to index `acc`
+   --> crates/rullur-cpu/src/paged_attention_kernel.rs:172:26
+    |
+172 |                 for d in 0..head_dim {
+    |                          ^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#needless_range_loop
+help: consider using an iterator and enumerate()
+    |
+172 -                 for d in 0..head_dim {
+172 +                 for (d, <item>) in acc.iter_mut().enumerate().take(head_dim) {
+    |
+
+error: casting to the same type is unnecessary (`i32` -> `i32`)
+  --> crates/rullur-cpu/src/quantized_ops.rs:55:27
+   |
+55 |     let zero_adjustment = (a_params.zero_point as i32) * (b_params.zero_point as i32) * (k as i32);
+   |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: try: `a_params.zero_point`
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#unnecessary_cast
+   = note: `-D clippy::unnecessary-cast` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::unnecessary_cast)]`
+
+error: casting to the same type is unnecessary (`i32` -> `i32`)
+  --> crates/rullur-cpu/src/quantized_ops.rs:55:58
+   |
+55 |     let zero_adjustment = (a_params.zero_point as i32) * (b_params.zero_point as i32) * (k as i32);
+   |                                                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: try: `b_params.zero_point`
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#unnecessary_cast
+
+error: this function has too many arguments (8/7)
+  --> crates/rullur-cpu/src/quantized_ops.rs:79:1
+   |
+79 | / pub fn gemm_int4_grouped(
+80 | |     a_int4_packed: &[u8],
+81 | |     b_int4_packed: &[u8],
+82 | |     a_scales: &[f32],
+...  |
+87 | |     group_size: usize,
+88 | | ) -> Result<Array2<f32>> {
+   | |________________________^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#too_many_arguments
+
+error: manually reimplementing `div_ceil`
+  --> crates/rullur-cpu/src/quantized_ops.rs:95:24
+   |
+95 |     let num_groups_k = (k + group_size - 1) / group_size;
+   |                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using `.div_ceil()`: `k.div_ceil(group_size)`
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_div_ceil
+
+error: useless use of `format!`
+   --> crates/rullur-cpu/src/quantized_ops.rs:202:41
+    |
+202 |         return Err(RullurError::Backend(format!("Matrix dimension mismatch")));
+    |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using `.to_string()`: `"Matrix dimension mismatch".to_string()`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#useless_format
+    = note: `-D clippy::useless-format` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::useless_format)]`
+
+error: unsafe function's docs are missing a `# Safety` section
+  --> crates/rullur-cpu/src/simd/sve.rs:96:1
+   |
+96 | pub unsafe fn gemm_f32_sve(a: &[f32], b: &[f32], c: &mut [f32], m: usize, n: usize, k: usize) {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#missing_safety_doc
+   = note: `-D clippy::missing-safety-doc` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::missing_safety_doc)]`
+
+error: unsafe function's docs are missing a `# Safety` section
+   --> crates/rullur-cpu/src/simd/sve.rs:156:1
+    |
+156 | pub unsafe fn rmsnorm_f32_sve(input: &[f32], weight: &[f32], output: &mut [f32], eps: f32) {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#missing_safety_doc
+
+error: unsafe function's docs are missing a `# Safety` section
+   --> crates/rullur-cpu/src/simd/sve.rs:303:1
+    |
+303 | pub unsafe fn gelu_f32_sve(input: &[f32], output: &mut [f32]) {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#missing_safety_doc
+
+error: float has excessive precision
+   --> crates/rullur-cpu/src/simd/sve.rs:316:25
+    |
+316 |             let inner = 0.7978845608 * (x + 0.044715 * x_cubed);
+    |                         ^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#excessive_precision
+help: consider changing the type or truncating it to
+    |
+316 -             let inner = 0.7978845608 * (x + 0.044715 * x_cubed);
+316 +             let inner = 0.797_884_6 * (x + 0.044715 * x_cubed);
+    |
+
+error: unsafe function's docs are missing a `# Safety` section
+   --> crates/rullur-cpu/src/simd/sve.rs:371:1
+    |
+371 | pub unsafe fn silu_f32_sve(input: &[f32], output: &mut [f32]) {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#missing_safety_doc
+
+error: returning the result of a `let` binding from a block
+  --> crates/rullur-cpu/src/simd/neon.rs:27:5
+   |
+26 |     let sum = vget_lane_f32(pair, 0) + vget_lane_f32(pair, 1);
+   |     ---------------------------------------------------------- unnecessary `let` binding
+27 |     sum
+   |     ^^^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#let_and_return
+   = note: `-D clippy::let-and-return` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::let_and_return)]`
+help: return the expression directly
+   |
+26 ~     
+27 ~     vget_lane_f32(pair, 0) + vget_lane_f32(pair, 1)
+   |
+
+error: this function has too many arguments (10/7)
+  --> crates/rullur-cpu/src/simd/neon.rs:84:1
+   |
+84 | / unsafe fn gemm_micro_kernel_neon(
+85 | |     a: ArrayView2<f32>,
+86 | |     b: ArrayView2<f32>,
+87 | |     mut c: ArrayViewMut2<f32>,
+...  |
+94 | |     alpha: f32,
+95 | | ) {
+   | |_^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#too_many_arguments
+
+error: unsafe function's docs are missing a `# Safety` section
+   --> crates/rullur-cpu/src/simd/neon.rs:168:1
+    |
+168 | pub unsafe fn rmsnorm_f32_neon(x: ArrayView2<f32>, eps: f32) -> ndarray::Array2<f32> {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#missing_safety_doc
+
+error: unsafe function's docs are missing a `# Safety` section
+   --> crates/rullur-cpu/src/simd/neon.rs:232:1
+    |
+232 | pub unsafe fn gelu_f32_neon(x: ArrayView2<f32>) -> ndarray::Array2<f32> {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#missing_safety_doc
+
+error: the loop variable `k` is only used to index `temp`
+   --> crates/rullur-cpu/src/simd/neon.rs:261:22
+    |
+261 |             for k in 0..4 {
+    |                      ^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#needless_range_loop
+help: consider using an iterator
+    |
+261 -             for k in 0..4 {
+261 +             for <item> in &mut temp {
+    |
+
+error: unsafe function's docs are missing a `# Safety` section
+   --> crates/rullur-cpu/src/simd/neon.rs:289:1
+    |
+289 | pub unsafe fn silu_f32_neon(x: ArrayView2<f32>) -> ndarray::Array2<f32> {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#missing_safety_doc
+
+error: the loop variable `k` is only used to index `temp`
+   --> crates/rullur-cpu/src/simd/neon.rs:303:22
+    |
+303 |             for k in 0..4 {
+    |                      ^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#needless_range_loop
+help: consider using an iterator
+    |
+303 -             for k in 0..4 {
+303 +             for <item> in &mut temp {
+    |
+
+error: unsafe function's docs are missing a `# Safety` section
+   --> crates/rullur-cpu/src/simd/neon.rs:326:1
+    |
+326 | pub unsafe fn swiglu_f32_neon(gate: ArrayView2<f32>, up: ArrayView2<f32>) -> ndarray::Array2<f32> {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#missing_safety_doc
+
+error: the loop variable `k` is only used to index `temp`
+   --> crates/rullur-cpu/src/simd/neon.rs:343:22
+    |
+343 |             for k in 0..4 {
+    |                      ^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#needless_range_loop
+help: consider using an iterator
+    |
+343 -             for k in 0..4 {
+343 +             for <item> in &mut temp {
+    |
+
+error: unsafe function's docs are missing a `# Safety` section
+   --> crates/rullur-cpu/src/simd/neon.rs:368:1
+    |
+368 | pub unsafe fn layer_norm_f32_neon(x: ArrayView2<f32>, eps: f32) -> ndarray::Array2<f32> {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#missing_safety_doc
+
+error: the loop variable `i` is only used to index `input`
+  --> crates/rullur-cpu/src/simd/fallback.rs:81:14
+   |
+81 |     for i in 0..n {
+   |              ^^^^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#needless_range_loop
+help: consider using an iterator
+   |
+81 -     for i in 0..n {
+81 +     for <item> in input.iter().take(n) {
+   |
+
+error: the loop variable `k` is used to index `magnitude`
+  --> crates/rullur-cpu/src/audio_ops.rs:76:22
+   |
+76 |             for k in 0..=n_fft / 2 {
+   |                      ^^^^^^^^^^^^^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#needless_range_loop
+help: consider using an iterator and enumerate()
+   |
+76 -             for k in 0..=n_fft / 2 {
+76 +             for (k, <item>) in magnitude.iter_mut().enumerate().take(n_fft / 2 + 1) {
+   |
+
+error: manually reimplementing `div_ceil`
+  --> crates/rullur-cpu/src/awq_ops.rs:35:22
+   |
+35 |     let num_groups = (in_features + group_size - 1) / group_size;
+   |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using `.div_ceil()`: `in_features.div_ceil(group_size)`
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_div_ceil
+
+error: manually reimplementing `div_ceil`
+   --> crates/rullur-cpu/src/awq_ops.rs:115:22
+    |
+115 |     let num_groups = (k + group_size - 1) / group_size;
+    |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using `.div_ceil()`: `k.div_ceil(group_size)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_div_ceil
+
+error: this function has too many arguments (11/7)
+  --> crates/rullur-cpu/src/fp8_ops.rs:67:1
+   |
+67 | / pub fn gemm_fp8(
+68 | |     a_fp8: &[u8],
+69 | |     a_scales: &[f32],
+70 | |     b_fp8: &[u8],
+...  |
+78 | |     trans_b: bool,
+79 | | ) -> Result<Array2<f32>> {
+   | |________________________^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#too_many_arguments
+
+error: this function has too many arguments (8/7)
+   --> crates/rullur-cpu/src/fp8_ops.rs:100:1
+    |
+100 | / pub fn gemm_fp32_fp8(
+101 | |     a: ArrayView2<f32>,
+102 | |     b_fp8: &[u8],
+103 | |     b_scales: &[f32],
+...   |
+108 | |     trans_b: bool,
+109 | | ) -> Result<Array2<f32>> {
+    | |________________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#too_many_arguments
+
+error: manually reimplementing `div_ceil`
+   --> crates/rullur-cpu/src/fp8_ops.rs:140:22
+    |
+140 |     let num_blocks = (input.len() + block_size - 1) / block_size;
+    |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using `.div_ceil()`: `input.len().div_ceil(block_size)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_div_ceil
+
+error: field `mmap` is never read
+  --> crates/rullur-model-loader/src/safetensors_loader.rs:13:5
+   |
+11 | pub struct SafeTensorsLoader {
+   |            ----------------- field in this struct
+12 |     /// Memory-mapped file data
+13 |     mmap: Mmap,
+   |     ^^^^
+   |
+   = note: `-D dead-code` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[expect(dead_code)]` or `#[allow(dead_code)]`
+
+error: this `map_or` can be simplified
+   --> crates/rullur-model-loader/src/baichuan_loader.rs:141:9
+    |
+141 |         self.layers.first().map_or(false, |l| l.w_pack.is_some())
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#unnecessary_map_or
+    = note: `-D clippy::unnecessary-map-or` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::unnecessary_map_or)]`
+help: use is_some_and instead
+    |
+141 -         self.layers.first().map_or(false, |l| l.w_pack.is_some())
+141 +         self.layers.first().is_some_and(|l| l.w_pack.is_some())
+    |
+
+error: redundant closure
+  --> crates/rullur-model-loader/src/bge_loader.rs:66:18
+   |
+66 |             .map(|i| BgeLayerWeightNames::new(i))
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: replace the closure with the associated function itself: `BgeLayerWeightNames::new`
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#redundant_closure
+   = note: `-D clippy::redundant-closure` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::redundant_closure)]`
+
+error: could not compile `rullur-cpu` (lib) due to 45 previous errors
+error: this `map_or` can be simplified
+   --> crates/rullur-model-loader/src/internlm_loader.rs:137:9
+    |
+137 |         self.layers.first().map_or(false, |l| l.wqkv.is_some())
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#unnecessary_map_or
+help: use is_some_and instead
+    |
+137 -         self.layers.first().map_or(false, |l| l.wqkv.is_some())
+137 +         self.layers.first().is_some_and(|l| l.wqkv.is_some())
+    |
+
+error: redundant closure
+   --> crates/rullur-model-loader/src/internvl_loader.rs:120:18
+    |
+120 |             .map(|i| InternVLVisionLayerWeightNames::new(i))
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: replace the closure with the associated function itself: `InternVLVisionLayerWeightNames::new`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#redundant_closure
+
+error: redundant closure
+   --> crates/rullur-model-loader/src/internvl_loader.rs:209:18
+    |
+209 |             .map(|i| InternVLLLMLayerWeightNames::new(i))
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: replace the closure with the associated function itself: `InternVLLLMLayerWeightNames::new`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#redundant_closure
+
+error: redundant closure
+  --> crates/rullur-model-loader/src/mamba2_loader.rs:47:18
+   |
+47 |             .map(|i| Mamba2LayerWeightNames::new(i))
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: replace the closure with the associated function itself: `Mamba2LayerWeightNames::new`
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#redundant_closure
+
+error: redundant closure
+  --> crates/rullur-model-loader/src/mamba_loader.rs:50:18
+   |
+50 |             .map(|i| MambaLayerWeightNames::new(i))
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: replace the closure with the associated function itself: `MambaLayerWeightNames::new`
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#redundant_closure
+
+error: redundant closure
+   --> crates/rullur-model-loader/src/phi3_vision_loader.rs:110:18
+    |
+110 |             .map(|i| Phi3VisionEncoderLayerWeightNames::new(i))
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: replace the closure with the associated function itself: `Phi3VisionEncoderLayerWeightNames::new`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#redundant_closure
+
+error: redundant closure
+   --> crates/rullur-model-loader/src/phi3_vision_loader.rs:195:18
+    |
+195 |             .map(|i| Phi3VisionLLMLayerWeightNames::new(i))
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: replace the closure with the associated function itself: `Phi3VisionLLMLayerWeightNames::new`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#redundant_closure
+
+error: manually reimplementing `div_ceil`
+   --> crates/rullur-model-loader/src/quantize_weights.rs:187:35
+    |
+187 |                 let num_vectors = (float_values.len() + dim - 1) / dim;
+    |                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using `.div_ceil()`: `float_values.len().div_ceil(dim)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_div_ceil
+    = note: `-D clippy::manual-div-ceil` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::manual_div_ceil)]`
+
+error: manually reimplementing `div_ceil`
+   --> crates/rullur-model-loader/src/quantize_weights.rs:279:22
+    |
+279 |     let num_groups = (values.len() + group_size - 1) / group_size;
+    |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: consider using `.div_ceil()`: `values.len().div_ceil(group_size)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_div_ceil
+
+error: this `if` statement can be collapsed
+  --> crates/rullur-model-loader/src/tokenizer.rs:69:13
+   |
+69 | /             if skip_special_tokens {
+70 | |                 if token_id == self.bos_token_id
+71 | |                     || token_id == self.eos_token_id
+72 | |                     || token_id == self.pad_token_id
+...  |
+76 | |             }
+   | |_____________^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#collapsible_if
+   = note: `-D clippy::collapsible-if` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::collapsible_if)]`
+help: collapse nested if block
+   |
+69 ~             if skip_special_tokens
+70 ~                 && (token_id == self.bos_token_id
+71 |                     || token_id == self.eos_token_id
+72 ~                     || token_id == self.pad_token_id)
+73 |                 {
+74 |                     continue;
+75 ~                 }
+   |
+
+error: manual implementation of `.is_multiple_of()`
+  --> crates/rullur-model-loader/src/weight_loader.rs:22:16
+   |
+22 |             if data.len() % 2 != 0 {
+   |                ^^^^^^^^^^^^^^^^^^^ help: replace with: `!data.len().is_multiple_of(2)`
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_is_multiple_of
+   = note: `-D clippy::manual-is-multiple-of` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::manual_is_multiple_of)]`
+
+error: manual implementation of `.is_multiple_of()`
+  --> crates/rullur-model-loader/src/weight_loader.rs:39:16
+   |
+39 |             if data.len() % 2 != 0 {
+   |                ^^^^^^^^^^^^^^^^^^^ help: replace with: `!data.len().is_multiple_of(2)`
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_is_multiple_of
+
+error: manual implementation of `.is_multiple_of()`
+  --> crates/rullur-model-loader/src/weight_loader.rs:56:16
+   |
+56 |             if data.len() % 8 != 0 {
+   |                ^^^^^^^^^^^^^^^^^^^ help: replace with: `!data.len().is_multiple_of(8)`
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.94.0/index.html#manual_is_multiple_of
+
+error: could not compile `rullur-model-loader` (lib) due to 16 previous errors

@@ -13,8 +13,8 @@
 use std::sync::Arc;
 use tracing::info;
 
-use crate::backend::{BackendConfig, CollectiveOp, DistributedBackend, ProcessGroup};
-use crate::{Device, DistributedTensor, Result, RullurError};
+use crate::backend::{CollectiveOp, DistributedBackend, ProcessGroup};
+use crate::{DistributedTensor, Result};
 
 /// Parallelism configuration for distributed inference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,7 +98,7 @@ impl HybridProcessGroups {
         let tp = config.tensor_parallel_size;
         let pp = config.pipeline_parallel_size;
         let dp = config.data_parallel_size;
-        let world_size = config.world_size();
+        let _world_size = config.world_size();
 
         // Tensor-parallel groups: one per (pp_stage, dp_replica)
         let mut tp_groups = Vec::new();
@@ -259,7 +259,7 @@ impl HybridParallelManager {
     /// Get the data-parallel replica index.
     pub fn data_parallel_rank(&self) -> usize {
         let rank = self.backend.rank();
-        let tp = self.config.tensor_parallel_size;
+        let _tp = self.config.tensor_parallel_size;
         let dp = self.config.data_parallel_size;
         rank % dp
     }

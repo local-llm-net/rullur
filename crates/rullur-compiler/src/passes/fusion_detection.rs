@@ -26,13 +26,13 @@ use rullur_micro_ops::{MicroOp, MicroOpType};
 
 pub struct FusionDetectionPass {
     /// Enabled fusion patterns
-    enabled_patterns: Vec<FusionPattern>,
+    _enabled_patterns: Vec<FusionPattern>,
 }
 
 impl FusionDetectionPass {
     pub fn new() -> Self {
         Self {
-            enabled_patterns: vec![FusionPattern::RmsNormGemm, FusionPattern::ElementwiseChain],
+            _enabled_patterns: vec![FusionPattern::RmsNormGemm, FusionPattern::ElementwiseChain],
         }
     }
 

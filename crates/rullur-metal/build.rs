@@ -29,7 +29,7 @@ fn compile_metal_shaders() {
 
     // Step 1: Compile .metal to .air
     let status = Command::new("xcrun")
-        .args(&[
+        .args([
             "-sdk",
             "macosx",
             "metal",
@@ -61,7 +61,7 @@ fn compile_metal_shaders() {
 
     // Step 2: Link .air to .metallib
     let status = Command::new("xcrun")
-        .args(&[
+        .args([
             "-sdk",
             "macosx",
             "metallib",

@@ -107,7 +107,7 @@ impl Phi3VisionEncoderWeightNames {
     /// Create weight names for vision encoder
     pub fn new(num_layers: usize) -> Self {
         let layers = (0..num_layers)
-            .map(|i| Phi3VisionEncoderLayerWeightNames::new(i))
+            .map(Phi3VisionEncoderLayerWeightNames::new)
             .collect();
 
         Self {
@@ -192,7 +192,7 @@ impl Phi3VisionLLMWeightNames {
     /// Create weight names for language model
     pub fn new(num_layers: usize) -> Self {
         let layers = (0..num_layers)
-            .map(|i| Phi3VisionLLMLayerWeightNames::new(i))
+            .map(Phi3VisionLLMLayerWeightNames::new)
             .collect();
 
         Self {

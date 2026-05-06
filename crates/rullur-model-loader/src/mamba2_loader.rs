@@ -44,7 +44,7 @@ impl Mamba2WeightNames {
     /// Create weight names for Mamba2 model
     pub fn new(num_layers: usize) -> Self {
         let layers = (0..num_layers)
-            .map(|i| Mamba2LayerWeightNames::new(i))
+            .map(Mamba2LayerWeightNames::new)
             .collect();
 
         Self {

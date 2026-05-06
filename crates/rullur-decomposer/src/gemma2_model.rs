@@ -61,7 +61,7 @@ impl Gemma2Model {
         let scaled_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
         let scaled = builder.alloc_tensor(scaled_shape);
 
-        let scale = (hidden as f32).sqrt();
+        let _scale = (hidden as f32).sqrt();
         builder.add_op(
             MicroOpType::ElementwiseBinary {
                 op: rullur_micro_ops::BinaryOp::Mul,

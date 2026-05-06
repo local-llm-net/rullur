@@ -32,7 +32,7 @@ pub fn awq_dequantize(
         )));
     }
 
-    let num_groups = (in_features + group_size - 1) / group_size;
+    let num_groups = in_features.div_ceil(group_size);
 
     // Validate scales shape
     if scales.shape() != [out_features, num_groups] {
@@ -112,7 +112,7 @@ pub fn awq_gemm(
     let (m, k) = input.dim();
     let n = output.ncols(); // n is output columns, not rows
 
-    let num_groups = (k + group_size - 1) / group_size;
+    let num_groups = k.div_ceil(group_size);
 
     // Validate shapes
     if scales.shape() != [n, num_groups] {

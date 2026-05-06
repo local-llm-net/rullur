@@ -627,7 +627,7 @@ impl ViTDecomposer {
     pub fn allocate_weights(&self, builder: &mut GraphBuilder) -> ViTModelWeights {
         let hidden = self.config.hidden_size;
         let intermediate = self.config.intermediate_size;
-        let num_patches = self.config.num_patches();
+        let _num_patches = self.config.num_patches();
         let seq_len = self.config.seq_len();
         let patch_dim = self.config.num_channels * self.config.patch_size * self.config.patch_size;
 

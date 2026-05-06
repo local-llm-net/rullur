@@ -66,13 +66,12 @@ impl LlamaTokenizer {
 
         for &token_id in token_ids {
             // Skip special tokens if requested
-            if skip_special_tokens {
-                if token_id == self.bos_token_id
+            if skip_special_tokens
+                && (token_id == self.bos_token_id
                     || token_id == self.eos_token_id
-                    || token_id == self.pad_token_id
-                {
-                    continue;
-                }
+                    || token_id == self.pad_token_id)
+            {
+                continue;
             }
 
             // For demo, just show token IDs

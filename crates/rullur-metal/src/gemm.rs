@@ -47,12 +47,13 @@ impl GemmMetal {
     }
 
     /// Perform GEMM: C = alpha * A @ B + beta * C
+    #[allow(clippy::too_many_arguments)]
     pub fn forward(
         &self,
         context: &MetalContext,
-        A: &MetalBuffer,
-        B: &MetalBuffer,
-        C: &mut MetalBuffer,
+        a: &MetalBuffer,
+        b: &MetalBuffer,
+        c: &mut MetalBuffer,
         m: usize,
         n: usize,
         k: usize,
@@ -70,9 +71,9 @@ impl GemmMetal {
         };
 
         encoder.set_compute_pipeline_state(pipeline);
-        encoder.set_buffer(0, Some(A.raw_buffer()), 0);
-        encoder.set_buffer(1, Some(B.raw_buffer()), 0);
-        encoder.set_buffer(2, Some(C.raw_buffer()), 0);
+        encoder.set_buffer(0, Some(a.raw_buffer()), 0);
+        encoder.set_buffer(1, Some(b.raw_buffer()), 0);
+        encoder.set_buffer(2, Some(c.raw_buffer()), 0);
 
         let m_u32 = m as u32;
         let n_u32 = n as u32;
@@ -108,8 +109,8 @@ impl GemmMetal {
             // Tiled version: dispatch threadgroups
             const TILE_SIZE: u64 = 16;
             let grid_size = MTLSize::new(
-                (n as u64 + TILE_SIZE - 1) / TILE_SIZE,
-                (m as u64 + TILE_SIZE - 1) / TILE_SIZE,
+                (n as u64).div_ceil(TILE_SIZE),
+                (m as u64).div_ceil(TILE_SIZE),
                 1,
             );
             let threadgroup_size = MTLSize::new(TILE_SIZE, TILE_SIZE, 1);

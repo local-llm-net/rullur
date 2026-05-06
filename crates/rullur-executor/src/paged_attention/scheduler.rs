@@ -8,7 +8,7 @@ use parking_lot::Mutex;
 use rullur_core::{Result, RullurError};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// Request state
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,7 +83,7 @@ impl Request {
 }
 
 /// Batch of requests
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Batch {
     pub requests: Vec<Request>,
     pub total_tokens: usize,
@@ -91,10 +91,7 @@ pub struct Batch {
 
 impl Batch {
     pub fn new() -> Self {
-        Self {
-            requests: Vec::new(),
-            total_tokens: 0,
-        }
+        Self::default()
     }
 
     pub fn add(&mut self, request: Request) {

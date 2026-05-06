@@ -20,14 +20,14 @@ pub enum Fp8Format {
 
 // E4M3 constants
 const E4M3_BIAS: i32 = 7; // 2^(4-1) - 1
-const E4M3_MAX_EXP: i32 = 15; // All 1s in exponent is NaN for E4M3
+const _E4M3_MAX_EXP: i32 = 15; // All 1s in exponent is NaN for E4M3
 const E4M3_MANTISSA_BITS: u32 = 3;
 /// Maximum representable value in FP8 E4M3 format.
 pub const E4M3_MAX_VALUE: f32 = 448.0; // (2 - 2^-3) * 2^8
 
 // E5M2 constants
 const E5M2_BIAS: i32 = 15; // 2^(5-1) - 1
-const E5M2_MAX_EXP: i32 = 31;
+const _E5M2_MAX_EXP: i32 = 31;
 const E5M2_MANTISSA_BITS: u32 = 2;
 const E5M2_MAX_VALUE: f32 = 57344.0; // (2 - 2^-2) * 2^15
 
@@ -260,7 +260,7 @@ pub fn fp8_e5m2_bits_to_f32(bits: u8) -> f32 {
 /// Block-wise quantization to FP8 E4M3
 /// Returns (quantized_data, scales) where scales is one per block
 pub fn quantize_block_fp8_e4m3(data: &[f32], block_size: usize) -> (Vec<u8>, Vec<f32>) {
-    let num_blocks = (data.len() + block_size - 1) / block_size;
+    let num_blocks = data.len().div_ceil(block_size);
     let mut quantized = Vec::with_capacity(data.len());
     let mut scales = Vec::with_capacity(num_blocks);
 
@@ -308,7 +308,7 @@ pub fn dequantize_block_fp8_e4m3(data: &[u8], scales: &[f32], block_size: usize)
 
 /// Block-wise quantization to FP8 E5M2
 pub fn quantize_block_fp8_e5m2(data: &[f32], block_size: usize) -> (Vec<u8>, Vec<f32>) {
-    let num_blocks = (data.len() + block_size - 1) / block_size;
+    let num_blocks = data.len().div_ceil(block_size);
     let mut quantized = Vec::with_capacity(data.len());
     let mut scales = Vec::with_capacity(num_blocks);
 

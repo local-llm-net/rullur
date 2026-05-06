@@ -178,7 +178,7 @@ impl DynamicBatcher {
         let sequences = self
             .pending_sequences
             .entry(bucket)
-            .or_insert_with(Vec::new);
+            .or_default();
         sequences.push(PendingSequence { tokens, request_id });
 
         Ok(())
@@ -218,7 +218,7 @@ impl DynamicBatcher {
     /// Get the length bucket for a sequence
     fn get_length_bucket(&self, length: usize) -> usize {
         // Round up to nearest tolerance
-        ((length + self.length_tolerance - 1) / self.length_tolerance) * self.length_tolerance
+        length.div_ceil(self.length_tolerance) * self.length_tolerance
     }
 
     /// Get number of pending sequences

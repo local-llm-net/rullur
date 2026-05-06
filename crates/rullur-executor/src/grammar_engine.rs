@@ -53,11 +53,9 @@ impl GrammarEngine {
         };
 
         // Advance parser to current partial state
-        if !matched_text.is_empty() {
-            if !parser.consume(matched_text) {
-                // Dead state: only allow EOS
-                return vec![0];
-            }
+        if !matched_text.is_empty() && !parser.consume(matched_text) {
+            // Dead state: only allow EOS
+            return vec![0];
         }
 
         let valid_prefixes = parser.valid_prefixes();
@@ -106,10 +104,8 @@ impl GrammarEngine {
             Err(_) => return false,
         };
 
-        if !matched_text.is_empty() {
-            if !parser.consume(matched_text) {
-                return false;
-            }
+        if !matched_text.is_empty() && !parser.consume(matched_text) {
+            return false;
         }
 
         parser.is_complete()

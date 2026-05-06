@@ -47,8 +47,8 @@ pub use paged_attention::radix_cache::RadixStats;
 pub use paged_attention::{CacheConfig, PagedKVCache};
 pub use sampling::{sample_token, SamplingStrategy};
 pub use serving_engine::{
-    EngineStats, GenerationOutput, GenerationParams, ServableModel, ServingConfig, ServingEngine,
-    StopReason as ServingStopReason, StreamToken as ServingStreamToken,
+    EngineStats, GenerationOutput, GenerationParams, OffloadConfig, ServableModel, ServingConfig,
+    ServingEngine, StopReason as ServingStopReason, StreamToken as ServingStreamToken,
 };
 pub use session::{AttentionOpInfo, AttentionType, DecodeSnapshot, InferenceSession};
 pub use speculative::{

@@ -25,7 +25,7 @@ use ndarray::{ArrayView2, ArrayViewMut2};
 /// * `gate` - Gate projection output [batch, intermediate_size]
 /// * `up` - Up projection output [batch, intermediate_size]
 /// * `output` - Output tensor [batch, intermediate_size]
-pub fn swiglu_f32(gate: ArrayView2<f32>, up: ArrayView2<f32>, mut output: ArrayViewMut2<f32>) {
+pub fn swiglu_f32(gate: ArrayView2<f32>, up: ArrayView2<f32>, output: ArrayViewMut2<f32>) {
     let (batch, hidden) = gate.dim();
     assert_eq!(up.dim(), (batch, hidden));
     assert_eq!(output.dim(), (batch, hidden));
@@ -169,7 +169,7 @@ unsafe fn exp_avx2(x: __m256) -> __m256 {
 ///
 /// GELU(x) = x * Φ(x) where Φ is the standard normal CDF
 /// Fast approximation: GELU(x) ≈ 0.5 * x * (1 + tanh(sqrt(2/π) * (x + 0.044715 * x^3)))
-pub fn gelu_f32(input: ArrayView2<f32>, mut output: ArrayViewMut2<f32>) {
+pub fn gelu_f32(input: ArrayView2<f32>, output: ArrayViewMut2<f32>) {
     let (batch, hidden) = input.dim();
     assert_eq!(output.dim(), (batch, hidden));
 
@@ -190,7 +190,7 @@ pub fn gelu_f32(input: ArrayView2<f32>, mut output: ArrayViewMut2<f32>) {
 #[inline]
 fn gelu_scalar_val(x: f32) -> f32 {
     // Fast GELU approximation
-    let sqrt_2_over_pi: f32 = 0.7978845608;
+    let sqrt_2_over_pi: f32 = 0.797_884_6;
     let coef = 0.044715;
     let inner = sqrt_2_over_pi * (x + coef * x * x * x);
     0.5 * x * (1.0 + inner.tanh())

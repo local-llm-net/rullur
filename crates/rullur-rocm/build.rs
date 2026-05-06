@@ -1,7 +1,3 @@
-use std::env;
-use std::path::PathBuf;
-use std::process::Command;
-
 fn main() {
     // Only build if rocm feature is enabled
     #[cfg(feature = "rocm")]
@@ -17,6 +13,10 @@ fn main() {
 
 #[cfg(feature = "rocm")]
 fn build_hip_kernels() {
+    use std::env;
+    use std::path::PathBuf;
+    use std::process::Command;
+
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
 
     // Check if hipcc is available
@@ -153,7 +153,3 @@ fn detect_gpu_architecture() -> Option<String> {
         .or_else(|| env::var("HIP_PLATFORM").ok())
 }
 
-#[cfg(not(feature = "rocm"))]
-fn build_hip_kernels() {
-    // No-op when rocm feature is disabled
-}

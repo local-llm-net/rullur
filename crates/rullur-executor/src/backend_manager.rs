@@ -5,7 +5,7 @@
 
 use crate::memory_pool::{BlockHandle, MemoryPoolManager, PoolType};
 use parking_lot::RwLock;
-use rullur_core::{Backend, BackendType, BufferId, BufferMap, Result, RullurError, TensorShape};
+use rullur_core::{Backend, BackendType, BufferId, Result, RullurError, TensorShape};
 use std::collections::HashMap;
 use std::sync::Arc;
 

@@ -47,6 +47,8 @@ impl Default for MambaConfig {
 /// * `C` - SSM output [batch, seq_len, state_dim]
 /// * `D` - Skip connection [dim] (optional, pass empty for no skip)
 /// * `y` - Output [batch, seq_len, dim]
+#[allow(clippy::too_many_arguments)]
+#[allow(non_snake_case)]
 pub fn selective_scan(
     config: &MambaConfig,
     x: &[f32],
@@ -148,6 +150,7 @@ pub fn selective_scan(
 ///
 /// A_bar = exp(delta * A)
 /// B_bar = delta * B
+#[allow(non_snake_case)]
 pub fn discretize_delta(
     config: &MambaConfig,
     A: &[f32],

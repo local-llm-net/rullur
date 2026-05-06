@@ -61,7 +61,7 @@ pub fn run(file: PathBuf) -> Result<()> {
         println!();
         println!("{}", "✓ File validation passed!".green().bold());
         println!();
-        println!("  {} {}", "Format version:".bold(), "1.0");
+        println!("  {} 1.0", "Format version:".bold());
         println!(
             "  {} {}",
             "Architecture:".bold(),
@@ -71,7 +71,7 @@ pub fn run(file: PathBuf) -> Result<()> {
         println!(
             "  {} {}",
             "Total size:".bold(),
-            humansize::format_size(metadata.total_size as u64, humansize::BINARY)
+            humansize::format_size(metadata.total_size, humansize::BINARY)
         );
         println!();
     } else {

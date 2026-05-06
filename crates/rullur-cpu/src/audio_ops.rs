@@ -1,6 +1,6 @@
 //! Audio Encoder Operations (CPU implementation)
 
-use ndarray::{s, Array2, Array3, Array4, ArrayView3};
+use ndarray::{Array2, Array3, ArrayView3};
 use rullur_core::{Result, RullurError};
 use std::f32::consts::PI;
 
@@ -73,7 +73,7 @@ pub fn mel_spectrogram(
             // Compute magnitude spectrum via DFT (simplified)
             // In practice, use FFT library
             let mut magnitude = vec![0.0; n_fft / 2 + 1];
-            for k in 0..=n_fft / 2 {
+            for (k, item) in magnitude.iter_mut().enumerate().take(n_fft / 2 + 1) {
                 let mut real = 0.0;
                 let mut imag = 0.0;
 
@@ -83,7 +83,7 @@ pub fn mel_spectrogram(
                     imag += x * angle.sin();
                 }
 
-                magnitude[k] = (real * real + imag * imag).sqrt();
+                *item = (real * real + imag * imag).sqrt();
             }
 
             // Apply mel filterbank

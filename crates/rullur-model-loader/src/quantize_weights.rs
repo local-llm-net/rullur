@@ -184,7 +184,7 @@ pub fn quantize_model_weights(
                     mse_optimal: true,
                 };
                 let mut cache = TurboQuantCache::new(tq_config);
-                let num_vectors = (float_values.len() + dim - 1) / dim;
+                let num_vectors = float_values.len().div_ceil(dim);
                 let padded_len = num_vectors * dim;
                 let mut padded = float_values.clone();
                 padded.resize(padded_len, 0.0);
@@ -276,7 +276,7 @@ pub fn quantize_group_wise(
     group_size: usize,
     target_dtype: DataType,
 ) -> Result<(Vec<u8>, Vec<QuantizationParams>)> {
-    let num_groups = (values.len() + group_size - 1) / group_size;
+    let num_groups = values.len().div_ceil(group_size);
     let mut quantized = Vec::new();
     let mut params_per_group = Vec::new();
 

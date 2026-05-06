@@ -1,6 +1,6 @@
 //! FFI bindings for HIP/ROCm kernels
 
-use std::os::raw::{c_float, c_int, c_void};
+use std::os::raw::{c_int, c_void};
 
 // HIP types
 pub type HipStream = *mut c_void;

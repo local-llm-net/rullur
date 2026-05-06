@@ -29,7 +29,7 @@
 //! ```
 
 use crate::disaggregated::{
-    deserialize_kv_blocks, serialize_kv_blocks, BlockTableTransfer, DisaggregatedConfig,
+    deserialize_kv_blocks, serialize_kv_blocks, DisaggregatedConfig,
     KvTransferConnector, NodeRole,
 };
 use crate::lora::{LoRAAdapter, LoRAManager};
@@ -102,21 +102,12 @@ pub struct ServingConfig {
 }
 
 /// Configuration for weight / KV cache offloading to CPU.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct OffloadConfig {
     /// Enable KV cache CPU offloading: copy blocks to host memory when not in use.
     pub cpu_offload: bool,
     /// Enable layer-wise weight streaming (stub: not yet implemented).
     pub layer_streaming: bool,
-}
-
-impl Default for OffloadConfig {
-    fn default() -> Self {
-        Self {
-            cpu_offload: false,
-            layer_streaming: false,
-        }
-    }
 }
 
 impl Default for ServingConfig {
@@ -304,7 +295,7 @@ pub trait ServableModel: Send + Sync {
 /// Per-request state for the draft model in speculative decoding.
 struct DraftRequestState {
     /// Whether the draft KV cache has been prefilled for this request.
-    is_warm: bool,
+    _is_warm: bool,
 }
 
 /// High-throughput serving engine
@@ -334,7 +325,7 @@ pub struct ServingEngine<M: ServableModel> {
     /// Completed outputs
     completed: Mutex<Vec<GenerationOutput>>,
     /// Streaming tokens buffer
-    stream_buffer: Mutex<Vec<StreamToken>>,
+    _stream_buffer: Mutex<Vec<StreamToken>>,
     /// Optional draft model for speculative decoding
     draft_model: Option<Arc<dyn ServableModel>>,
     /// Draft model KV cache
@@ -440,7 +431,7 @@ impl<M: ServableModel> ServingEngine<M> {
             request_states: Mutex::new(HashMap::new()),
             generated_tokens: Mutex::new(HashMap::new()),
             completed: Mutex::new(Vec::new()),
-            stream_buffer: Mutex::new(Vec::new()),
+            _stream_buffer: Mutex::new(Vec::new()),
             draft_model,
             draft_kv_cache,
             draft_block_allocator,
@@ -738,7 +729,7 @@ impl<M: ServableModel> ServingEngine<M> {
                 &input_array,
                 &position_array,
                 draft_kv_cache,
-                &[draft_block_table.clone()],
+                std::slice::from_ref(&draft_block_table),
                 &[full_sequence.len()],
                 &[request_id],
             ) {
@@ -787,7 +778,7 @@ impl<M: ServableModel> ServingEngine<M> {
                 &input,
                 &pos,
                 draft_kv_cache,
-                &[draft_block_table.clone()],
+                std::slice::from_ref(&draft_block_table),
                 &[seq_len],
                 &[request_id],
             ) {
@@ -860,7 +851,7 @@ impl<M: ServableModel> ServingEngine<M> {
                 &input,
                 &pos,
                 &self.kv_cache,
-                &[target_block_table.clone()],
+                std::slice::from_ref(&target_block_table),
                 &[target_seq_len],
                 &[request_id],
             ) {
@@ -919,7 +910,7 @@ impl<M: ServableModel> ServingEngine<M> {
                     &input,
                     &pos,
                     &self.kv_cache,
-                    &[target_block_table.clone()],
+                    std::slice::from_ref(&target_block_table),
                     &[target_seq_len],
                     &[request_id],
                 ) {
@@ -1148,44 +1139,39 @@ impl<M: ServableModel> ServingEngine<M> {
         // On decode nodes, poll for incoming KV transfers and inject them before scheduling
         if self.config.disaggregated_config.as_ref().map(|c| c.role) == Some(NodeRole::Decode) {
             if let Some(ref connector) = *self.kv_connector.lock() {
-                loop {
-                    match connector.receive_blocks(0) {
-                        Ok(transfer) => {
-                            if let Some((tokens, params)) = self
-                                .pending_decode_requests
-                                .lock()
-                                .remove(&transfer.request_id)
-                            {
-                                deserialize_kv_blocks(
-                                    &transfer,
-                                    &self.kv_cache,
-                                    &self.block_allocator,
-                                )?;
-                                let mut request = Request::new(
-                                    transfer.request_id,
-                                    tokens.clone(),
-                                    params.max_tokens,
-                                    params.temperature,
-                                    params.top_p,
-                                );
-                                request.prefix_len = tokens.len();
-                                self.batcher.add_request(request)?;
-                                self.request_states.lock().insert(
-                                    transfer.request_id,
-                                    InternalRequest {
-                                        params,
-                                        start_time: Instant::now(),
-                                        first_token_time: None,
-                                        num_generated: 0,
-                                    },
-                                );
-                            }
-                        }
-                        Err(_) => break,
-                    }
+                while let Ok(transfer) = connector.receive_blocks(0) {
+                    if let Some((tokens, params)) = self
+                        .pending_decode_requests
+                        .lock()
+                        .remove(&transfer.request_id)
+                    {
+                        deserialize_kv_blocks(
+                            &transfer,
+                            &self.kv_cache,
+                            &self.block_allocator,
+                        )?;
+                        let mut request = Request::new(
+                            transfer.request_id,
+                            tokens.clone(),
+                            params.max_tokens,
+                            params.temperature,
+                            params.top_p,
+                        );
+                        request.prefix_len = tokens.len();
+                        self.batcher.add_request(request)?;
+                        self.request_states.lock().insert(
+                            transfer.request_id,
+                            InternalRequest {
+                                params,
+                                start_time: Instant::now(),
+                                first_token_time: None,
+                                num_generated: 0,
+                            },
+                        );
                 }
             }
         }
+    }
 
         // Schedule batch
         let batch = self.batcher.schedule()?;
@@ -1408,8 +1394,8 @@ impl<M: ServableModel> ServingEngine<M> {
                     .block_allocator
                     .get_block_table(request.id)
                     .unwrap_or_default();
-                let prefix_blocks = (request.prefix_len + block_size - 1) / block_size;
-                let prompt_blocks = (request.prompt_tokens.len() + block_size - 1) / block_size;
+                let prefix_blocks = request.prefix_len.div_ceil(block_size);
+                let prompt_blocks = request.prompt_tokens.len().div_ceil(block_size);
                 let new_block_count = prompt_blocks.saturating_sub(prefix_blocks);
                 let new_blocks: Vec<_> = block_table
                     .iter()
@@ -2267,6 +2253,7 @@ impl<M: ServableModel> ServingEngine<M> {
     }
 
     /// Complete a request
+    #[allow(dead_code)]
     fn complete_request(&self, request_id: RequestId, stop_reason: StopReason) -> Result<()> {
         let tokens = if let Some(ref scheduler) = self.chunked_scheduler {
             scheduler
@@ -2398,7 +2385,7 @@ impl<M: ServableModel> ServingEngine<M> {
     /// Returns the number of requests cancelled due to timeout.
     pub fn check_timeouts(&self) -> usize {
         let timeout = std::time::Duration::from_secs(self.config.request_timeout_secs);
-        let now = Instant::now();
+        let _now = Instant::now();
         let mut timed_out = Vec::new();
 
         {

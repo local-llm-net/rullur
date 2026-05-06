@@ -67,7 +67,7 @@ impl CpuAllocator {
     pub fn get_buffer(&self, buffer_id: BufferId) -> Result<Vec<u8>> {
         let buffers = self.buffers.read();
 
-        buffers.get(&buffer_id).map(|b| b.clone()).ok_or_else(|| {
+        buffers.get(&buffer_id).cloned().ok_or_else(|| {
             RullurError::AllocationError(format!("Buffer {:?} not found", buffer_id))
         })
     }
@@ -76,7 +76,7 @@ impl CpuAllocator {
     pub fn get_buffer_mut(&self, buffer_id: BufferId) -> Result<Vec<u8>> {
         let buffers = self.buffers.read();
 
-        buffers.get(&buffer_id).map(|b| b.clone()).ok_or_else(|| {
+        buffers.get(&buffer_id).cloned().ok_or_else(|| {
             RullurError::AllocationError(format!("Buffer {:?} not found", buffer_id))
         })
     }

@@ -321,7 +321,7 @@ pub fn print_comparison_report(comparisons: &[BenchmarkComparison]) {
             }
 
             // Compare to MAX target (95-110%)
-            if avg_perf >= 0.95 && avg_perf <= 1.10 {
+            if (0.95..=1.10).contains(&avg_perf) {
                 println!("🎯 WITHIN TARGET RANGE (95-110% of MAX)");
             } else if avg_perf > 1.10 {
                 println!("🚀 EXCEEDS TARGET (>110% of MAX)");

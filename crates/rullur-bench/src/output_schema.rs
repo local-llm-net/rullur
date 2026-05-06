@@ -8,7 +8,6 @@
 //! NOT start a server — that is the responsibility of the test infrastructure.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 /// Hardware lane identifier
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -195,6 +194,7 @@ impl ScenarioConfig {
 
 /// Timing data captured from a single streaming request
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 struct RequestTiming {
     /// Time to first token in milliseconds
     ttft_ms: f64,
@@ -626,6 +626,7 @@ impl ServingBenchmarkRunner {
 /// Generate a synthetic prompt of approximately the given token count.
 ///
 /// A rough heuristic: 1 token ~ 4 characters for English text.
+#[allow(dead_code)]
 fn generate_synthetic_prompt(token_count: usize) -> String {
     let char_count = token_count * 4;
     let word = "benchmark ";
@@ -635,6 +636,7 @@ fn generate_synthetic_prompt(token_count: usize) -> String {
 }
 
 /// Compute p50, p95, and p99 percentiles from a slice of f64 values.
+#[allow(dead_code)]
 fn compute_percentiles(values: &[f64]) -> LatencyPercentiles {
     if values.is_empty() {
         return LatencyPercentiles {
@@ -660,6 +662,7 @@ fn compute_percentiles(values: &[f64]) -> LatencyPercentiles {
 
 /// Index into a sorted slice for the given percentile.
 /// Uses linear interpolation between adjacent ranks for accuracy.
+#[allow(dead_code)]
 fn percentile_from_sorted(sorted: &[f64], p: f64) -> f64 {
     if sorted.len() == 1 {
         return sorted[0];

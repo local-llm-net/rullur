@@ -13,7 +13,7 @@
 //!
 //! Based on SGLang and Outlines approaches
 
-use rullur_core::{Result, RullurError};
+use rullur_core::Result;
 use serde_json::Value as JsonValue;
 use std::collections::HashSet;
 
@@ -109,7 +109,7 @@ impl StructuredGenerator {
     pub fn get_token_mask(
         &self,
         current_text: &str,
-        generated_tokens: &[u32],
+        _generated_tokens: &[u32],
     ) -> Result<TokenMask> {
         match &self.constraint {
             None => Ok(TokenMask::new_allow_all(self.vocab_size)),
@@ -130,7 +130,7 @@ impl StructuredGenerator {
     }
 
     /// JSON schema constraint mask
-    fn json_schema_mask(&self, current_text: &str, schema: &JsonValue) -> Result<TokenMask> {
+    fn json_schema_mask(&self, _current_text: &str, _schema: &JsonValue) -> Result<TokenMask> {
         // Parse current JSON state
         // Determine valid next tokens based on schema
         // Return mask of allowed tokens
@@ -155,7 +155,7 @@ impl StructuredGenerator {
     }
 
     /// Regex constraint mask
-    fn regex_mask(&self, current_text: &str, pattern: &str) -> Result<TokenMask> {
+    fn regex_mask(&self, _current_text: &str, _pattern: &str) -> Result<TokenMask> {
         // Use regex to determine valid next characters
         // Map characters to tokens
         // Return mask
@@ -181,10 +181,8 @@ impl StructuredGenerator {
 
         // Find which choices are still possible given current text
         for choice in choices {
-            if choice.starts_with(current_text) {
+            if let Some(remaining) = choice.strip_prefix(current_text) {
                 // Determine next possible tokens for this choice
-                let remaining = &choice[current_text.len()..];
-
                 if let Some(next_char) = remaining.chars().next() {
                     // Map character to token IDs
                     // This is simplified - in reality need tokenizer
@@ -209,7 +207,7 @@ impl StructuredGenerator {
     }
 
     /// Grammar constraint mask
-    fn grammar_mask(&self, current_text: &str, grammar: &str) -> Result<TokenMask> {
+    fn grammar_mask(&self, _current_text: &str, _grammar: &str) -> Result<TokenMask> {
         // Parse EBNF grammar
         // Determine valid tokens based on parse state
         // Return mask

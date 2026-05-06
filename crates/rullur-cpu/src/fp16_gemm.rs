@@ -11,7 +11,6 @@
 //! - AVX2 + F16C SIMD (x86_64 with F16C support)
 
 use half::f16;
-use ndarray::{Array2, ArrayView2, ArrayViewMut2};
 
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
@@ -46,6 +45,7 @@ impl Default for Fp16GemmConfig {
 /// * `c` - Output matrix in FP32 [M, N]
 /// * `alpha` - Scaling factor for A @ B
 /// * `beta` - Scaling factor for existing C
+#[allow(clippy::too_many_arguments)]
 pub fn gemm_fp16(
     a: &[f16],
     b: &[f16],
@@ -79,6 +79,7 @@ pub fn gemm_fp16(
 }
 
 /// Scalar FP16 GEMM fallback
+#[allow(clippy::too_many_arguments)]
 fn gemm_fp16_scalar(
     a: &[f16],
     b: &[f16],
@@ -258,6 +259,7 @@ unsafe fn gemm_fp16_avx2_f16c(
 /// - Activations are FP32 (from previous layer)
 /// - Weights are stored as FP16 to save memory
 /// - Output is FP32 for next layer
+#[allow(clippy::too_many_arguments)]
 pub fn gemm_fp32_fp16(
     a_f32: &[f32],
     b_fp16: &[f16],

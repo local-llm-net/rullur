@@ -40,6 +40,7 @@ pub struct TensorParallelAttention {
     hidden_size: usize,
 
     /// Number of attention heads (total)
+    #[allow(dead_code)]
     num_heads: usize,
 
     /// Number of heads per GPU
@@ -97,14 +98,14 @@ impl TensorParallelAttention {
             group.ranks.len()
         };
 
-        if num_heads % world_size != 0 {
+        if !num_heads.is_multiple_of(world_size) {
             return Err(RullurError::Backend(format!(
                 "num_heads ({}) must be divisible by world_size ({})",
                 num_heads, world_size
             )));
         }
 
-        if hidden_size % num_heads != 0 {
+        if !hidden_size.is_multiple_of(num_heads) {
             return Err(RullurError::Backend(format!(
                 "hidden_size ({}) must be divisible by num_heads ({})",
                 hidden_size, num_heads
@@ -208,7 +209,7 @@ impl TensorParallelAttention {
         let attention_output = self.flash_attention_multi_head(&query, &key, &value)?;
 
         // 4. Reshape back to 2D [batch*seq_len, hidden_size_per_gpu]
-        let hidden_size_per_gpu = self.num_heads_per_gpu * self.head_dim;
+        let _hidden_size_per_gpu = self.num_heads_per_gpu * self.head_dim;
         let attention_output_2d =
             DistributedTensor::from_array2_f32(&attention_output, hidden_states.device());
 

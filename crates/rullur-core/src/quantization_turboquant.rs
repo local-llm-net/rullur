@@ -203,7 +203,7 @@ impl TurboQuantCodebook {
 
         let mid = levels[n_levels / 2];
         for level in levels.iter_mut() {
-            *level = *level - mid;
+            *level -= mid;
         }
 
         let max_abs = levels.iter().map(|x| x.abs()).fold(0.0f32, f32::max);
@@ -219,13 +219,7 @@ impl TurboQuantCodebook {
     /// Beta distribution PDF at x with parameters alpha, beta
     fn beta_pdf(x: f32, alpha: f32, beta: f32) -> f32 {
         if x <= 0.0 || x >= 1.0 {
-            return if x == 0.0 && beta < 1.0 {
-                0.0
-            } else if x == 1.0 && alpha < 1.0 {
-                0.0
-            } else {
-                0.0
-            };
+            return 0.0;
         }
 
         let log_beta_fn =

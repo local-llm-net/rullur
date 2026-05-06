@@ -457,7 +457,7 @@ impl CpuBackend {
         let mut output = Array2::zeros(gate.dim());
         for ((i, j), &g) in gate.indexed_iter() {
             // GELU approximation: 0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3)))
-            let sqrt_2_over_pi = 0.7978845608_f32;
+            let sqrt_2_over_pi = 0.797_884_6_f32;
             let gelu = 0.5 * g * (1.0 + (sqrt_2_over_pi * (g + 0.044715 * g.powi(3))).tanh());
             output[[i, j]] = gelu * up[[i, j]];
         }

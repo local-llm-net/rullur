@@ -6,17 +6,17 @@ use crate::function_calling::{FunctionCallMode, FunctionPromptBuilder};
 use crate::models::{
     ChatCompletionChoice, ChatCompletionRequest, ChatCompletionResponse, ChatMessage,
     CompletionChoice, CompletionRequest, CompletionResponse, EmbeddingData, EmbeddingInput,
-    EmbeddingRequest, EmbeddingResponse, EmbeddingUsage, GenerateOutput, GenerateRequest,
+    EmbeddingRequest, EmbeddingResponse, EmbeddingUsage, GenerateRequest,
     GenerateResponse, HealthResponse, LoRAActivateRequest, LoRAActivateResponse, LoRAListResponse,
     LoRALoadRequest, LoRALoadResponse, LoRAUnloadRequest, LoRAUnloadResponse, MetricsResponse,
-    ModelInfo, PromptInput, SamplingParams, StreamOptions, Usage,
+    ModelInfo, PromptInput, SamplingParams, Usage,
 };
 use axum::{
     extract::State,
     response::sse::{Event, Sse},
     Json,
 };
-use futures::stream::{self, Stream};
+use futures::stream::Stream;
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -279,7 +279,7 @@ pub async fn create_chat_completion(
     let mut constraint = request.build_constraint(&vocab);
 
     // Determine if function calling is active
-    let use_functions = request.functions.as_ref().map_or(false, |f| !f.is_empty())
+    let use_functions = request.functions.as_ref().is_some_and(|f| !f.is_empty())
         && !matches!(request.function_call, Some(FunctionCallMode::None));
 
     let (completion_text, prompt_tokens, completion_tokens, function_call, finish_reason, logprobs) =
@@ -493,7 +493,7 @@ pub async fn create_completion_stream(
     let include_usage = request
         .stream_options
         .as_ref()
-        .map_or(false, |o| o.include_usage);
+        .is_some_and(|o| o.include_usage);
 
     match state.engine.generate_stream(prompt, sampling).await {
         Ok(rx) => {
@@ -563,7 +563,7 @@ pub async fn create_chat_completion_stream(
     let mut constraint = request.build_constraint(&vocab);
 
     // Determine if function calling is active
-    let use_functions = request.functions.as_ref().map_or(false, |f| !f.is_empty())
+    let use_functions = request.functions.as_ref().is_some_and(|f| !f.is_empty())
         && !matches!(request.function_call, Some(FunctionCallMode::None));
 
     let chat_prompt = if use_functions {
@@ -615,7 +615,7 @@ pub async fn create_chat_completion_stream(
     let include_usage = request
         .stream_options
         .as_ref()
-        .map_or(false, |o| o.include_usage);
+        .is_some_and(|o| o.include_usage);
 
     match state.engine.generate_stream(chat_prompt, sampling).await {
         Ok(rx) => {

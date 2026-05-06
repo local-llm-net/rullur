@@ -187,7 +187,7 @@ impl StreamingGenerator {
         config: StreamConfig,
         tokenizer: Option<Arc<tokenizers::Tokenizer>>,
         tx: mpsc::Sender<StreamToken>,
-        mut cancel_rx: watch::Receiver<bool>,
+        cancel_rx: watch::Receiver<bool>,
     ) -> Result<()> {
         let mut current_sequence = prompt;
         let start_time = std::time::Instant::now();

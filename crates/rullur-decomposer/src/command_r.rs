@@ -41,7 +41,7 @@ impl CommandRDecomposer {
 
     /// Check if a layer uses global attention
     fn is_global_attention(&self, layer_idx: usize) -> bool {
-        (layer_idx + 1) % self.global_attention_interval == 0
+        (layer_idx + 1).is_multiple_of(self.global_attention_interval)
     }
 
     /// Decompose attention with dynamic window (sliding or global)

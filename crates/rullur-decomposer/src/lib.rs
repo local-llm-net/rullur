@@ -2,6 +2,8 @@
 //!
 //! Decomposes high-level neural network operations into micro-ops
 
+#![allow(clippy::too_many_arguments)]
+
 pub mod aquila;
 pub mod aquila_model;
 pub mod baichuan;

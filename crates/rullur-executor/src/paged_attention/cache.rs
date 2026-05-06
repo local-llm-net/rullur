@@ -3,8 +3,8 @@
 //! Manages key-value cache using block-based memory allocation.
 //! Optional TurboQuant compression reduces KV cache memory by ~4x.
 
-use super::block_manager::{BlockAllocator, BlockId, BlockTable, RequestId};
-use ndarray::{Array2, Array3};
+use super::block_manager::{BlockAllocator, RequestId};
+use ndarray::Array3;
 use parking_lot::Mutex;
 use rullur_core::fp8_ops::{f32_to_fp8_e4m3_bits, fp8_e4m3_bits_to_f32};
 use rullur_core::{DataType, Result, RullurError, TurboQuantCache, TurboQuantConfig};
@@ -97,7 +97,7 @@ struct RequestMetadata {
     num_tokens: usize,
 
     /// Layer index (for streaming through layers)
-    current_layer: usize,
+    _current_layer: usize,
 
     /// Whether this request is using TurboQuant compression
     use_turboquant: bool,
@@ -186,7 +186,7 @@ impl PagedKVCache {
         // Store metadata
         let metadata = RequestMetadata {
             num_tokens: 0, // Will be filled as tokens are appended
-            current_layer: 0,
+            _current_layer: 0,
             use_turboquant,
         };
 
@@ -259,7 +259,7 @@ impl PagedKVCache {
         let use_turboquant = meta.use_turboquant;
 
         // Check if we need more blocks
-        let needed_blocks = (end_token + self.config.block_size - 1) / self.config.block_size;
+        let needed_blocks = end_token.div_ceil(self.config.block_size);
         let block_table = if needed_blocks > block_table.len() {
             drop(metadata);
             self.block_allocator
@@ -628,18 +628,14 @@ impl PagedKVCache {
 
                         // Compressed size: indices (num_tokens * dim * bits / 8) + norms (num_tokens * 4)
                         let bits = k.config.bits.bits();
-                        let indices_size =
-                            (k.num_tokens * self.config.num_heads * self.config.head_dim * bits
-                                + 7)
-                                / 8;
+                        let indices_size = (k.num_tokens * self.config.num_heads * self.config.head_dim * bits)
+                            .div_ceil(8);
                         let norms_size = k.num_tokens * 4;
                         let residual_size = k.residual.len() * 2; // F16Compat = u16
 
                         compressed_bytes += indices_size + norms_size + residual_size + overhead;
-                        let v_indices_size =
-                            (v.num_tokens * self.config.num_heads * self.config.head_dim * bits
-                                + 7)
-                                / 8;
+                        let v_indices_size = (v.num_tokens * self.config.num_heads * self.config.head_dim * bits)
+                            .div_ceil(8);
                         let v_norms_size = v.num_tokens * 4;
                         let v_residual_size = v.residual.len() * 2;
                         let v_overhead = v.codebook.levels.len() * 4 + v.rotation.matrix.len() * 4;
@@ -681,8 +677,7 @@ impl PagedKVCache {
                 * self.config.block_size
                 * self.config.num_heads
                 * self.config.head_dim
-                * 1 // u8
-                * 2; // key + value
+                * 2; // key + value (u8 = 1 byte)
 
             // Scales: 4 bytes per head per token
             let scale_size = self.config.num_layers

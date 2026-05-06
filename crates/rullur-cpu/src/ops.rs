@@ -152,6 +152,7 @@ pub fn apply_alibi_f32(
 /// rotary_dim: typically equals head_dim
 ///
 /// Applies rotation independently within each head's dimensions.
+#[allow(clippy::too_many_arguments)]
 pub fn rope_f32(
     q: ArrayView2<f32>,
     k: ArrayView2<f32>,
@@ -619,7 +620,7 @@ pub fn transpose_f32(input: ArrayView2<f32>) -> Array2<f32> {
 pub fn split_f32(input: ArrayView2<f32>, axis: usize, n_splits: usize) -> Result<Vec<Array2<f32>>> {
     match axis {
         0 => {
-            if input.nrows() % n_splits != 0 {
+            if !input.nrows().is_multiple_of(n_splits) {
                 return Err(RullurError::Backend(format!(
                     "Split axis 0: {} rows not divisible by {}",
                     input.nrows(),
@@ -636,7 +637,7 @@ pub fn split_f32(input: ArrayView2<f32>, axis: usize, n_splits: usize) -> Result
             Ok(results)
         }
         1 => {
-            if input.ncols() % n_splits != 0 {
+            if !input.ncols().is_multiple_of(n_splits) {
                 return Err(RullurError::Backend(format!(
                     "Split axis 1: {} cols not divisible by {}",
                     input.ncols(),
@@ -662,6 +663,7 @@ pub fn split_f32(input: ArrayView2<f32>, axis: usize, n_splits: usize) -> Result
 /// Im2Col: Extract image patches for convolution/ViT
 /// input: [batch, channels * height * width] (flattened)
 /// Returns: [batch * num_patches, patch_size * patch_size * channels]
+#[allow(clippy::too_many_arguments)]
 pub fn im2col_f32(
     input: ArrayView2<f32>,
     height: usize,
@@ -880,6 +882,7 @@ pub fn matryoshka_slice_f32(input: ArrayView2<f32>, target_dim: usize) -> Result
 
 /// Partial RoPE (applies rotation to only a fraction of dimensions per-head)
 /// Used by GPT-NeoX which rotates only 25% of dimensions
+#[allow(clippy::too_many_arguments)]
 pub fn partial_rope_f32(
     q: ArrayView2<f32>,
     k: ArrayView2<f32>,
@@ -941,7 +944,7 @@ pub fn fused_qkv_split_f32(
     qkv: ArrayView2<f32>,
     hidden_size: usize,
 ) -> Result<(Array2<f32>, Array2<f32>, Array2<f32>)> {
-    let (rows, cols) = qkv.dim();
+    let (_rows, cols) = qkv.dim();
 
     if cols != 3 * hidden_size {
         return Err(RullurError::Backend(format!(

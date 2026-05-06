@@ -31,6 +31,7 @@ pub struct ConstantFoldingPass {
 /// Represents a compile-time constant value
 #[derive(Debug, Clone)]
 enum ConstantValue {
+    #[allow(dead_code)]
     Scalar(f32),
     // Could extend to other types (vectors, etc.) in the future
 }

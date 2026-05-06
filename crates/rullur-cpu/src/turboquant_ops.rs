@@ -3,9 +3,9 @@
 //! CPU implementations of TurboQuant KV cache compression operations.
 //! Implements quantize, dequantize, and fused attention GEMM.
 
-use ndarray::{Array2, ArrayView2, ArrayViewMut2};
+use ndarray::{Array2, ArrayView2};
 use rullur_core::{
-    Result, RullurError, TurboQuantBits, TurboQuantCache, TurboQuantCodebook, TurboQuantConfig,
+    Result, RullurError, TurboQuantCodebook, TurboQuantConfig,
     TurboQuantRotation,
 };
 

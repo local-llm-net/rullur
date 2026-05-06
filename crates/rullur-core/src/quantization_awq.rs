@@ -7,7 +7,7 @@
 //! better accuracy than GPTQ with simpler quantization.
 
 use crate::{Result, RullurError};
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
+use ndarray::{Array1, Array2, ArrayView1};
 
 /// AWQ configuration
 #[derive(Debug, Clone)]
@@ -81,7 +81,7 @@ impl AwqQuantizedWeight {
         let (out_features, in_features) = self.shape;
         let mut weight = Array2::zeros((out_features, in_features));
 
-        let num_groups = (in_features + self.group_size - 1) / self.group_size;
+        let num_groups = in_features.div_ceil(self.group_size);
 
         for i in 0..out_features {
             for g in 0..num_groups {
@@ -238,6 +238,7 @@ impl AwqQuantizer {
     }
 
     /// Quantize weights with activation awareness
+    #[allow(clippy::type_complexity)]
     fn quantize_with_awareness(
         &self,
         weight: &Array2<f32>,
@@ -245,11 +246,11 @@ impl AwqQuantizer {
         salient_mask: &Array2<bool>,
     ) -> Result<(Vec<u8>, Array2<f32>, Option<Array2<f32>>)> {
         let (out_features, in_features) = weight.dim();
-        let num_groups = (in_features + self.config.group_size - 1) / self.config.group_size;
+        let num_groups = in_features.div_ceil(self.config.group_size);
 
         // Allocate output
         let qweight_size = if self.config.bits == 4 {
-            (out_features * in_features + 1) / 2
+            (out_features * in_features).div_ceil(2)
         } else {
             out_features * in_features
         };
@@ -280,7 +281,7 @@ impl AwqQuantizer {
                 );
 
                 scales[[i, g]] = scale;
-                if let Some(ref mut zeros_arr) = zeros.as_ref() {
+                if let Some(ref mut _zeros_arr) = zeros.as_ref() {
                     // Store zero point (mutable access pattern)
                     let _ = zero; // Use zero in actual implementation
                 }

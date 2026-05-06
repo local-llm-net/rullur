@@ -5,8 +5,7 @@ use colored::*;
 use hf_hub::api::sync::Api;
 use indicatif::{ProgressBar, ProgressStyle};
 use std::fs::File;
-use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Known small models that work well for testing
 pub const RECOMMENDED_MODELS: &[(&str, &str)] = &[
@@ -234,6 +233,7 @@ pub fn run(model_id: String, output_dir: Option<PathBuf>, list_recommended: bool
 }
 
 /// Get the default cache directory for models
+#[allow(dead_code)]
 pub fn get_cache_dir() -> PathBuf {
     dirs::cache_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -243,7 +243,7 @@ pub fn get_cache_dir() -> PathBuf {
 
 /// Download a file directly from HuggingFace via HTTP
 /// Returns the path to the downloaded file
-fn download_file_direct(model_id: &str, filename: &str, output_dir: &PathBuf) -> Result<PathBuf> {
+fn download_file_direct(model_id: &str, filename: &str, output_dir: &Path) -> Result<PathBuf> {
     let url = format!(
         "https://huggingface.co/{}/resolve/main/{}",
         model_id, filename

@@ -9,6 +9,7 @@ use rullur_api::{
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 /// Run the serve command
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     host: String,
     port: u16,
@@ -36,6 +37,7 @@ pub fn run(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_server(
     host: String,
     port: u16,

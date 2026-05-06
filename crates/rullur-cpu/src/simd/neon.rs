@@ -23,8 +23,7 @@ const NR: usize = 4;
 unsafe fn horizontal_sum_neon(vec: float32x4_t) -> f32 {
     // Extract lanes and sum: [a, b, c, d] -> a + b + c + d
     let pair = vpadd_f32(vget_low_f32(vec), vget_high_f32(vec));
-    let sum = vget_lane_f32(pair, 0) + vget_lane_f32(pair, 1);
-    sum
+    vget_lane_f32(pair, 0) + vget_lane_f32(pair, 1)
 }
 
 /// NEON GEMM: C = alpha * A @ B + beta * C
@@ -81,6 +80,7 @@ pub unsafe fn gemm_f32_neon(
 
 /// Micro-kernel: optimized inner loop with NEON register blocking
 #[cfg(target_arch = "aarch64")]
+#[allow(clippy::too_many_arguments)]
 unsafe fn gemm_micro_kernel_neon(
     a: ArrayView2<f32>,
     b: ArrayView2<f32>,
@@ -164,6 +164,8 @@ unsafe fn scale_matrix_neon(mut matrix: ArrayViewMut2<f32>, scale: f32) {
 }
 
 /// NEON RMSNorm implementation
+/// # Safety
+/// Requires aarch64 with NEON support.
 #[cfg(target_arch = "aarch64")]
 pub unsafe fn rmsnorm_f32_neon(x: ArrayView2<f32>, eps: f32) -> ndarray::Array2<f32> {
     let (rows, cols) = x.dim();
@@ -228,6 +230,8 @@ pub unsafe fn gemm_f32_neon(
 }
 
 /// NEON GELU activation: 0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3)))
+/// # Safety
+/// Requires aarch64 with NEON support.
 #[cfg(target_arch = "aarch64")]
 pub unsafe fn gelu_f32_neon(x: ArrayView2<f32>) -> ndarray::Array2<f32> {
     let (rows, cols) = x.dim();
@@ -258,8 +262,8 @@ pub unsafe fn gelu_f32_neon(x: ArrayView2<f32>) -> ndarray::Array2<f32> {
             // tanh(inner) — scalar fallback per lane
             let mut temp = [0.0f32; 4];
             vst1q_f32(temp.as_mut_ptr(), inner);
-            for k in 0..4 {
-                temp[k] = temp[k].tanh();
+            for item in &mut temp {
+                *item = item.tanh();
             }
             let tanh_vec = vld1q_f32(temp.as_ptr());
 
@@ -285,6 +289,8 @@ pub unsafe fn gelu_f32_neon(x: ArrayView2<f32>) -> ndarray::Array2<f32> {
 }
 
 /// NEON SiLU activation: x * sigmoid(x)
+/// # Safety
+/// Requires aarch64 with NEON support.
 #[cfg(target_arch = "aarch64")]
 pub unsafe fn silu_f32_neon(x: ArrayView2<f32>) -> ndarray::Array2<f32> {
     let (rows, cols) = x.dim();
@@ -300,8 +306,8 @@ pub unsafe fn silu_f32_neon(x: ArrayView2<f32>) -> ndarray::Array2<f32> {
             // sigmoid(x) = 1 / (1 + exp(-x)) — scalar exp fallback
             let mut temp = [0.0f32; 4];
             vst1q_f32(temp.as_mut_ptr(), vec);
-            for k in 0..4 {
-                temp[k] = 1.0 / (1.0 + (-temp[k]).exp());
+            for item in &mut temp {
+                *item = 1.0 / (1.0 + (-*item).exp());
             }
             let sigmoid_vec = vld1q_f32(temp.as_ptr());
 
@@ -322,6 +328,8 @@ pub unsafe fn silu_f32_neon(x: ArrayView2<f32>) -> ndarray::Array2<f32> {
 }
 
 /// NEON SwiGLU: swish(gate) * up
+/// # Safety
+/// Requires aarch64 with NEON support.
 #[cfg(target_arch = "aarch64")]
 pub unsafe fn swiglu_f32_neon(gate: ArrayView2<f32>, up: ArrayView2<f32>) -> ndarray::Array2<f32> {
     let (rows, cols) = gate.dim();
@@ -340,8 +348,8 @@ pub unsafe fn swiglu_f32_neon(gate: ArrayView2<f32>, up: ArrayView2<f32>) -> nda
             // swish(g) = g * sigmoid(g)
             let mut temp = [0.0f32; 4];
             vst1q_f32(temp.as_mut_ptr(), g_vec);
-            for k in 0..4 {
-                temp[k] = 1.0 / (1.0 + (-temp[k]).exp());
+            for item in &mut temp {
+                *item = 1.0 / (1.0 + (-*item).exp());
             }
             let sigmoid_vec = vld1q_f32(temp.as_ptr());
             let swish = vmulq_f32(g_vec, sigmoid_vec);
@@ -364,12 +372,14 @@ pub unsafe fn swiglu_f32_neon(gate: ArrayView2<f32>, up: ArrayView2<f32>) -> nda
 }
 
 /// NEON Layer Normalization: y = (x - mean) / sqrt(var + eps)
+/// # Safety
+/// Requires aarch64 with NEON support.
 #[cfg(target_arch = "aarch64")]
 pub unsafe fn layer_norm_f32_neon(x: ArrayView2<f32>, eps: f32) -> ndarray::Array2<f32> {
     let (rows, cols) = x.dim();
     let mut output = ndarray::Array2::zeros((rows, cols));
-    let v_eps = vdupq_n_f32(eps);
-    let recip_cols = vdupq_n_f32(1.0 / cols as f32);
+    let _v_eps = vdupq_n_f32(eps);
+    let _recip_cols = vdupq_n_f32(1.0 / cols as f32);
 
     for i in 0..rows {
         // Compute mean using NEON

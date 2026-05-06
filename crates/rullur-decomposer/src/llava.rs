@@ -13,7 +13,6 @@
 
 use rullur_core::{DataType, Result, TensorId, TensorShape};
 use rullur_micro_ops::MicroOpType;
-use rullur_model_loader::ModelMetadata;
 
 use crate::graph::GraphBuilder;
 use crate::vit::{ViTConfig, ViTDecomposer, ViTModelWeights};

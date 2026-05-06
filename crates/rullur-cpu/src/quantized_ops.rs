@@ -1,7 +1,7 @@
 //! Quantized operations for CPU backend
 
 use ndarray::{Array2, ArrayView2};
-use rullur_core::{dequantize_tensor, quantize_tensor, QuantizationParams, Result, RullurError};
+use rullur_core::{QuantizationParams, Result, RullurError};
 
 /// INT8 Quantized Matrix Multiplication
 /// Computes C = A_int8 @ B_int8, with dequantization to FP32
@@ -52,7 +52,7 @@ pub fn gemm_int8(
     // scale_out = scale_a * scale_b
     // output = (acc - zero_point_adjustment) * scale_out
     let scale_out = a_params.scale * b_params.scale;
-    let zero_adjustment = (a_params.zero_point as i32) * (b_params.zero_point as i32) * (k as i32);
+    let zero_adjustment = a_params.zero_point * b_params.zero_point * (k as i32);
 
     let mut output_f32 = Array2::<f32>::zeros((m, n));
     for i in 0..m {
@@ -76,6 +76,7 @@ pub fn gemm_int8(
 /// * `n` - Number of columns in B
 /// * `k` - Shared dimension
 /// * `group_size` - Size of quantization groups
+#[allow(clippy::too_many_arguments)]
 pub fn gemm_int4_grouped(
     a_int4_packed: &[u8],
     b_int4_packed: &[u8],
@@ -92,7 +93,7 @@ pub fn gemm_int4_grouped(
 
     let mut output = Array2::<f32>::zeros((m, n));
 
-    let num_groups_k = (k + group_size - 1) / group_size;
+    let num_groups_k = k.div_ceil(group_size);
 
     // Group-wise multiplication
     for i in 0..m {
@@ -199,7 +200,7 @@ pub fn gemm_int8_optimized(
     let n = b_int8.ncols();
 
     if b_int8.nrows() != k {
-        return Err(RullurError::Backend(format!("Matrix dimension mismatch")));
+        return Err(RullurError::Backend("Matrix dimension mismatch".to_string()));
     }
 
     let mut output = Array2::<f32>::zeros((m, n));

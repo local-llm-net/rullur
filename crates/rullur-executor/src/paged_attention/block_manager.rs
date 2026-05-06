@@ -5,7 +5,6 @@
 use parking_lot::Mutex;
 use rullur_core::{Result, RullurError};
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
 
 /// Block identifier
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -111,7 +110,7 @@ impl BlockAllocator {
             }
         }
 
-        let num_blocks = (num_tokens + self.block_size - 1) / self.block_size;
+        let num_blocks = num_tokens.div_ceil(self.block_size);
 
         let mut free_blocks = self.free_blocks.lock();
         if free_blocks.len() < num_blocks {
@@ -154,7 +153,7 @@ impl BlockAllocator {
 
         let current_tokens = block_table.len() * self.block_size;
         let total_tokens = current_tokens + num_new_tokens;
-        let needed_blocks = (total_tokens + self.block_size - 1) / self.block_size;
+        let needed_blocks = total_tokens.div_ceil(self.block_size);
         let additional_blocks = needed_blocks.saturating_sub(block_table.len());
 
         if additional_blocks == 0 {
@@ -212,7 +211,7 @@ impl BlockAllocator {
 
     /// Check if can allocate blocks
     pub fn can_allocate(&self, num_tokens: usize) -> bool {
-        let num_blocks = (num_tokens + self.block_size - 1) / self.block_size;
+        let num_blocks = num_tokens.div_ceil(self.block_size);
         self.free_blocks.lock().len() >= num_blocks
     }
 

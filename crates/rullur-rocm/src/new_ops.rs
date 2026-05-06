@@ -8,7 +8,6 @@
 
 #[cfg(feature = "rocm")]
 use crate::hip_context::HipDeviceMemory;
-use std::ptr;
 
 /// HIP error type
 #[derive(Debug)]

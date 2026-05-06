@@ -250,7 +250,7 @@ impl MemoryProfiler {
         for snapshot in &self.snapshots {
             by_pool
                 .entry(snapshot.pool_type.clone())
-                .or_insert_with(Vec::new)
+                .or_default()
                 .push(snapshot);
         }
 

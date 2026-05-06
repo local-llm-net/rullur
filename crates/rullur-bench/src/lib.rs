@@ -160,6 +160,7 @@ impl BenchmarkComparison {
 
 /// Comprehensive benchmark suite
 pub struct BenchmarkSuite {
+    #[allow(deprecated)]
     pub single_model: single_model::SingleModelBench,
     pub multi_model: multi_model::MultiModelBench,
 }
@@ -167,6 +168,7 @@ pub struct BenchmarkSuite {
 impl BenchmarkSuite {
     pub fn new() -> Self {
         Self {
+            #[allow(deprecated)]
             single_model: single_model::SingleModelBench::new(),
             multi_model: multi_model::MultiModelBench::new(),
         }

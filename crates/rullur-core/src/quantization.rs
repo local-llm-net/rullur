@@ -140,7 +140,7 @@ pub fn quantize_to_int4_packed(input: &[f32], params: &QuantizationParams) -> Re
     let quantized = quantize_tensor(input, params)?;
 
     // Pack two 4-bit values into one byte
-    let mut packed = Vec::with_capacity((quantized.len() + 1) / 2);
+    let mut packed = Vec::with_capacity(quantized.len().div_ceil(2));
 
     for chunk in quantized.chunks(2) {
         let low = (chunk[0] & 0x0F) as u8;
@@ -175,27 +175,7 @@ pub fn unpack_int4(packed: &[u8]) -> Vec<i8> {
 /// NormalFloat 4-bit quantization (better than uniform INT4)
 /// Maps to optimal quantile values for normal distribution
 pub fn quantize_to_nf4(input: &[f32], scale: f32) -> Vec<u8> {
-    // NF4 quantile values (optimized for normal distribution)
-    const NF4_VALUES: [f32; 16] = [
-        -1.0,
-        -0.6961928009986877,
-        -0.5250730514526367,
-        -0.39491748809814453,
-        -0.28444138169288635,
-        -0.18477343022823334,
-        -0.09105003625154495,
-        0.0,
-        0.07958029955625534,
-        0.16093020141124725,
-        0.24611230194568634,
-        0.33791524171829224,
-        0.44070982933044434,
-        0.5626170039176941,
-        0.7229568362236023,
-        1.0,
-    ];
-
-    let mut output = Vec::with_capacity((input.len() + 1) / 2);
+    let mut output = Vec::with_capacity(input.len().div_ceil(2));
 
     for chunk in input.chunks(2) {
         let q1 = quantize_to_nf4_single(chunk[0] / scale);
@@ -213,20 +193,20 @@ pub fn quantize_to_nf4(input: &[f32], scale: f32) -> Vec<u8> {
 fn quantize_to_nf4_single(value: f32) -> u8 {
     const NF4_VALUES: [f32; 16] = [
         -1.0,
-        -0.6961928009986877,
-        -0.5250730514526367,
-        -0.39491748809814453,
-        -0.28444138169288635,
-        -0.18477343022823334,
-        -0.09105003625154495,
+        -0.696_192_8,
+        -0.525_073_05,
+        -0.394_917_5,
+        -0.284_441_38,
+        -0.184_773_43,
+        -0.091_050_036,
         0.0,
-        0.07958029955625534,
-        0.16093020141124725,
-        0.24611230194568634,
-        0.33791524171829224,
-        0.44070982933044434,
-        0.5626170039176941,
-        0.7229568362236023,
+        0.079_580_3,
+        0.160_930_2,
+        0.246_112_3,
+        0.337_915_24,
+        0.440_709_83,
+        0.562_617,
+        0.722_956_84,
         1.0,
     ];
 
@@ -249,20 +229,20 @@ fn quantize_to_nf4_single(value: f32) -> u8 {
 pub fn dequantize_nf4(packed: &[u8], scale: f32) -> Vec<f32> {
     const NF4_VALUES: [f32; 16] = [
         -1.0,
-        -0.6961928009986877,
-        -0.5250730514526367,
-        -0.39491748809814453,
-        -0.28444138169288635,
-        -0.18477343022823334,
-        -0.09105003625154495,
+        -0.696_192_8,
+        -0.525_073_05,
+        -0.394_917_5,
+        -0.284_441_38,
+        -0.184_773_43,
+        -0.091_050_036,
         0.0,
-        0.07958029955625534,
-        0.16093020141124725,
-        0.24611230194568634,
-        0.33791524171829224,
-        0.44070982933044434,
-        0.5626170039176941,
-        0.7229568362236023,
+        0.079_580_3,
+        0.160_930_2,
+        0.246_112_3,
+        0.337_915_24,
+        0.440_709_83,
+        0.562_617,
+        0.722_956_84,
         1.0,
     ];
 

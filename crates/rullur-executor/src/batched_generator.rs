@@ -1,7 +1,7 @@
 //! Batched text generation for high throughput
 
 use crate::{
-    sample_token, Batch, ContinuousBatcher, GenerationConfig, InferenceSession, KVCache,
+    sample_token, Batch, ContinuousBatcher, InferenceSession, KVCache,
     SamplingStrategy,
 };
 use rullur_core::{Result, RullurError};

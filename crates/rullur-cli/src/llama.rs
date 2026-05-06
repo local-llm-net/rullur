@@ -218,13 +218,11 @@ impl LlamaModel {
     /// W is [out_dim, in_dim], x is [in_dim]
     fn matvec(w: &[f32], x: &[f32], out_dim: usize, in_dim: usize) -> Vec<f32> {
         let mut result = vec![0.0; out_dim];
-        for i in 0..out_dim {
-            let mut sum = 0.0f32;
+        for (i, sum) in result.iter_mut().enumerate().take(out_dim) {
             let row_start = i * in_dim;
-            for j in 0..in_dim {
-                sum += w[row_start + j] * x[j];
-            }
-            result[i] = sum;
+            *sum = (0..in_dim)
+                .map(|j| w[row_start + j] * x[j])
+                .sum();
         }
         result
     }
@@ -247,7 +245,7 @@ impl LlamaModel {
         // Q, K, V projections
         let mut q = Self::matvec(&layer.q_proj, hidden, hidden_size, hidden_size);
         let mut k = Self::matvec(&layer.k_proj, hidden, kv_dim, hidden_size);
-        let mut v = Self::matvec(&layer.v_proj, hidden, kv_dim, hidden_size);
+        let v = Self::matvec(&layer.v_proj, hidden, kv_dim, hidden_size);
 
         // Apply RoPE to Q and K
         for h in 0..num_heads {
@@ -298,9 +296,8 @@ impl LlamaModel {
             let probs: Vec<f32> = exp_scores.iter().map(|e| e / sum_exp).collect();
 
             // Weighted sum of values
-            for s in 0..seq_len {
+            for (s, prob) in probs.iter().enumerate().take(seq_len) {
                 let v_vec = &kv_cache.v_cache[layer_idx][kv_head][s * head_dim..(s + 1) * head_dim];
-                let prob = probs[s];
                 for d in 0..head_dim {
                     attn_out[h * head_dim + d] += prob * v_vec[d];
                 }

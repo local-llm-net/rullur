@@ -201,7 +201,7 @@ impl BloomModel {
         num_heads: usize,
         intermediate: usize,
     ) -> BloomLayerWeights {
-        let head_dim = hidden / num_heads;
+        let _head_dim = hidden / num_heads;
         let qkv_size = 3 * hidden; // BLOOM uses MHA, so 3x hidden
 
         // LayerNorm weights (input)

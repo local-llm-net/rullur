@@ -8,7 +8,7 @@
 //! Tokens ──► Router ──► All-to-All dispatch ──► Local experts ──► All-to-All combine
 //! ```
 
-use ndarray::{Array2, ArrayView2, Axis};
+use ndarray::Array2;
 use std::sync::Arc;
 
 use crate::backend::CollectiveOp;
@@ -145,7 +145,7 @@ impl ExpertParallelMoELayer {
             tp_group.ranks.len()
         };
 
-        if num_experts % world_size != 0 {
+        if !num_experts.is_multiple_of(world_size) {
             return Err(RullurError::Backend(format!(
                 "num_experts ({}) must be divisible by world_size ({})",
                 num_experts, world_size
@@ -331,6 +331,7 @@ impl ExpertParallelMoELayer {
     }
 
     /// Simple row-major GEMM: C = op(A) * op(B)
+    #[allow(clippy::too_many_arguments)]
     fn matmul(
         a: &[f32],
         b: &[f32],

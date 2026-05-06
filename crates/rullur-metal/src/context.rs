@@ -1,7 +1,7 @@
 //! Metal Context and Device Management
 
 use crate::{MetalError, MetalResult};
-use metal::{CommandQueue, CompileOptions, Device, Library, MTLResourceOptions};
+use metal::{CommandQueue, CompileOptions, Device, Library};
 use std::sync::Arc;
 
 /// Metal device wrapper

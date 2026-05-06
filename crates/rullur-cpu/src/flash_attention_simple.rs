@@ -101,7 +101,7 @@ fn flash_attention_online_softmax(
     let mut l_running = vec![0.0f32; seq_len]; // Running sum of exp(scores - max)
 
     // Number of K/V blocks to process
-    let num_kv_blocks = (seq_len + block_size - 1) / block_size;
+    let num_kv_blocks = seq_len.div_ceil(block_size);
 
     // Process K,V in blocks - this is the key to O(N) memory
     for kv_block_idx in 0..num_kv_blocks {
@@ -234,7 +234,7 @@ pub fn flash_attention_gqa(
         ));
     }
 
-    if num_q_heads % num_kv_heads != 0 {
+    if !num_q_heads.is_multiple_of(num_kv_heads) {
         return Err(RullurError::Backend(
             "num_q_heads must be divisible by num_kv_heads".to_string(),
         ));
@@ -243,10 +243,10 @@ pub fn flash_attention_gqa(
     let heads_per_group = num_q_heads / num_kv_heads;
     let mut outputs = Vec::with_capacity(num_q_heads);
 
-    for q_head in 0..num_q_heads {
+    for (q_head, query) in queries.iter().enumerate().take(num_q_heads) {
         let kv_head = q_head / heads_per_group;
         let output =
-            flash_attention_forward(&queries[q_head], &keys[kv_head], &values[kv_head], config)?;
+            flash_attention_forward(query, &keys[kv_head], &values[kv_head], config)?;
         outputs.push(output);
     }
 

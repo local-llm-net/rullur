@@ -205,7 +205,7 @@ impl GgufParser {
         // Calculate tensor data offset (aligned to 32 bytes)
         let current_pos = file.stream_position()?;
         let alignment = 32;
-        let tensor_data_offset = ((current_pos + alignment - 1) / alignment) * alignment;
+        let tensor_data_offset = current_pos.div_ceil(alignment) * alignment;
 
         Ok(Self {
             file,

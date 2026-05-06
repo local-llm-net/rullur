@@ -63,6 +63,7 @@ impl KVCache {
     }
 
     /// Update cache for a layer with new K and V
+    #[allow(clippy::too_many_arguments)]
     pub fn update_layer(
         &mut self,
         layer_idx: usize,

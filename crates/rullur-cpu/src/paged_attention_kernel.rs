@@ -10,7 +10,7 @@
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
 
-use ndarray::{s, Array2, Array3, ArrayView2, ArrayView3, ArrayViewMut2, ArrayViewMut3};
+use ndarray::{s, Array3, ArrayView3, ArrayViewMut3};
 
 /// Block table entry: physical block index
 pub type BlockId = usize;
@@ -74,7 +74,7 @@ pub fn paged_attention_forward(
     let num_heads = config.num_heads;
     let head_dim = config.head_dim;
     let num_kv_heads = config.num_kv_heads;
-    let heads_per_kv = num_heads / num_kv_heads;
+    let _heads_per_kv = num_heads / num_kv_heads;
 
     let mut output = Array3::zeros((batch_size, num_heads, head_dim));
 
@@ -163,16 +163,16 @@ fn paged_attention_scalar(
                 let exp_new = (score - m_new).exp();
 
                 // Rescale existing accumulator
-                for d in 0..head_dim {
-                    acc[d] *= exp_old;
+                for item in acc.iter_mut().take(head_dim) {
+                    *item *= exp_old;
                 }
                 l = l * exp_old + exp_new;
 
                 // Add contribution from this position
-                for d in 0..head_dim {
+                for (d, item) in acc.iter_mut().enumerate().take(head_dim) {
                     let v_idx = kv_head * head_dim + d;
                     let v_val = value_cache[[physical_block, block_offset, v_idx]];
-                    acc[d] += exp_new * v_val;
+                    *item += exp_new * v_val;
                 }
 
                 m = m_new;

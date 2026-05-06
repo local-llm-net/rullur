@@ -63,7 +63,7 @@ impl BgeWeightNames {
     /// Create weight names for BGE model
     pub fn new(num_layers: usize) -> Self {
         let layers = (0..num_layers)
-            .map(|i| BgeLayerWeightNames::new(i))
+            .map(BgeLayerWeightNames::new)
             .collect();
 
         Self {

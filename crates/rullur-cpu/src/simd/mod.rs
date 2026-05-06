@@ -89,10 +89,13 @@ pub fn detect_simd_level() -> SimdLevel {
         }
 
         // NEON is always available on aarch64
-        return SimdLevel::Neon;
+        SimdLevel::Neon
     }
 
-    SimdLevel::Fallback
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        SimdLevel::Fallback
+    }
 }
 
 /// Global SIMD level (detected once at program start)

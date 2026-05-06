@@ -7,7 +7,6 @@
 
 #[cfg(feature = "rocm")]
 use crate::hip_context::HipDeviceMemory;
-use std::ptr;
 
 /// Matrix Core error type
 #[derive(Debug)]

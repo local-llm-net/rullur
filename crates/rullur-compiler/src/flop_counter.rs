@@ -159,7 +159,7 @@ impl FlopCounter {
                 let h = *num_heads as u64;
                 let s = *seq_len as u64;
                 let d = *head_dim as u64;
-                let kv_h = num_kv_heads.unwrap_or(*num_heads) as u64;
+                let _kv_h = num_kv_heads.unwrap_or(*num_heads) as u64;
                 let flops = 4 * b * h * s * s * d + 5 * b * h * s * s;
                 count.attention_flops = flops;
                 (flops, "flash_attention")
@@ -378,7 +378,7 @@ impl FlopCounter {
 
         // Estimate memory bytes from tensor sizes
         let mut memory_bytes = 0u64;
-        for (_, shape) in &graph.tensor_shapes {
+        for shape in graph.tensor_shapes.values() {
             memory_bytes += shape.size_bytes() as u64;
         }
 

@@ -132,21 +132,21 @@ impl LoRAWeights {
 
             // Compute: tmp = input @ A (1 × k) @ (k × r) = (1 × r)
             let mut tmp = vec![0.0f32; self.r];
-            for i in 0..self.r {
+            for (i, tmp_val) in tmp.iter_mut().enumerate().take(self.r) {
                 let mut sum = 0.0;
-                for j in 0..self.k {
-                    sum += input_row[j] * self.lora_a[i * self.k + j];
+                for (j, &input_val) in input_row.iter().enumerate().take(self.k) {
+                    sum += input_val * self.lora_a[i * self.k + j];
                 }
-                tmp[i] = sum;
+                *tmp_val = sum;
             }
 
             // Compute: output += scaling * tmp @ B (1 × r) @ (r × d) = (1 × d)
-            for i in 0..self.d {
+            for (i, out_val) in output_row.iter_mut().enumerate().take(self.d) {
                 let mut sum = 0.0;
-                for j in 0..self.r {
-                    sum += tmp[j] * self.lora_b[i * self.r + j];
+                for (j, &tmp_val) in tmp.iter().enumerate().take(self.r) {
+                    sum += tmp_val * self.lora_b[i * self.r + j];
                 }
-                output_row[i] += self.scaling * sum;
+                *out_val += self.scaling * sum;
             }
         }
     }
@@ -276,6 +276,7 @@ impl LoRAAdapter {
 
         // Temporary storage for parsed weights:
         // (module_name, layer_idx) -> (Option<lora_a>, Option<lora_b>, Option<shape_a>, Option<shape_b>)
+        #[allow(clippy::type_complexity)]
         let mut pending: HashMap<
             (String, usize),
             (
@@ -373,7 +374,7 @@ impl LoRAAdapter {
 
             weights_map
                 .entry(module_name)
-                .or_insert_with(HashMap::new)
+                .or_default()
                 .insert(layer_idx, weights);
         }
 
@@ -395,7 +396,7 @@ impl LoRAAdapter {
         let mut weights_map = self.weights.write();
         weights_map
             .entry(module.to_string())
-            .or_insert_with(HashMap::new)
+            .or_default()
             .insert(layer, weights);
     }
 

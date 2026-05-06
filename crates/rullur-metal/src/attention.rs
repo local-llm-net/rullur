@@ -36,13 +36,14 @@ impl FlashAttentionMetal {
     }
 
     /// Forward pass: O = softmax(Q @ K^T / scale) @ V
+    #[allow(clippy::too_many_arguments)]
     pub fn forward(
         &self,
         context: &MetalContext,
-        Q: &MetalBuffer,
-        K: &MetalBuffer,
-        V: &MetalBuffer,
-        O: &mut MetalBuffer,
+        q: &MetalBuffer,
+        k: &MetalBuffer,
+        v: &MetalBuffer,
+        o: &mut MetalBuffer,
         seq_len: usize,
         head_dim: usize,
     ) -> MetalResult<()> {
@@ -51,10 +52,10 @@ impl FlashAttentionMetal {
         let encoder = command_buffer.new_compute_command_encoder();
 
         encoder.set_compute_pipeline_state(&self.pipeline);
-        encoder.set_buffer(0, Some(Q.raw_buffer()), 0);
-        encoder.set_buffer(1, Some(K.raw_buffer()), 0);
-        encoder.set_buffer(2, Some(V.raw_buffer()), 0);
-        encoder.set_buffer(3, Some(O.raw_buffer()), 0);
+        encoder.set_buffer(0, Some(q.raw_buffer()), 0);
+        encoder.set_buffer(1, Some(k.raw_buffer()), 0);
+        encoder.set_buffer(2, Some(v.raw_buffer()), 0);
+        encoder.set_buffer(3, Some(o.raw_buffer()), 0);
 
         let seq_len_u32 = seq_len as u32;
         let head_dim_u32 = head_dim as u32;

@@ -11,21 +11,12 @@ use axum::{
 use std::sync::Arc;
 
 /// Authentication configuration
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct AuthConfig {
     /// Whether authentication is enabled
     pub enabled: bool,
     /// Valid API keys
     pub api_keys: Vec<String>,
-}
-
-impl Default for AuthConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            api_keys: Vec::new(),
-        }
-    }
 }
 
 impl AuthConfig {

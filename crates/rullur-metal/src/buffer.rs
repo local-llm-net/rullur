@@ -11,7 +11,7 @@ use std::sync::Arc;
 pub struct MetalBuffer {
     buffer: Buffer,
     len: usize,
-    device: Arc<MetalDevice>,
+    _device: Arc<MetalDevice>,
 }
 
 impl MetalBuffer {
@@ -27,7 +27,7 @@ impl MetalBuffer {
         Ok(Self {
             buffer,
             len,
-            device,
+            _device: device,
         })
     }
 
@@ -36,7 +36,7 @@ impl MetalBuffer {
         device: Arc<MetalDevice>,
         data: &[T],
     ) -> MetalResult<Self> {
-        let len = data.len() * std::mem::size_of::<T>();
+        let len = std::mem::size_of_val(data);
         let mut buf = Self::new(device, len)?;
 
         // Copy data

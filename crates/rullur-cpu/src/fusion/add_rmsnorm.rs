@@ -27,7 +27,7 @@ use ndarray::{ArrayView2, ArrayViewMut2};
 pub fn add_rmsnorm_f32(
     x: ArrayView2<f32>,
     residual: ArrayView2<f32>,
-    mut output: ArrayViewMut2<f32>,
+    output: ArrayViewMut2<f32>,
     eps: f32,
 ) {
     let (batch, hidden) = x.dim();
@@ -55,7 +55,7 @@ pub fn add_rmsnorm_with_weight_f32(
     x: ArrayView2<f32>,
     residual: ArrayView2<f32>,
     weight: &[f32],
-    mut output: ArrayViewMut2<f32>,
+    output: ArrayViewMut2<f32>,
     eps: f32,
 ) {
     let (batch, hidden) = x.dim();

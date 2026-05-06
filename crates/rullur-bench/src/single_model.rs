@@ -14,7 +14,6 @@
 //! `serving` feature) to measure a live rullur server via HTTP.
 
 use crate::metrics::{MetricsCollector, Statistics};
-use crate::output_schema::{ScenarioConfig, ScenarioResult, ServingBenchmarkRunner};
 use crate::{BenchmarkConfig, BenchmarkResult};
 use rullur_core::RullurError;
 use std::time::Instant;

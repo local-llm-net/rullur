@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 /// Optimization level for compilation
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OptimizationLevel {
     /// No optimization (O0) - for debugging
     None,
@@ -20,16 +20,11 @@ pub enum OptimizationLevel {
     Basic,
 
     /// Standard optimization (O2) - balanced compile time and performance
+    #[default]
     Standard,
 
     /// Aggressive optimization (O3) - slow compile, maximum performance
     Aggressive,
-}
-
-impl Default for OptimizationLevel {
-    fn default() -> Self {
-        Self::Standard
-    }
 }
 
 /// Configuration for the graph compiler
@@ -78,31 +73,16 @@ impl Default for CompilerConfig {
 impl CompilerConfig {
     /// Create configuration for a specific optimization level
     pub fn with_level(level: OptimizationLevel) -> Self {
-        let mut config = Self::default();
-        config.optimization_level = level;
-
-        match level {
-            OptimizationLevel::None => {
-                config.enable_fusion = false;
-                config.enable_constant_folding = false;
-                config.enable_dead_code_elimination = false;
-                config.enable_memory_optimization = false;
-                config.enable_operation_reordering = false;
-            }
-            OptimizationLevel::Basic => {
-                config.enable_fusion = false;
-                config.enable_memory_optimization = false;
-                config.enable_operation_reordering = false;
-            }
-            OptimizationLevel::Standard => {
-                // All enabled (default)
-            }
-            OptimizationLevel::Aggressive => {
-                // All enabled with multiple passes
-            }
+        Self {
+            optimization_level: level,
+            enable_template_cache: true,
+            enable_fusion: !matches!(level, OptimizationLevel::None | OptimizationLevel::Basic),
+            enable_constant_folding: !matches!(level, OptimizationLevel::None),
+            enable_dead_code_elimination: !matches!(level, OptimizationLevel::None),
+            enable_memory_optimization: !matches!(level, OptimizationLevel::None | OptimizationLevel::Basic),
+            enable_operation_reordering: !matches!(level, OptimizationLevel::None | OptimizationLevel::Basic),
+            print_stats: false,
         }
-
-        config
     }
 
     /// Disable all optimizations
@@ -136,12 +116,15 @@ impl GraphCompiler {
             template_cache,
         }
     }
+}
 
-    /// Create a compiler with default configuration
-    pub fn default() -> Self {
+impl Default for GraphCompiler {
+    fn default() -> Self {
         Self::new(CompilerConfig::default())
     }
+}
 
+impl GraphCompiler {
     /// Compile a computation graph, applying all enabled optimization passes
     pub fn compile(&mut self, mut graph: ComputeGraph) -> Result<(ComputeGraph, CompilationStats)> {
         let start_time = Instant::now();
@@ -267,7 +250,7 @@ impl GraphCompiler {
     fn apply_template(
         &self,
         graph: &ComputeGraph,
-        template: &GraphTemplate,
+        _template: &GraphTemplate,
     ) -> Result<ComputeGraph> {
         // For now, just return the original graph
         // In a full implementation, this would:

@@ -64,7 +64,7 @@ impl LlamaModel {
         &self,
         builder: &mut GraphBuilder,
         token_ids: TensorId,
-        position_ids: TensorId,
+        _position_ids: TensorId,
         weights: &LlamaModelWeights,
         batch_size: usize,
         seq_len: usize,

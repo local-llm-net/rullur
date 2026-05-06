@@ -75,17 +75,13 @@ impl GraphAnalyzer {
         let mut path = vec![start];
         let mut current = start;
 
-        loop {
-            if let Some(dep_list) = deps.get(&current) {
-                if dep_list.is_empty() {
-                    break;
-                }
-                // Follow the first dependency (simple heuristic)
-                current = dep_list[0];
-                path.push(current);
-            } else {
+        while let Some(dep_list) = deps.get(&current) {
+            if dep_list.is_empty() {
                 break;
             }
+            // Follow the first dependency (simple heuristic)
+            current = dep_list[0];
+            path.push(current);
         }
 
         path.reverse();

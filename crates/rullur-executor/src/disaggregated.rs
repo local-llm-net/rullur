@@ -21,12 +21,12 @@
 //! 6. Decode node runs decode loop until completion.
 
 use crate::paged_attention::{
-    block_manager::{BlockId, BlockTable, RequestId},
-    cache::{CacheConfig, PagedKVCache},
+    block_manager::RequestId,
+    cache::PagedKVCache,
 };
 use ndarray::Array3;
 use parking_lot::Mutex;
-use rullur_core::{DataType, Result, RullurError};
+use rullur_core::{Result, RullurError};
 use std::collections::HashMap;
 use std::sync::Arc;
 

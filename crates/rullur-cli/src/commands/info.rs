@@ -33,7 +33,7 @@ pub fn run(file: PathBuf) -> Result<()> {
     println!();
 
     println!("{}", "File Information".bold());
-    println!("  {} {}", "Format:".bold(), ".rullur v1.0");
+    println!("  {} .rullur v1.0", "Format:".bold());
     println!(
         "  {} {}",
         "Source format:".bold(),
@@ -43,7 +43,7 @@ pub fn run(file: PathBuf) -> Result<()> {
     println!(
         "  {} {}",
         "Total size:".bold(),
-        humansize::format_size(metadata.total_size as u64, humansize::BINARY)
+        humansize::format_size(metadata.total_size, humansize::BINARY)
     );
 
     if metadata.creation_time > 0 {

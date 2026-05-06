@@ -92,6 +92,8 @@ pub fn get_vector_length_f32() -> usize {
 /// SVE GEMM implementation (C = A @ B)
 ///
 /// Uses predicated vector operations for loop peeling.
+/// # Safety
+/// Requires aarch64 with SVE support.
 #[cfg(target_arch = "aarch64")]
 pub unsafe fn gemm_f32_sve(a: &[f32], b: &[f32], c: &mut [f32], m: usize, n: usize, k: usize) {
     #[cfg(all(feature = "sve", target_feature = "sve"))]
@@ -152,6 +154,8 @@ unsafe fn gemm_f32_sve_impl(a: &[f32], b: &[f32], c: &mut [f32], m: usize, n: us
 /// SVE RMSNorm implementation
 ///
 /// Uses horizontal reduction with predicated operations.
+/// # Safety
+/// Requires aarch64 with SVE support.
 #[cfg(target_arch = "aarch64")]
 pub unsafe fn rmsnorm_f32_sve(input: &[f32], weight: &[f32], output: &mut [f32], eps: f32) {
     let n = input.len();
@@ -299,6 +303,8 @@ pub fn get_vector_length_bits() -> usize {
 /// SVE GELU activation (Gaussian Error Linear Unit)
 ///
 /// GELU(x) = x * Φ(x) ≈ 0.5 * x * (1 + tanh(√(2/π) * (x + 0.044715 * x³)))
+/// # Safety
+/// Requires aarch64 with SVE support.
 #[cfg(target_arch = "aarch64")]
 pub unsafe fn gelu_f32_sve(input: &[f32], output: &mut [f32]) {
     assert_eq!(input.len(), output.len());
@@ -313,7 +319,7 @@ pub unsafe fn gelu_f32_sve(input: &[f32], output: &mut [f32]) {
         // Fallback
         for (x, y) in input.iter().zip(output.iter_mut()) {
             let x_cubed = x * x * x;
-            let inner = 0.7978845608 * (x + 0.044715 * x_cubed);
+            let inner = 0.797_884_6 * (x + 0.044715 * x_cubed);
             let tanh_val = inner.tanh();
             *y = 0.5 * x * (1.0 + tanh_val);
         }
@@ -367,6 +373,8 @@ unsafe fn gelu_f32_sve_impl(input: &[f32], output: &mut [f32]) {
 /// SVE SiLU/Swish activation
 ///
 /// SiLU(x) = x * sigmoid(x) = x / (1 + exp(-x))
+/// # Safety
+/// Requires aarch64 with SVE support.
 #[cfg(target_arch = "aarch64")]
 pub unsafe fn silu_f32_sve(input: &[f32], output: &mut [f32]) {
     assert_eq!(input.len(), output.len());

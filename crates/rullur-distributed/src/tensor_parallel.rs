@@ -20,7 +20,7 @@
 //! Output: [batch, out_features/n] → all-reduce to [batch, out_features]
 //! ```
 
-use ndarray::{Array2, ArrayViewMut2, Axis};
+use ndarray::{Array2, Axis};
 use std::sync::Arc;
 
 use crate::backend::CollectiveOp;
@@ -39,15 +39,16 @@ use std::sync::OnceLock;
 /// # Note
 /// The CUDA path allocates temporary device buffers for each call.  In
 /// production these should be pooled or cached.
+#[allow(clippy::too_many_arguments)]
 fn dispatch_gemm_f32(
     a: ndarray::ArrayView2<f32>,
     b: ndarray::ArrayView2<f32>,
-    mut c: ndarray::ArrayViewMut2<f32>,
+    c: ndarray::ArrayViewMut2<f32>,
     alpha: f32,
     beta: f32,
     trans_a: bool,
     trans_b: bool,
-    device: Device,
+    _device: Device,
 ) -> Result<()> {
     #[cfg(feature = "cuda")]
     {
@@ -274,9 +275,11 @@ pub struct ColumnParallelLinear {
     in_features: usize,
 
     /// Output features per GPU (total / world_size)
+    #[allow(dead_code)]
     out_features_per_gpu: usize,
 
     /// Total output features
+    #[allow(dead_code)]
     out_features_total: usize,
 
     /// Distributed backend
@@ -302,9 +305,11 @@ pub struct RowParallelLinear {
     in_features_per_gpu: usize,
 
     /// Input features (full)
+    #[allow(dead_code)]
     in_features_total: usize,
 
     /// Output features
+    #[allow(dead_code)]
     out_features: usize,
 
     /// Distributed backend
@@ -337,7 +342,7 @@ impl ColumnParallelLinear {
             group.ranks.len()
         };
 
-        if out_features % world_size != 0 {
+        if !out_features.is_multiple_of(world_size) {
             return Err(RullurError::Backend(format!(
                 "out_features ({}) must be divisible by world_size ({})",
                 out_features, world_size
@@ -388,7 +393,6 @@ impl ColumnParallelLinear {
             ));
         }
 
-        let batch_size = input.shape().dims[0];
         let input_features = input.shape().dims[1];
 
         if input_features != self.in_features {
@@ -586,7 +590,7 @@ impl RowParallelLinear {
             group.ranks.len()
         };
 
-        if in_features % world_size != 0 {
+        if !in_features.is_multiple_of(world_size) {
             return Err(RullurError::Backend(format!(
                 "in_features ({}) must be divisible by world_size ({})",
                 in_features, world_size
@@ -637,7 +641,6 @@ impl RowParallelLinear {
             ));
         }
 
-        let batch_size = input.shape().dims[0];
         let input_features = input.shape().dims[1];
 
         if input_features != self.in_features_per_gpu {
@@ -777,6 +780,7 @@ pub struct ParallelEmbedding {
     vocab_size_per_gpu: usize,
 
     /// Total vocabulary size
+    #[allow(dead_code)]
     vocab_size_total: usize,
 
     /// Hidden size
@@ -809,7 +813,7 @@ impl ParallelEmbedding {
             group.ranks.len()
         };
 
-        if vocab_size % world_size != 0 {
+        if !vocab_size.is_multiple_of(world_size) {
             return Err(RullurError::Backend(format!(
                 "vocab_size ({}) must be divisible by world_size ({})",
                 vocab_size, world_size

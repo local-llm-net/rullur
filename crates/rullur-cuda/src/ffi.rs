@@ -2,7 +2,7 @@
 //!
 //! Low-level FFI declarations for CUDA kernels.
 
-use std::os::raw::{c_float, c_int, c_uint, c_void};
+use std::os::raw::{c_int, c_uint};
 
 // Opaque types for CUDA handles
 #[repr(C)]

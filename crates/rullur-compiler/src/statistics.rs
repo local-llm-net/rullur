@@ -281,8 +281,7 @@ impl CompilerStatistics {
         for (phase, duration) in &self.phase_times {
             let pct = duration.as_secs_f64() / self.total_time.as_secs_f64() * 100.0;
             println!(
-                "   {} {}: {:.2} ms ({:.1}%)",
-                "├─",
+                "   ├─ {}: {:.2} ms ({:.1}%)",
                 phase,
                 duration.as_secs_f64() * 1000.0,
                 pct
@@ -322,8 +321,7 @@ impl CompilerStatistics {
             println!("\n📋 Per-Pass Details:");
             for stats in &self.pass_stats {
                 println!(
-                    "   {} {}: {} → {} ops ({:.2} ms)",
-                    "├─",
+                    "   ├─ {}: {} → {} ops ({:.2} ms)",
                     stats.name,
                     stats.ops_before,
                     stats.ops_after,

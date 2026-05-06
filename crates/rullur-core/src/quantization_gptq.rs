@@ -6,7 +6,7 @@
 //! quantize weights to INT4/INT8 with minimal accuracy loss.
 
 use crate::{Result, RullurError};
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
+use ndarray::{Array1, Array2, ArrayView1};
 
 /// GPTQ configuration
 #[derive(Debug, Clone)]
@@ -67,7 +67,7 @@ impl QuantizedWeight {
         let (out_features, in_features) = self.shape;
         let mut weight = Array2::zeros((out_features, in_features));
 
-        let num_groups = (in_features + self.group_size - 1) / self.group_size;
+        let num_groups = in_features.div_ceil(self.group_size);
 
         for i in 0..out_features {
             for g in 0..num_groups {
@@ -195,17 +195,18 @@ impl GptqQuantizer {
     /// 1. For each column in order:
     ///    - Quantize the column
     ///    - Update remaining columns to compensate for quantization error
+    #[allow(clippy::type_complexity)]
     fn quantize_with_hessian(
         &self,
         weight: &Array2<f32>,
         hessian: &Array2<f32>,
     ) -> Result<(Vec<u8>, Array2<f32>, Option<Array2<f32>>)> {
         let (out_features, in_features) = weight.dim();
-        let num_groups = (in_features + self.config.group_size - 1) / self.config.group_size;
+        let num_groups = in_features.div_ceil(self.config.group_size);
 
         // Allocate output
         let qweight_size = if self.config.bits == 4 {
-            (out_features * in_features + 1) / 2
+            (out_features * in_features).div_ceil(2)
         } else {
             out_features * in_features
         };
@@ -235,7 +236,7 @@ impl GptqQuantizer {
                 // Compute scale and zero for this group
                 let (scale, zero) = self.compute_scale_zero(group_slice);
                 scales[[i, g]] = scale;
-                if let Some(ref mut zeros) = zeros.as_ref() {
+                if let Some(ref mut _zeros) = zeros.as_ref() {
                     // This is a bit awkward - we need mutable access
                     // For now just note the zero value
                 }

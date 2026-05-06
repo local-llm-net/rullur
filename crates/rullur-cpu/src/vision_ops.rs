@@ -1,6 +1,6 @@
 //! Vision Encoder Operations (CPU implementation)
 
-use ndarray::{s, Array2, Array3, Array4, ArrayView3, ArrayView4};
+use ndarray::{s, Array2, Array3, Array4, ArrayView4};
 use rullur_core::{Result, RullurError};
 
 /// Patch Embedding: Convert image patches to embeddings

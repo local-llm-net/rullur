@@ -55,7 +55,7 @@ impl Expr {
     pub fn is_nullable(&self) -> bool {
         match self {
             Expr::Terminal(s) => s.is_empty(),
-            Expr::NonTerminal(name) => {
+            Expr::NonTerminal(_name) => {
                 // Non-terminals are not nullable by default unless we could look them up
                 false
             }
@@ -377,7 +377,7 @@ fn parse_element(chars: &mut std::iter::Peekable<std::str::Chars>) -> Result<Exp
 fn parse_string(chars: &mut std::iter::Peekable<std::str::Chars>) -> Result<Expr, String> {
     let quote = chars.next().unwrap();
     let mut s = String::new();
-    while let Some(ch) = chars.next() {
+    for ch in chars.by_ref() {
         if ch == quote {
             return Ok(Expr::Terminal(s));
         }

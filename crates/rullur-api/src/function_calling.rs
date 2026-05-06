@@ -23,9 +23,10 @@ pub struct FunctionDefinition {
 }
 
 /// Function call mode
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub enum FunctionCallMode {
     /// Automatically decide whether to call a function
+    #[default]
     Auto,
 
     /// Don't call any functions
@@ -33,12 +34,6 @@ pub enum FunctionCallMode {
 
     /// Force a specific function call
     Specific { name: String },
-}
-
-impl Default for FunctionCallMode {
-    fn default() -> Self {
-        FunctionCallMode::Auto
-    }
 }
 
 impl Serialize for FunctionCallMode {

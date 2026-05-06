@@ -198,14 +198,13 @@ impl BgeModel {
 
     /// Get all weight tensor IDs
     pub fn get_weight_tensor_ids(&self, weights: &BgeModelWeights) -> Vec<TensorId> {
-        let mut ids = Vec::new();
-
-        // Embedding weights
-        ids.push(weights.embeddings.word_embeddings);
-        ids.push(weights.embeddings.position_embeddings);
-        ids.push(weights.embeddings.token_type_embeddings);
-        ids.push(weights.embeddings.norm_weight);
-        ids.push(weights.embeddings.norm_bias);
+        let mut ids = vec![
+            weights.embeddings.word_embeddings,
+            weights.embeddings.position_embeddings,
+            weights.embeddings.token_type_embeddings,
+            weights.embeddings.norm_weight,
+            weights.embeddings.norm_bias,
+        ];
 
         // Layer weights
         for layer in &weights.layers {

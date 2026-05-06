@@ -124,7 +124,7 @@ impl ChunkedRequest {
 }
 
 /// Batch for chunked prefill
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct ChunkedBatch {
     /// Prefill requests (in chunked processing)
     pub prefill_requests: Vec<ChunkedRequest>,
@@ -141,12 +141,7 @@ pub struct ChunkedBatch {
 
 impl ChunkedBatch {
     pub fn new() -> Self {
-        Self {
-            prefill_requests: Vec::new(),
-            decode_requests: Vec::new(),
-            total_prefill_tokens: 0,
-            total_decode_tokens: 0,
-        }
+        Self::default()
     }
 
     pub fn add_prefill(&mut self, request: ChunkedRequest) {
@@ -183,7 +178,7 @@ pub struct ChunkedPrefillScheduler {
     active_decode: Mutex<HashMap<RequestId, Request>>,
 
     /// Block allocator
-    block_allocator: Arc<BlockAllocator>,
+    _block_allocator: Arc<BlockAllocator>,
 
     /// KV cache
     kv_cache: Arc<PagedKVCache>,
@@ -228,7 +223,7 @@ impl ChunkedPrefillScheduler {
             waiting_prefill: Mutex::new(VecDeque::new()),
             active_prefill: Mutex::new(HashMap::new()),
             active_decode: Mutex::new(HashMap::new()),
-            block_allocator,
+            _block_allocator: block_allocator,
             kv_cache,
             max_batch_tokens,
             stats: Mutex::new(ChunkedStats::default()),
@@ -247,7 +242,7 @@ impl ChunkedPrefillScheduler {
         let mut batch = ChunkedBatch::new();
 
         // First, add decode requests (higher priority for latency)
-        let mut active_decode = self.active_decode.lock();
+        let active_decode = self.active_decode.lock();
         for request in active_decode.values() {
             if batch.total_tokens() + 1 > self.max_batch_tokens {
                 break;

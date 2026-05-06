@@ -4,7 +4,6 @@
 
 use crate::{MetalBuffer, MetalContext, MetalError, MetalResult};
 use metal::{ComputePipelineState, MTLSize};
-use std::sync::Arc;
 
 /// RMSNorm operation (Metal)
 pub struct RmsNormMetal {
@@ -108,6 +107,7 @@ impl AwqDequantizeMetal {
     }
 
     /// Dequantize INT4 weights to FP32
+    #[allow(clippy::too_many_arguments)]
     pub fn forward(
         &self,
         context: &MetalContext,
@@ -168,15 +168,16 @@ impl AwqDequantizeMetal {
 
 /// Fused AWQ GEMM (Metal)
 pub struct AwqGemmMetal {
-    group_size: usize,
+    _group_size: usize,
 }
 
 impl AwqGemmMetal {
     pub fn new(group_size: usize) -> Self {
-        Self { group_size }
+        Self { _group_size: group_size }
     }
 
     /// Fused dequantize + GEMM
+    #[allow(clippy::too_many_arguments)]
     pub fn forward(
         &self,
         _context: &MetalContext,

@@ -1,5 +1,5 @@
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn main() {
     // Only build CUDA code if cuda feature is enabled
@@ -94,7 +94,7 @@ fn find_cuda_path() -> PathBuf {
     PathBuf::from("/usr/local/cuda")
 }
 
-fn compile_cuda_kernels(cuda_path: &PathBuf) {
+fn compile_cuda_kernels(cuda_path: &Path) {
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let nvcc = cuda_path.join("bin/nvcc");
 
@@ -173,7 +173,7 @@ fn compile_cuda_file(nvcc: &PathBuf, source: &str, output: &PathBuf, flags: &[St
     }
 }
 
-fn link_cuda_library(out_dir: &PathBuf, object_files: &[PathBuf]) {
+fn link_cuda_library(out_dir: &Path, object_files: &[PathBuf]) {
     println!("cargo:warning=Linking CUDA library");
 
     // Use ar to create static library

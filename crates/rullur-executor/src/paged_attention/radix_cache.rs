@@ -19,7 +19,7 @@ pub type TokenSeq = Vec<u32>;
 #[derive(Debug)]
 pub struct RadixNode {
     /// Token at this node (None for root)
-    token: Option<u32>,
+    _token: Option<u32>,
 
     /// Children nodes (token -> node)
     children: HashMap<u32, Arc<RwLock<RadixNode>>>,
@@ -40,7 +40,7 @@ pub struct RadixNode {
 impl RadixNode {
     fn new_root() -> Self {
         Self {
-            token: None,
+            _token: None,
             children: HashMap::new(),
             blocks: Vec::new(),
             ref_count: 0,
@@ -51,7 +51,7 @@ impl RadixNode {
 
     fn new_child(token: u32, prefix_len: usize) -> Self {
         Self {
-            token: Some(token),
+            _token: Some(token),
             children: HashMap::new(),
             blocks: Vec::new(),
             ref_count: 0,
