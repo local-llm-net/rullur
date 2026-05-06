@@ -35,6 +35,11 @@ __pycache__/
 
 *.log
 
+# Temporary analysis files
+clippy_errors.txt
+clippy_remaining.txt
+clippy_final.txt
+
 # Environment
 .env
 .env.local
