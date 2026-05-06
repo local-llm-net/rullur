@@ -312,6 +312,18 @@ def main() -> None:
     args = parser.parse_args()
 
     result = asyncio.run(run_correctness(args.base_url, args.engine, args.model, args.corpus))
+
+    # Load version metadata if available
+    versions: dict[str, Any] = {}
+    versions_file = os.environ.get("VERSION_FILE", "")
+    if versions_file and os.path.exists(versions_file):
+        try:
+            with open(versions_file) as f:
+                versions = json.load(f)
+        except Exception:
+            pass
+    result["versions"] = versions
+
     os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)
     with open(args.output, "w") as f:
         json.dump(result, f, indent=2)

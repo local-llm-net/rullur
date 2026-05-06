@@ -83,7 +83,13 @@ pub struct Activation {
 
 impl Activation {
     /// Create new activation
-    pub fn new(microbatch_id: usize, data: Vec<f32>, batch_size: usize, seq_len: usize, hidden_dim: usize) -> Self {
+    pub fn new(
+        microbatch_id: usize,
+        data: Vec<f32>,
+        batch_size: usize,
+        seq_len: usize,
+        hidden_dim: usize,
+    ) -> Self {
         Self {
             microbatch_id,
             data,
@@ -107,17 +113,17 @@ pub struct LayerWeights {
     pub layer_idx: usize,
 
     /// Attention weights (simplified: qkv_proj, out_proj)
-    pub qkv_weight: Vec<f32>,      // [hidden_dim, 3 * hidden_dim]
-    pub out_proj_weight: Vec<f32>,  // [hidden_dim, hidden_dim]
+    pub qkv_weight: Vec<f32>, // [hidden_dim, 3 * hidden_dim]
+    pub out_proj_weight: Vec<f32>, // [hidden_dim, hidden_dim]
 
     /// MLP weights (gate_proj, up_proj, down_proj)
-    pub gate_weight: Vec<f32>,      // [hidden_dim, intermediate_dim]
-    pub up_weight: Vec<f32>,        // [hidden_dim, intermediate_dim]
-    pub down_weight: Vec<f32>,      // [intermediate_dim, hidden_dim]
+    pub gate_weight: Vec<f32>, // [hidden_dim, intermediate_dim]
+    pub up_weight: Vec<f32>,   // [hidden_dim, intermediate_dim]
+    pub down_weight: Vec<f32>, // [intermediate_dim, hidden_dim]
 
     /// LayerNorm weights
-    pub input_layernorm_weight: Vec<f32>,  // [hidden_dim]
-    pub post_attn_layernorm_weight: Vec<f32>,  // [hidden_dim]
+    pub input_layernorm_weight: Vec<f32>, // [hidden_dim]
+    pub post_attn_layernorm_weight: Vec<f32>, // [hidden_dim]
 }
 
 impl LayerWeights {
@@ -258,14 +264,26 @@ impl PipelineStage {
         let mut attn_output = vec![0.0f32; n];
         let mut mlp_output = vec![0.0f32; n];
 
-        self.rmsnorm(&residual, &weights.input_layernorm_weight, &mut normed, batch_size, seq_len);
+        self.rmsnorm(
+            &residual,
+            &weights.input_layernorm_weight,
+            &mut normed,
+            batch_size,
+            seq_len,
+        );
         self.self_attention(&normed, weights, &mut attn_output, batch_size, seq_len);
 
         for i in 0..n {
             residual[i] += attn_output[i];
         }
 
-        self.rmsnorm(&residual, &weights.post_attn_layernorm_weight, &mut normed, batch_size, seq_len);
+        self.rmsnorm(
+            &residual,
+            &weights.post_attn_layernorm_weight,
+            &mut normed,
+            batch_size,
+            seq_len,
+        );
         self.mlp_swiglu(&normed, weights, &mut mlp_output, batch_size, seq_len);
 
         for i in 0..n {
@@ -421,7 +439,8 @@ impl PipelineStage {
                 let mut sum_gate = 0.0f32;
                 let mut sum_up = 0.0f32;
                 for d in 0..hidden_dim {
-                    sum_gate += input[in_offset + d] * weights.gate_weight[d * intermediate_dim + i];
+                    sum_gate +=
+                        input[in_offset + d] * weights.gate_weight[d * intermediate_dim + i];
                     sum_up += input[in_offset + d] * weights.up_weight[d * intermediate_dim + i];
                 }
                 gate[mid_offset + i] = sum_gate;
@@ -445,15 +464,18 @@ impl PipelineStage {
     }
 
     pub async fn run(mut self) -> Result<()> {
-        let mut input_rx = self.input_rx.take()
+        let mut input_rx = self
+            .input_rx
+            .take()
             .ok_or_else(|| RullurError::Backend("No input channel".to_string()))?;
 
         while let Some(activation) = input_rx.recv().await {
             let output = self.process(activation).await?;
 
             if let Some(tx) = &self.output_tx {
-                tx.send(output)
-                    .map_err(|_| RullurError::Backend("Failed to send to next stage".to_string()))?;
+                tx.send(output).map_err(|_| {
+                    RullurError::Backend("Failed to send to next stage".to_string())
+                })?;
             } else if let Some(tx) = &self.result_tx {
                 tx.send(output)
                     .map_err(|_| RullurError::Backend("Failed to send result".to_string()))?;
@@ -529,14 +551,14 @@ impl GpuPipelineStage {
 
     /// Allocate device buffers for a given activation size.
     pub fn allocate_buffers(&mut self, num_elements: usize) -> Result<()> {
-        self.recv_buffer = Some(
-            rullur_cuda::CudaBuffer::new(num_elements)
-                .map_err(|e| RullurError::Backend(format!("Failed to allocate recv buffer: {}", e)))?,
-        );
-        self.send_buffer = Some(
-            rullur_cuda::CudaBuffer::new(num_elements)
-                .map_err(|e| RullurError::Backend(format!("Failed to allocate send buffer: {}", e)))?,
-        );
+        self.recv_buffer =
+            Some(rullur_cuda::CudaBuffer::new(num_elements).map_err(|e| {
+                RullurError::Backend(format!("Failed to allocate recv buffer: {}", e))
+            })?);
+        self.send_buffer =
+            Some(rullur_cuda::CudaBuffer::new(num_elements).map_err(|e| {
+                RullurError::Backend(format!("Failed to allocate send buffer: {}", e))
+            })?);
         Ok(())
     }
 }
@@ -577,27 +599,43 @@ pub struct PipelineCommunicator {
 }
 
 impl PipelineCommunicator {
-    pub fn new_cpu() -> (mpsc::UnboundedSender<Activation>, mpsc::UnboundedReceiver<Activation>, Self) {
+    pub fn new_cpu() -> (
+        mpsc::UnboundedSender<Activation>,
+        mpsc::UnboundedReceiver<Activation>,
+        Self,
+    ) {
         let (tx, rx) = mpsc::unbounded_channel();
-        (tx.clone(), rx, Self {
-            #[cfg(feature = "cuda")]
-            gpu_tx: None,
-            #[cfg(feature = "cuda")]
-            gpu_rx: None,
-            cpu_tx: Some(tx),
-            cpu_rx: None,
-        })
+        (
+            tx.clone(),
+            rx,
+            Self {
+                #[cfg(feature = "cuda")]
+                gpu_tx: None,
+                #[cfg(feature = "cuda")]
+                gpu_rx: None,
+                cpu_tx: Some(tx),
+                cpu_rx: None,
+            },
+        )
     }
 
     #[cfg(feature = "cuda")]
-    pub fn new_gpu() -> (mpsc::UnboundedSender<CudaIpcHandle>, mpsc::UnboundedReceiver<CudaIpcHandle>, Self) {
+    pub fn new_gpu() -> (
+        mpsc::UnboundedSender<CudaIpcHandle>,
+        mpsc::UnboundedReceiver<CudaIpcHandle>,
+        Self,
+    ) {
         let (tx, rx) = mpsc::unbounded_channel();
-        (tx.clone(), rx, Self {
-            gpu_tx: Some(tx),
-            gpu_rx: None,
-            cpu_tx: None,
-            cpu_rx: None,
-        })
+        (
+            tx.clone(),
+            rx,
+            Self {
+                gpu_tx: Some(tx),
+                gpu_rx: None,
+                cpu_tx: None,
+                cpu_rx: None,
+            },
+        )
     }
 }
 
@@ -658,7 +696,10 @@ impl PipelineScheduler {
 
         let (input_tx, input_rx) = mpsc::unbounded_channel();
 
-        let mut inter_stage_channels: Vec<(mpsc::UnboundedSender<Activation>, mpsc::UnboundedReceiver<Activation>)> = Vec::new();
+        let mut inter_stage_channels: Vec<(
+            mpsc::UnboundedSender<Activation>,
+            mpsc::UnboundedReceiver<Activation>,
+        )> = Vec::new();
         for _ in 0..self.config.num_stages - 1 {
             let (tx, rx) = mpsc::unbounded_channel();
             inter_stage_channels.push((tx, rx));
@@ -682,17 +723,15 @@ impl PipelineScheduler {
         for (i, stage_arc) in self.stages.iter().enumerate() {
             let stage = {
                 let mut locked = stage_arc.lock();
-                let mut stage = std::mem::replace(
-                    &mut *locked,
-                    PipelineStage::new(0, 0, vec![], 1, 1, 1)
-                );
+                let mut stage =
+                    std::mem::replace(&mut *locked, PipelineStage::new(0, 0, vec![], 1, 1, 1));
 
                 if i == 0 {
                     stage.input_rx = current_rx.take();
                 } else if i > 0 && i - 1 < inter_stage_channels.len() {
                     let (_, rx) = std::mem::replace(
                         &mut inter_stage_channels[i - 1],
-                        mpsc::unbounded_channel()
+                        mpsc::unbounded_channel(),
                     );
                     stage.input_rx = Some(rx);
                 }
@@ -700,15 +739,14 @@ impl PipelineScheduler {
                 stage
             };
 
-            let handle = tokio::spawn(async move {
-                stage.run().await
-            });
+            let handle = tokio::spawn(async move { stage.run().await });
 
             handles.push(handle);
         }
 
         for activation in batch {
-            input_tx.send(activation)
+            input_tx
+                .send(activation)
                 .map_err(|_| RullurError::Backend("Failed to send to first stage".to_string()))?;
         }
         drop(input_tx);
@@ -880,13 +918,15 @@ mod tests {
         let hidden_dim = 64;
 
         let batch: Vec<Activation> = (0..4)
-            .map(|i| Activation::new(
-                i,
-                vec![1.0; batch_size * seq_len * hidden_dim],
-                batch_size,
-                seq_len,
-                hidden_dim,
-            ))
+            .map(|i| {
+                Activation::new(
+                    i,
+                    vec![1.0; batch_size * seq_len * hidden_dim],
+                    batch_size,
+                    seq_len,
+                    hidden_dim,
+                )
+            })
             .collect();
 
         let results = scheduler.execute(batch).await.unwrap();
@@ -899,13 +939,7 @@ mod tests {
 
     #[test]
     fn test_activation_new() {
-        let activation = Activation::new(
-            0,
-            vec![1.0; 512],
-            2,
-            4,
-            64,
-        );
+        let activation = Activation::new(0, vec![1.0; 512], 2, 4, 64);
         assert_eq!(activation.microbatch_id, 0);
         assert_eq!(activation.batch_size, 2);
         assert_eq!(activation.seq_len, 4);
@@ -925,13 +959,7 @@ mod tests {
     #[tokio::test]
     async fn test_pipeline_stage_process() {
         let stage = PipelineStage::new(0, 0, vec![0, 1], 64, 128, 4);
-        let activation = Activation::new(
-            0,
-            vec![1.0; 32 * 64],
-            2,
-            16,
-            64,
-        );
+        let activation = Activation::new(0, vec![1.0; 32 * 64], 2, 16, 64);
         let result = stage.process(activation).await.unwrap();
         assert_eq!(result.data.len(), 32 * 64);
         assert_eq!(result.batch_size, 2);

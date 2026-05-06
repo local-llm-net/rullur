@@ -55,12 +55,11 @@ pub mod converters;
 
 // Re-export main types
 pub use format::{
-    RullurArchive, RullurMetadata, TensorMetadata,
-    DataType, QuantizationMetadata, Version, MAGIC,
+    DataType, QuantizationMetadata, RullurArchive, RullurMetadata, TensorMetadata, Version, MAGIC,
 };
-pub use writer::RullurWriter;
-pub use reader::RullurReader;
 pub use mmap_reader::MmapRullurReader;
+pub use reader::RullurReader;
+pub use writer::RullurWriter;
 
 /// Result type for rullur-format operations
 pub type Result<T> = std::result::Result<T, Error>;
@@ -82,7 +81,7 @@ pub enum Error {
         /// Major version
         major: u16,
         /// Minor version
-        minor: u16
+        minor: u16,
     },
 
     /// RKYV validation error
@@ -103,7 +102,7 @@ pub enum Error {
         /// Expected checksum
         expected: u64,
         /// Actual checksum
-        actual: u64
+        actual: u64,
     },
 
     /// Serialization error

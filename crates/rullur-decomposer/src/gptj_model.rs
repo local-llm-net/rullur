@@ -34,7 +34,10 @@ impl GptJModel {
     /// Create a new GPT-J model decomposer
     pub fn new(metadata: ModelMetadata) -> Self {
         let decomposer = GptJDecomposer::new(metadata.clone());
-        Self { metadata, decomposer }
+        Self {
+            metadata,
+            decomposer,
+        }
     }
 
     /// Get metadata
@@ -75,14 +78,22 @@ impl GptJModel {
         let mut x = embeddings;
         for layer_weights in &weights.layers {
             x = self.decomposer.decompose_transformer_layer(
-                builder, x, layer_weights, batch_size, seq_len,
+                builder,
+                x,
+                layer_weights,
+                batch_size,
+                seq_len,
             )?;
         }
 
         // 3. Final layer normalization
         x = self.decomposer.decompose_layer_norm(
-            builder, x, weights.final_norm_weight, weights.final_norm_bias,
-            batch_size, seq_len,
+            builder,
+            x,
+            weights.final_norm_weight,
+            weights.final_norm_bias,
+            batch_size,
+            seq_len,
         )?;
 
         // 4. LM head projection
@@ -104,7 +115,8 @@ impl GptJModel {
             },
             vec![x, weights.lm_head],
             vec![logits],
-            (2 * batch_size * seq_len * self.metadata.hidden_size * self.metadata.vocab_size) as u64,
+            (2 * batch_size * seq_len * self.metadata.hidden_size * self.metadata.vocab_size)
+                as u64,
         )?;
 
         Ok(logits)
@@ -116,10 +128,8 @@ impl GptJModel {
         let intermediate = self.metadata.intermediate_size;
 
         // Token embeddings
-        let token_embeddings_shape = TensorShape::new(
-            vec![self.metadata.vocab_size, hidden],
-            DataType::F32,
-        );
+        let token_embeddings_shape =
+            TensorShape::new(vec![self.metadata.vocab_size, hidden], DataType::F32);
         let token_embeddings = builder.alloc_tensor(token_embeddings_shape);
 
         // Allocate weights for all layers
@@ -128,12 +138,18 @@ impl GptJModel {
             layers.push(GptJLayerWeights {
                 ln_1_weight: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
                 ln_1_bias: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-                q_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
-                k_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
-                v_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
-                o_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
-                fc_in_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
-                fc_out_weight: builder.alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
+                q_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
+                k_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
+                v_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
+                o_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
+                fc_in_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
+                fc_out_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
             });
         }
 
@@ -206,8 +222,9 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-tie_word_embeddings: false,
-eos_token_id: None,        }
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        }
     }
 
     #[test]
@@ -247,8 +264,9 @@ eos_token_id: None,        }
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-tie_word_embeddings: false,
-eos_token_id: None,        };
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        };
 
         let model = GptJModel::new(metadata);
         let mut builder = GraphBuilder::new();

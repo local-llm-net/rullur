@@ -3,7 +3,7 @@
 //! GTE-Qwen uses Qwen backbone with MeanPooling for embeddings.
 //! Weight patterns are identical to Qwen.
 
-pub use crate::qwen_loader::{QwenWeightNames, QwenLayerWeightNames};
+pub use crate::qwen_loader::{QwenLayerWeightNames, QwenWeightNames};
 
 /// Weight names for GTE-Qwen model (same as Qwen)
 pub type GteQwenWeightNames = QwenWeightNames;

@@ -34,13 +34,19 @@ impl Phi3VisionModel {
     /// Create a new Phi3Vision model
     pub fn new(metadata: ModelMetadata) -> Self {
         let decomposer = Phi3VisionDecomposer::new(metadata.clone());
-        Self { metadata, decomposer }
+        Self {
+            metadata,
+            decomposer,
+        }
     }
 
     /// Create with custom config
     pub fn with_config(metadata: ModelMetadata, config: Phi3VisionConfig) -> Self {
         let decomposer = Phi3VisionDecomposer::with_config(metadata.clone(), config);
-        Self { metadata, decomposer }
+        Self {
+            metadata,
+            decomposer,
+        }
     }
 
     /// Get metadata
@@ -78,12 +84,26 @@ impl Phi3VisionModel {
             )),
             layers: (0..config.num_vision_layers)
                 .map(|_| Phi3VisionEncoderLayerWeights {
-                    ln_1: builder.alloc_tensor(TensorShape::new(vec![vision_hidden], DataType::F32)),
-                    qkv: builder.alloc_tensor(TensorShape::new(vec![vision_hidden, 3 * vision_hidden], DataType::F32)),
-                    out_proj: builder.alloc_tensor(TensorShape::new(vec![vision_hidden, vision_hidden], DataType::F32)),
-                    ln_2: builder.alloc_tensor(TensorShape::new(vec![vision_hidden], DataType::F32)),
-                    fc1: builder.alloc_tensor(TensorShape::new(vec![vision_hidden, vision_intermediate], DataType::F32)),
-                    fc2: builder.alloc_tensor(TensorShape::new(vec![vision_intermediate, vision_hidden], DataType::F32)),
+                    ln_1: builder
+                        .alloc_tensor(TensorShape::new(vec![vision_hidden], DataType::F32)),
+                    qkv: builder.alloc_tensor(TensorShape::new(
+                        vec![vision_hidden, 3 * vision_hidden],
+                        DataType::F32,
+                    )),
+                    out_proj: builder.alloc_tensor(TensorShape::new(
+                        vec![vision_hidden, vision_hidden],
+                        DataType::F32,
+                    )),
+                    ln_2: builder
+                        .alloc_tensor(TensorShape::new(vec![vision_hidden], DataType::F32)),
+                    fc1: builder.alloc_tensor(TensorShape::new(
+                        vec![vision_hidden, vision_intermediate],
+                        DataType::F32,
+                    )),
+                    fc2: builder.alloc_tensor(TensorShape::new(
+                        vec![vision_intermediate, vision_hidden],
+                        DataType::F32,
+                    )),
                 })
                 .collect(),
             norm: builder.alloc_tensor(TensorShape::new(vec![vision_hidden], DataType::F32)),
@@ -91,7 +111,10 @@ impl Phi3VisionModel {
 
         // Projection weights
         let projection = Phi3VisionProjectionWeights {
-            weight: builder.alloc_tensor(TensorShape::new(vec![vision_hidden, llm_hidden], DataType::F32)),
+            weight: builder.alloc_tensor(TensorShape::new(
+                vec![vision_hidden, llm_hidden],
+                DataType::F32,
+            )),
             glb_gn: builder.alloc_tensor(TensorShape::new(vec![vision_hidden], DataType::F32)),
             sub_gn: builder.alloc_tensor(TensorShape::new(vec![vision_hidden], DataType::F32)),
         };
@@ -104,12 +127,24 @@ impl Phi3VisionModel {
 
         let llm_layers: Vec<Phi3VisionLLMLayerWeights> = (0..self.metadata.num_layers)
             .map(|_| Phi3VisionLLMLayerWeights {
-                input_layernorm: builder.alloc_tensor(TensorShape::new(vec![llm_hidden], DataType::F32)),
-                qkv_proj: builder.alloc_tensor(TensorShape::new(vec![llm_hidden, qkv_dim], DataType::F32)),
-                o_proj: builder.alloc_tensor(TensorShape::new(vec![llm_hidden, llm_hidden], DataType::F32)),
-                post_attention_layernorm: builder.alloc_tensor(TensorShape::new(vec![llm_hidden], DataType::F32)),
-                gate_up_proj: builder.alloc_tensor(TensorShape::new(vec![llm_hidden, 2 * llm_intermediate], DataType::F32)),
-                down_proj: builder.alloc_tensor(TensorShape::new(vec![llm_intermediate, llm_hidden], DataType::F32)),
+                input_layernorm: builder
+                    .alloc_tensor(TensorShape::new(vec![llm_hidden], DataType::F32)),
+                qkv_proj: builder
+                    .alloc_tensor(TensorShape::new(vec![llm_hidden, qkv_dim], DataType::F32)),
+                o_proj: builder.alloc_tensor(TensorShape::new(
+                    vec![llm_hidden, llm_hidden],
+                    DataType::F32,
+                )),
+                post_attention_layernorm: builder
+                    .alloc_tensor(TensorShape::new(vec![llm_hidden], DataType::F32)),
+                gate_up_proj: builder.alloc_tensor(TensorShape::new(
+                    vec![llm_hidden, 2 * llm_intermediate],
+                    DataType::F32,
+                )),
+                down_proj: builder.alloc_tensor(TensorShape::new(
+                    vec![llm_intermediate, llm_hidden],
+                    DataType::F32,
+                )),
             })
             .collect();
 
@@ -195,8 +230,9 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-tie_word_embeddings: false,
-eos_token_id: None,        };
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        };
 
         let model = Phi3VisionModel::new(metadata);
         let mut builder = GraphBuilder::new();

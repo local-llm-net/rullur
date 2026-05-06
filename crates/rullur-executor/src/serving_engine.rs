@@ -28,7 +28,11 @@
 //! }
 //! ```
 
-use crate::disaggregated::{BlockTableTransfer, DisaggregatedConfig, KvTransferConnector, NodeRole, deserialize_kv_blocks, serialize_kv_blocks};
+use crate::disaggregated::{
+    deserialize_kv_blocks, serialize_kv_blocks, BlockTableTransfer, DisaggregatedConfig,
+    KvTransferConnector, NodeRole,
+};
+use crate::lora::{LoRAAdapter, LoRAManager};
 use crate::paged_attention::block_manager::RequestId;
 use crate::paged_attention::radix_cache::{RadixCache, RadixStats};
 use crate::paged_attention::{
@@ -37,12 +41,11 @@ use crate::paged_attention::{
 };
 use crate::sampling::{sample_token, SamplingStrategy};
 use crate::speculative::{apply_temperature_softmax, sample_categorical};
-use crate::lora::{LoRAAdapter, LoRAManager};
 use crate::structured_generation::{ConstraintType, StructuredGenerator, Vocabulary};
 use ndarray::Array2;
 use parking_lot::Mutex;
-use rullur_core::{DataType, Result, RullurError};
 use rullur_core::quantization_turboquant::TurboQuantConfig;
+use rullur_core::{DataType, Result, RullurError};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -278,7 +281,14 @@ pub trait ServableModel: Send + Sync {
         seq_lens: &[usize],
         request_ids: &[RequestId],
     ) -> Result<Array2<f32>> {
-        self.forward(input_ids, positions, kv_cache, block_tables, seq_lens, request_ids)
+        self.forward(
+            input_ids,
+            positions,
+            kv_cache,
+            block_tables,
+            seq_lens,
+            request_ids,
+        )
     }
 
     fn vocab_size(&self) -> usize;
@@ -366,9 +376,11 @@ impl<M: ServableModel> ServingEngine<M> {
         let kv_cache = {
             let cache = PagedKVCache::new(cache_config.clone(), block_allocator.clone())?;
             if let Some(ref offload) = config.offload_config {
-                Arc::new(cache.with_offloader(super::paged_attention::KVCacheOffloader::new(
-                    offload.cpu_offload,
-                )))
+                Arc::new(
+                    cache.with_offloader(super::paged_attention::KVCacheOffloader::new(
+                        offload.cpu_offload,
+                    )),
+                )
             } else {
                 Arc::new(cache)
             }
@@ -400,7 +412,8 @@ impl<M: ServableModel> ServingEngine<M> {
 
         // Set up draft model infrastructure if provided
         let (draft_kv_cache, draft_block_allocator) = if draft_model.is_some() {
-            let draft_allocator = Arc::new(BlockAllocator::new(config.block_size, config.max_blocks));
+            let draft_allocator =
+                Arc::new(BlockAllocator::new(config.block_size, config.max_blocks));
             let draft_cache = Arc::new(PagedKVCache::new(cache_config, draft_allocator.clone())?);
             (Some(draft_cache), Some(draft_allocator))
         } else {
@@ -527,7 +540,9 @@ impl<M: ServableModel> ServingEngine<M> {
 
         // Decode nodes queue requests locally until KV blocks arrive from prefill nodes
         if self.config.disaggregated_config.as_ref().map(|c| c.role) == Some(NodeRole::Decode) {
-            self.pending_decode_requests.lock().insert(request_id, (tokens, params));
+            self.pending_decode_requests
+                .lock()
+                .insert(request_id, (tokens, params));
             return Ok(request_id);
         }
 
@@ -573,9 +588,7 @@ impl<M: ServableModel> ServingEngine<M> {
 
         // Set KV cache metadata for prefix-hit requests so append starts at the right offset
         if prefix_len > 0 {
-            self.kv_cache
-                .set_num_tokens(request_id, prefix_len)
-                .ok();
+            self.kv_cache.set_num_tokens(request_id, prefix_len).ok();
         }
 
         self.request_states.lock().insert(
@@ -698,19 +711,23 @@ impl<M: ServableModel> ServingEngine<M> {
         // Prefill draft model with the full current sequence
         if !full_sequence.is_empty() {
             let positions: Vec<u32> = (0..full_sequence.len()).map(|p| p as u32).collect();
-            let input_array = match Array2::from_shape_vec((1, full_sequence.len()), full_sequence.clone()) {
-                Ok(a) => a,
-                Err(e) => {
-                    tracing::warn!("Failed to build draft prefill array: {}. Falling back.", e);
-                    let _ = draft_kv_cache.free(request_id);
-                    let _ = draft_allocator.free(request_id);
-                    return self.standard_decode_step(request_id, request, eos_tokens);
-                }
-            };
+            let input_array =
+                match Array2::from_shape_vec((1, full_sequence.len()), full_sequence.clone()) {
+                    Ok(a) => a,
+                    Err(e) => {
+                        tracing::warn!("Failed to build draft prefill array: {}. Falling back.", e);
+                        let _ = draft_kv_cache.free(request_id);
+                        let _ = draft_allocator.free(request_id);
+                        return self.standard_decode_step(request_id, request, eos_tokens);
+                    }
+                };
             let position_array = match Array2::from_shape_vec((1, positions.len()), positions) {
                 Ok(a) => a,
                 Err(e) => {
-                    tracing::warn!("Failed to build draft prefill positions: {}. Falling back.", e);
+                    tracing::warn!(
+                        "Failed to build draft prefill positions: {}. Falling back.",
+                        e
+                    );
                     let _ = draft_kv_cache.free(request_id);
                     let _ = draft_allocator.free(request_id);
                     return self.standard_decode_step(request_id, request, eos_tokens);
@@ -747,14 +764,20 @@ impl<M: ServableModel> ServingEngine<M> {
             let input = match Array2::from_shape_vec((1, 1), vec![last_token]) {
                 Ok(a) => a,
                 Err(e) => {
-                    tracing::warn!("Failed to build draft decode input: {}. Stopping draft gen.", e);
+                    tracing::warn!(
+                        "Failed to build draft decode input: {}. Stopping draft gen.",
+                        e
+                    );
                     break;
                 }
             };
             let pos = match Array2::from_shape_vec((1, 1), vec![position]) {
                 Ok(a) => a,
                 Err(e) => {
-                    tracing::warn!("Failed to build draft decode positions: {}. Stopping draft gen.", e);
+                    tracing::warn!(
+                        "Failed to build draft decode positions: {}. Stopping draft gen.",
+                        e
+                    );
                     break;
                 }
             };
@@ -814,14 +837,20 @@ impl<M: ServableModel> ServingEngine<M> {
             let input = match Array2::from_shape_vec((1, 1), vec![input_token]) {
                 Ok(a) => a,
                 Err(e) => {
-                    tracing::warn!("Failed to build target verify input: {}. Aborting speculation.", e);
+                    tracing::warn!(
+                        "Failed to build target verify input: {}. Aborting speculation.",
+                        e
+                    );
                     break;
                 }
             };
             let pos = match Array2::from_shape_vec((1, 1), vec![position]) {
                 Ok(a) => a,
                 Err(e) => {
-                    tracing::warn!("Failed to build target verify positions: {}. Aborting speculation.", e);
+                    tracing::warn!(
+                        "Failed to build target verify positions: {}. Aborting speculation.",
+                        e
+                    );
                     break;
                 }
             };
@@ -837,7 +866,10 @@ impl<M: ServableModel> ServingEngine<M> {
             ) {
                 Ok(l) => l,
                 Err(e) => {
-                    tracing::warn!("Target model verify forward failed: {}. Aborting speculation.", e);
+                    tracing::warn!(
+                        "Target model verify forward failed: {}. Aborting speculation.",
+                        e
+                    );
                     break;
                 }
             };
@@ -925,17 +957,13 @@ impl<M: ServableModel> ServingEngine<M> {
             let is_max_tokens = gen_len >= request.max_tokens;
             let is_final = is_eos || is_max_tokens;
 
-            let logprob = self
-                .request_states
-                .lock()
-                .get(&request_id)
-                .and_then(|s| {
-                    if s.params.logprobs > 0 && token_idx < verification_logits.len() {
-                        Some(compute_logprob(&verification_logits[token_idx], *token))
-                    } else {
-                        None
-                    }
-                });
+            let logprob = self.request_states.lock().get(&request_id).and_then(|s| {
+                if s.params.logprobs > 0 && token_idx < verification_logits.len() {
+                    Some(compute_logprob(&verification_logits[token_idx], *token))
+                } else {
+                    None
+                }
+            });
 
             stream_tokens.push(StreamToken {
                 request_id,
@@ -978,8 +1006,9 @@ impl<M: ServableModel> ServingEngine<M> {
             .unwrap_or_default();
         let last_token = *gen_tokens.last().unwrap_or(&0);
         let position = request.seq_len() as u32;
-        let input_array = Array2::from_shape_vec((1, 1), vec![last_token])
-            .map_err(|e| RullurError::Backend(format!("Failed to create decode input array: {}", e)))?;
+        let input_array = Array2::from_shape_vec((1, 1), vec![last_token]).map_err(|e| {
+            RullurError::Backend(format!("Failed to create decode input array: {}", e))
+        })?;
         let position_array = Array2::from_shape_vec((1, 1), vec![position])
             .map_err(|e| RullurError::Backend(format!("Failed to create position array: {}", e)))?;
 
@@ -1022,7 +1051,8 @@ impl<M: ServableModel> ServingEngine<M> {
 
         if let Some(ref constraint_type) = constraint {
             if !matches!(constraint_type, ConstraintType::None) {
-                let generator = StructuredGenerator::new(constraint_type.clone(), self.vocabulary.clone());
+                let generator =
+                    StructuredGenerator::new(constraint_type.clone(), self.vocabulary.clone());
                 let gen_tokens = self
                     .batcher
                     .get_generated_tokens(request_id)
@@ -1080,17 +1110,13 @@ impl<M: ServableModel> ServingEngine<M> {
         let is_max_tokens = gen_len >= request.max_tokens;
         let is_final = is_eos || is_max_tokens;
 
-        let logprob = self
-            .request_states
-            .lock()
-            .get(&request_id)
-            .and_then(|s| {
-                if s.params.logprobs > 0 {
-                    Some(compute_logprob(&request_logits.to_vec(), token))
-                } else {
-                    None
-                }
-            });
+        let logprob = self.request_states.lock().get(&request_id).and_then(|s| {
+            if s.params.logprobs > 0 {
+                Some(compute_logprob(&request_logits.to_vec(), token))
+            } else {
+                None
+            }
+        });
 
         let stream_token = StreamToken {
             request_id,
@@ -1125,7 +1151,11 @@ impl<M: ServableModel> ServingEngine<M> {
                 loop {
                     match connector.receive_blocks(0) {
                         Ok(transfer) => {
-                            if let Some((tokens, params)) = self.pending_decode_requests.lock().remove(&transfer.request_id) {
+                            if let Some((tokens, params)) = self
+                                .pending_decode_requests
+                                .lock()
+                                .remove(&transfer.request_id)
+                            {
                                 deserialize_kv_blocks(
                                     &transfer,
                                     &self.kv_cache,
@@ -1190,7 +1220,10 @@ impl<M: ServableModel> ServingEngine<M> {
 
             let prefix_len = request.prefix_len;
             let prefill_progress = request.prefill_progress;
-            let unprocessed = prompt_tokens.len().saturating_sub(prefix_len).saturating_sub(prefill_progress);
+            let unprocessed = prompt_tokens
+                .len()
+                .saturating_sub(prefix_len)
+                .saturating_sub(prefill_progress);
 
             let block_table = if let Some(bt) = self.block_allocator.get_block_table(request.id) {
                 bt.iter().map(|b| b.0).collect()
@@ -1203,15 +1236,20 @@ impl<M: ServableModel> ServingEngine<M> {
             if unprocessed == 0 {
                 let last_token = *prompt_tokens.last().unwrap_or(&0);
                 let position = prompt_tokens.len().saturating_sub(1) as u32;
-                let input_array = Array2::from_shape_vec((1, 1), vec![last_token]).map_err(|e| {
-                    RullurError::Backend(format!("Failed to create cached-prefill input array: {}", e))
-                })?;
-                let position_array = Array2::from_shape_vec((1, 1), vec![position]).map_err(|e| {
-                    RullurError::Backend(format!(
-                        "Failed to create cached-prefill position array: {}",
-                        e
-                    ))
-                })?;
+                let input_array =
+                    Array2::from_shape_vec((1, 1), vec![last_token]).map_err(|e| {
+                        RullurError::Backend(format!(
+                            "Failed to create cached-prefill input array: {}",
+                            e
+                        ))
+                    })?;
+                let position_array =
+                    Array2::from_shape_vec((1, 1), vec![position]).map_err(|e| {
+                        RullurError::Backend(format!(
+                            "Failed to create cached-prefill position array: {}",
+                            e
+                        ))
+                    })?;
                 let total_seq_len = prompt_tokens.len();
                 let logits = self.model.forward(
                     &input_array,
@@ -1234,7 +1272,10 @@ impl<M: ServableModel> ServingEngine<M> {
 
                 if let Some(ref constraint_type) = constraint {
                     if !matches!(constraint_type, ConstraintType::None) {
-                        let generator = StructuredGenerator::new(constraint_type.clone(), self.vocabulary.clone());
+                        let generator = StructuredGenerator::new(
+                            constraint_type.clone(),
+                            self.vocabulary.clone(),
+                        );
                         generator.apply_logit_mask(&mut logits_vec, "");
                     }
                 }
@@ -1280,17 +1321,13 @@ impl<M: ServableModel> ServingEngine<M> {
                 let is_max_tokens = request.generated_tokens.len() + 1 >= request.max_tokens;
                 let is_final = is_eos || is_max_tokens;
 
-                let logprob = self
-                    .request_states
-                    .lock()
-                    .get(&request.id)
-                    .and_then(|s| {
-                        if s.params.logprobs > 0 {
-                            Some(compute_logprob(&last_row.to_vec(), token))
-                        } else {
-                            None
-                        }
-                    });
+                let logprob = self.request_states.lock().get(&request.id).and_then(|s| {
+                    if s.params.logprobs > 0 {
+                        Some(compute_logprob(&last_row.to_vec(), token))
+                    } else {
+                        None
+                    }
+                });
 
                 stream_tokens.push(StreamToken {
                     request_id: request.id,
@@ -1331,19 +1368,18 @@ impl<M: ServableModel> ServingEngine<M> {
             let chunk_tokens: Vec<u32> = prompt_tokens[chunk_start..chunk_end].to_vec();
             let chunk_positions: Vec<u32> = (chunk_start..chunk_end).map(|p| p as u32).collect();
 
-            let input_array =
-                Array2::from_shape_vec((1, chunk_tokens.len()), chunk_tokens).map_err(|e| {
+            let input_array = Array2::from_shape_vec((1, chunk_tokens.len()), chunk_tokens)
+                .map_err(|e| {
                     RullurError::Backend(format!("Failed to create prefill input array: {}", e))
                 })?;
 
-            let position_array =
-                Array2::from_shape_vec((1, chunk_positions.len()), chunk_positions)
-                    .map_err(|e| {
-                        RullurError::Backend(format!(
-                            "Failed to create prefill position array: {}",
-                            e
-                        ))
-                    })?;
+            let position_array = Array2::from_shape_vec(
+                (1, chunk_positions.len()),
+                chunk_positions,
+            )
+            .map_err(|e| {
+                RullurError::Backend(format!("Failed to create prefill position array: {}", e))
+            })?;
 
             // Total seq len for KV cache / attention bookkeeping
             let total_seq_len = prefix_len + prefill_progress + chunk_size;
@@ -1359,7 +1395,8 @@ impl<M: ServableModel> ServingEngine<M> {
 
             if !is_final_chunk {
                 // Intermediate chunk: just populate KV cache, no sampling yet
-                self.batcher.update_prefill_progress(request.id, chunk_size)?;
+                self.batcher
+                    .update_prefill_progress(request.id, chunk_size)?;
                 continue;
             }
 
@@ -1367,7 +1404,10 @@ impl<M: ServableModel> ServingEngine<M> {
             let new_tokens = &request.prompt_tokens[request.prefix_len..];
             if !new_tokens.is_empty() {
                 let block_size = self.config.block_size;
-                let block_table = self.block_allocator.get_block_table(request.id).unwrap_or_default();
+                let block_table = self
+                    .block_allocator
+                    .get_block_table(request.id)
+                    .unwrap_or_default();
                 let prefix_blocks = (request.prefix_len + block_size - 1) / block_size;
                 let prompt_blocks = (request.prompt_tokens.len() + block_size - 1) / block_size;
                 let new_block_count = prompt_blocks.saturating_sub(prefix_blocks);
@@ -1377,11 +1417,14 @@ impl<M: ServableModel> ServingEngine<M> {
                     .take(new_block_count)
                     .cloned()
                     .collect();
-                let _ = self.radix_cache.extend_cache(request.id, new_tokens, &new_blocks);
+                let _ = self
+                    .radix_cache
+                    .extend_cache(request.id, new_tokens, &new_blocks);
             }
 
             // Disaggregated serving: on prefill nodes, transfer KV and skip local decode
-            if self.config.disaggregated_config.as_ref().map(|c| c.role) == Some(NodeRole::Prefill) {
+            if self.config.disaggregated_config.as_ref().map(|c| c.role) == Some(NodeRole::Prefill)
+            {
                 if let Some(ref connector) = *self.kv_connector.lock() {
                     let transfer = serialize_kv_blocks(
                         request.id,
@@ -1389,7 +1432,15 @@ impl<M: ServableModel> ServingEngine<M> {
                         &self.block_allocator,
                         self.config.num_layers,
                     )?;
-                    let target_rank = request.id.0 as usize % self.config.disaggregated_config.as_ref().unwrap().decode_nodes.len().max(1);
+                    let target_rank = request.id.0 as usize
+                        % self
+                            .config
+                            .disaggregated_config
+                            .as_ref()
+                            .unwrap()
+                            .decode_nodes
+                            .len()
+                            .max(1);
                     connector.send_blocks(transfer, target_rank)?;
                     self.batcher.abort_request(request.id)?;
                     self.request_states.lock().remove(&request.id);
@@ -1410,11 +1461,14 @@ impl<M: ServableModel> ServingEngine<M> {
 
             if let Some(ref constraint_type) = constraint {
                 if !matches!(constraint_type, ConstraintType::None) {
-                    let generator = StructuredGenerator::new(constraint_type.clone(), self.vocabulary.clone());
+                    let generator =
+                        StructuredGenerator::new(constraint_type.clone(), self.vocabulary.clone());
                     generator.apply_logit_mask(&mut logits_vec, "");
 
                     // Jump Forward Decoding on first generated token
-                    if let Some(jump_tokens) = self.try_jump_forward(request.id, request, &eos_tokens) {
+                    if let Some(jump_tokens) =
+                        self.try_jump_forward(request.id, request, &eos_tokens)
+                    {
                         stream_tokens.extend(jump_tokens);
                         let is_max = request.generated_tokens.len() + 1 >= request.max_tokens;
                         if !is_max {
@@ -1468,17 +1522,13 @@ impl<M: ServableModel> ServingEngine<M> {
             let is_max_tokens = request.generated_tokens.len() + 1 >= request.max_tokens;
             let is_final = is_eos || is_max_tokens;
 
-            let logprob = self
-                .request_states
-                .lock()
-                .get(&request.id)
-                .and_then(|s| {
-                    if s.params.logprobs > 0 {
-                        Some(compute_logprob(&last_row.to_vec(), token))
-                    } else {
-                        None
-                    }
-                });
+            let logprob = self.request_states.lock().get(&request.id).and_then(|s| {
+                if s.params.logprobs > 0 {
+                    Some(compute_logprob(&last_row.to_vec(), token))
+                } else {
+                    None
+                }
+            });
 
             stream_tokens.push(StreamToken {
                 request_id: request.id,
@@ -1572,26 +1622,24 @@ impl<M: ServableModel> ServingEngine<M> {
                     }
                 }
 
-                let input_array =
-                    Array2::from_shape_vec((decode_batch_size, 1), input_ids).map_err(|e| {
+                let input_array = Array2::from_shape_vec((decode_batch_size, 1), input_ids)
+                    .map_err(|e| {
                         RullurError::Backend(format!("Failed to create decode input array: {}", e))
                     })?;
 
-                let position_array =
-                    Array2::from_shape_vec((decode_batch_size, 1), positions).map_err(|e| {
+                let position_array = Array2::from_shape_vec((decode_batch_size, 1), positions)
+                    .map_err(|e| {
                         RullurError::Backend(format!("Failed to create position array: {}", e))
                     })?;
 
                 // Activate LoRA adapter if any request in the batch specifies one.
                 // For mixed-adapter batches, use the first request's adapter.
-                let adapter = active_decode
-                    .first()
-                    .and_then(|(_, req_id, _)| {
-                        self.request_states
-                            .lock()
-                            .get(req_id)
-                            .and_then(|s| s.params.lora_adapter.clone())
-                    });
+                let adapter = active_decode.first().and_then(|(_, req_id, _)| {
+                    self.request_states
+                        .lock()
+                        .get(req_id)
+                        .and_then(|s| s.params.lora_adapter.clone())
+                });
                 self.model.set_current_adapter(adapter);
 
                 // Use CUDA graph replay for static-shape decode steps when enabled.
@@ -1617,7 +1665,9 @@ impl<M: ServableModel> ServingEngine<M> {
 
                 let mut next_active = Vec::with_capacity(active_decode.len());
 
-                for (decode_idx, &(batch_idx, req_id, initial_seq_len)) in active_decode.iter().enumerate() {
+                for (decode_idx, &(batch_idx, req_id, initial_seq_len)) in
+                    active_decode.iter().enumerate()
+                {
                     let request = &batch.requests[batch_idx];
                     let request_logits = logits.row(decode_idx).to_owned();
                     let mut logits_vec = request_logits.to_vec();
@@ -1631,7 +1681,10 @@ impl<M: ServableModel> ServingEngine<M> {
 
                     if let Some(ref constraint_type) = constraint {
                         if !matches!(constraint_type, ConstraintType::None) {
-                            let generator = StructuredGenerator::new(constraint_type.clone(), self.vocabulary.clone());
+                            let generator = StructuredGenerator::new(
+                                constraint_type.clone(),
+                                self.vocabulary.clone(),
+                            );
                             // Build partial text from all previously generated tokens (including this step)
                             let gen_tokens = self
                                 .batcher
@@ -1645,7 +1698,9 @@ impl<M: ServableModel> ServingEngine<M> {
 
                             // Jump Forward Decoding: if exactly one token is valid,
                             // chain deterministic tokens without additional model calls.
-                            if let Some(jump_tokens) = self.try_jump_forward(req_id, request, &eos_tokens) {
+                            if let Some(jump_tokens) =
+                                self.try_jump_forward(req_id, request, &eos_tokens)
+                            {
                                 stream_tokens.extend(jump_tokens);
                                 // After jump-forward, this request may still be active.
                                 // Only add back to active if not completed.
@@ -1709,17 +1764,13 @@ impl<M: ServableModel> ServingEngine<M> {
                     let is_max_tokens = gen_len >= request.max_tokens;
                     let is_final = is_eos || is_max_tokens;
 
-                    let logprob = self
-                        .request_states
-                        .lock()
-                        .get(&req_id)
-                        .and_then(|s| {
-                            if s.params.logprobs > 0 {
-                                Some(compute_logprob(&request_logits.to_vec(), token))
-                            } else {
-                                None
-                            }
-                        });
+                    let logprob = self.request_states.lock().get(&req_id).and_then(|s| {
+                        if s.params.logprobs > 0 {
+                            Some(compute_logprob(&request_logits.to_vec(), token))
+                        } else {
+                            None
+                        }
+                    });
 
                     stream_tokens.push(StreamToken {
                         request_id: req_id,
@@ -1754,10 +1805,7 @@ impl<M: ServableModel> ServingEngine<M> {
         Ok(stream_tokens)
     }
 
-    fn step_chunked(
-        &self,
-        scheduler: &ChunkedPrefillScheduler,
-    ) -> Result<Vec<StreamToken>> {
+    fn step_chunked(&self, scheduler: &ChunkedPrefillScheduler) -> Result<Vec<StreamToken>> {
         let batch = scheduler.schedule()?;
 
         if batch.is_empty() {
@@ -1778,10 +1826,20 @@ impl<M: ServableModel> ServingEngine<M> {
             }
 
             let positions: Vec<u32> = (0..chunk_tokens.len()).map(|p| p as u32).collect();
-            let input_array = Array2::from_shape_vec((1, chunk_tokens.len()), chunk_tokens.to_vec())
-                .map_err(|e| RullurError::Backend(format!("Failed to create chunked prefill input: {}", e)))?;
-            let position_array = Array2::from_shape_vec((1, positions.len()), positions)
-                .map_err(|e| RullurError::Backend(format!("Failed to create chunked prefill positions: {}", e)))?;
+            let input_array = Array2::from_shape_vec(
+                (1, chunk_tokens.len()),
+                chunk_tokens.to_vec(),
+            )
+            .map_err(|e| {
+                RullurError::Backend(format!("Failed to create chunked prefill input: {}", e))
+            })?;
+            let position_array =
+                Array2::from_shape_vec((1, positions.len()), positions).map_err(|e| {
+                    RullurError::Backend(format!(
+                        "Failed to create chunked prefill positions: {}",
+                        e
+                    ))
+                })?;
 
             let block_table = if let Some(bt) = self.block_allocator.get_block_table(request.id) {
                 bt.iter().map(|b| b.0).collect()
@@ -1818,13 +1876,21 @@ impl<M: ServableModel> ServingEngine<M> {
 
             if let Some(ref constraint_type) = constraint {
                 if !matches!(constraint_type, ConstraintType::None) {
-                    let generator = StructuredGenerator::new(constraint_type.clone(), self.vocabulary.clone());
+                    let generator =
+                        StructuredGenerator::new(constraint_type.clone(), self.vocabulary.clone());
                     generator.apply_logit_mask(&mut logits_vec, "");
 
                     // Jump Forward Decoding on first generated token
-                    if let Some(jump_tokens) = self.try_jump_forward(request.id, request, &eos_tokens) {
+                    if let Some(jump_tokens) =
+                        self.try_jump_forward(request.id, request, &eos_tokens)
+                    {
                         stream_tokens.extend(jump_tokens);
-                        let gen = self.generated_tokens.lock().get(&request.id).cloned().unwrap_or_default();
+                        let gen = self
+                            .generated_tokens
+                            .lock()
+                            .get(&request.id)
+                            .cloned()
+                            .unwrap_or_default();
                         let is_max = gen.len() >= request.max_tokens;
                         if !is_max {
                             continue;
@@ -1885,17 +1951,13 @@ impl<M: ServableModel> ServingEngine<M> {
                 .unwrap_or(false);
             let is_final = is_eos || is_max_tokens;
 
-            let logprob = self
-                .request_states
-                .lock()
-                .get(&request.id)
-                .and_then(|s| {
-                    if s.params.logprobs > 0 {
-                        Some(compute_logprob(&last_row.to_vec(), token))
-                    } else {
-                        None
-                    }
-                });
+            let logprob = self.request_states.lock().get(&request.id).and_then(|s| {
+                if s.params.logprobs > 0 {
+                    Some(compute_logprob(&last_row.to_vec(), token))
+                } else {
+                    None
+                }
+            });
 
             stream_tokens.push(StreamToken {
                 request_id: request.id,
@@ -1933,7 +1995,12 @@ impl<M: ServableModel> ServingEngine<M> {
                 .iter()
                 .enumerate()
                 .map(|(idx, req)| {
-                    let gen = self.generated_tokens.lock().get(&req.id).cloned().unwrap_or_default();
+                    let gen = self
+                        .generated_tokens
+                        .lock()
+                        .get(&req.id)
+                        .cloned()
+                        .unwrap_or_default();
                     let seq_len = req.prompt_tokens.len() + gen.len();
                     (idx, seq_len)
                 })
@@ -1953,7 +2020,12 @@ impl<M: ServableModel> ServingEngine<M> {
 
                 for (batch_idx, initial_seq_len) in &active_decode {
                     let request = &batch.decode_requests[*batch_idx];
-                    let gen = self.generated_tokens.lock().get(&request.id).cloned().unwrap_or_default();
+                    let gen = self
+                        .generated_tokens
+                        .lock()
+                        .get(&request.id)
+                        .cloned()
+                        .unwrap_or_default();
                     let last_token = *gen.last().unwrap_or(&0);
                     input_ids.push(last_token);
                     positions.push((initial_seq_len - 1 + step_idx) as u32);
@@ -1968,9 +2040,13 @@ impl<M: ServableModel> ServingEngine<M> {
                 }
 
                 let input_array = Array2::from_shape_vec((decode_batch_size, 1), input_ids)
-                    .map_err(|e| RullurError::Backend(format!("Failed to create decode input array: {}", e)))?;
+                    .map_err(|e| {
+                        RullurError::Backend(format!("Failed to create decode input array: {}", e))
+                    })?;
                 let position_array = Array2::from_shape_vec((decode_batch_size, 1), positions)
-                    .map_err(|e| RullurError::Backend(format!("Failed to create position array: {}", e)))?;
+                    .map_err(|e| {
+                        RullurError::Backend(format!("Failed to create position array: {}", e))
+                    })?;
 
                 let logits = if self.config.use_cuda_graphs {
                     self.model.forward_decode(
@@ -2008,15 +2084,30 @@ impl<M: ServableModel> ServingEngine<M> {
 
                     if let Some(ref constraint_type) = constraint {
                         if !matches!(constraint_type, ConstraintType::None) {
-                            let generator = StructuredGenerator::new(constraint_type.clone(), self.vocabulary.clone());
-                            let gen = self.generated_tokens.lock().get(&request.id).cloned().unwrap_or_default();
+                            let generator = StructuredGenerator::new(
+                                constraint_type.clone(),
+                                self.vocabulary.clone(),
+                            );
+                            let gen = self
+                                .generated_tokens
+                                .lock()
+                                .get(&request.id)
+                                .cloned()
+                                .unwrap_or_default();
                             let partial = self.tokenizer.decode(&gen, false).unwrap_or_default();
                             generator.apply_logit_mask(&mut logits_vec, &partial);
 
                             // Jump Forward Decoding
-                            if let Some(jump_tokens) = self.try_jump_forward(request.id, request, &eos_tokens) {
+                            if let Some(jump_tokens) =
+                                self.try_jump_forward(request.id, request, &eos_tokens)
+                            {
                                 stream_tokens.extend(jump_tokens);
-                                let gen_len = self.generated_tokens.lock().get(&request.id).map(|t| t.len()).unwrap_or(0);
+                                let gen_len = self
+                                    .generated_tokens
+                                    .lock()
+                                    .get(&request.id)
+                                    .map(|t| t.len())
+                                    .unwrap_or(0);
                                 let is_max = gen_len >= request.max_tokens;
                                 if !is_max {
                                     next_active.push((*batch_idx, *initial_seq_len));
@@ -2076,17 +2167,13 @@ impl<M: ServableModel> ServingEngine<M> {
                         .unwrap_or(false);
                     let is_final = is_eos || is_max_tokens;
 
-                    let logprob = self
-                        .request_states
-                        .lock()
-                        .get(&request.id)
-                        .and_then(|s| {
-                            if s.params.logprobs > 0 {
-                                Some(compute_logprob(&request_logits.to_vec(), token))
-                            } else {
-                                None
-                            }
-                        });
+                    let logprob = self.request_states.lock().get(&request.id).and_then(|s| {
+                        if s.params.logprobs > 0 {
+                            Some(compute_logprob(&request_logits.to_vec(), token))
+                        } else {
+                            None
+                        }
+                    });
 
                     stream_tokens.push(StreamToken {
                         request_id: request.id,
@@ -2182,7 +2269,9 @@ impl<M: ServableModel> ServingEngine<M> {
     /// Complete a request
     fn complete_request(&self, request_id: RequestId, stop_reason: StopReason) -> Result<()> {
         let tokens = if let Some(ref scheduler) = self.chunked_scheduler {
-            scheduler.get_generated_tokens(request_id).unwrap_or_default()
+            scheduler
+                .get_generated_tokens(request_id)
+                .unwrap_or_default()
         } else {
             self.batcher
                 .get_generated_tokens(request_id)
@@ -2307,8 +2396,7 @@ impl<M: ServableModel> ServingEngine<M> {
 
     /// Check for timed-out requests and cancel them.
     /// Returns the number of requests cancelled due to timeout.
-    pub fn check_timeouts(&self,
-    ) -> usize {
+    pub fn check_timeouts(&self) -> usize {
         let timeout = std::time::Duration::from_secs(self.config.request_timeout_secs);
         let now = Instant::now();
         let mut timed_out = Vec::new();
@@ -2323,7 +2411,11 @@ impl<M: ServableModel> ServingEngine<M> {
         }
 
         for req_id in &timed_out {
-            tracing::warn!("Request {:?} timed out after {:?}, cancelling", req_id, timeout);
+            tracing::warn!(
+                "Request {:?} timed out after {:?}, cancelling",
+                req_id,
+                timeout
+            );
             let _ = self.cancel_request(*req_id);
             let _ = self.complete_request_with_tokens(
                 *req_id,
@@ -2344,7 +2436,14 @@ impl<M: ServableModel> ServingEngine<M> {
 
     /// Get engine statistics
     pub fn stats(&self) -> EngineStats {
-        let (total_requests, completed_requests, failed_requests, total_prompt_tokens, total_generated_tokens, avg_latency_ms);
+        let (
+            total_requests,
+            completed_requests,
+            failed_requests,
+            total_prompt_tokens,
+            total_generated_tokens,
+            avg_latency_ms,
+        );
         let (waiting_requests, running_requests);
 
         if let Some(ref scheduler) = self.chunked_scheduler {
@@ -2678,8 +2777,10 @@ mod tests {
         let decode_model = NonEosMockModel { vocab_size: 100 };
         let tokenizer = create_mock_tokenizer();
 
-        let prefill_engine = ServingEngine::new(prefill_model, tokenizer.clone(), prefill_config, None).unwrap();
-        let decode_engine = ServingEngine::new(decode_model, tokenizer, decode_config, None).unwrap();
+        let prefill_engine =
+            ServingEngine::new(prefill_model, tokenizer.clone(), prefill_config, None).unwrap();
+        let decode_engine =
+            ServingEngine::new(decode_model, tokenizer, decode_config, None).unwrap();
 
         prefill_engine.set_kv_connector(Arc::new(prefill_connector));
         decode_engine.set_kv_connector(Arc::new(decode_connector));
@@ -2690,7 +2791,9 @@ mod tests {
             ..Default::default()
         };
 
-        let request_id = prefill_engine.add_request_tokens(vec![1, 2, 3], params.clone()).unwrap();
+        let request_id = prefill_engine
+            .add_request_tokens(vec![1, 2, 3], params.clone())
+            .unwrap();
         assert_eq!(request_id.0, 1);
         assert!(prefill_engine.has_pending());
 
@@ -2699,7 +2802,9 @@ mod tests {
         assert!(!prefill_engine.has_pending());
 
         // Register the same request on the decode engine before running steps
-        let decode_req_id = decode_engine.add_request_tokens(vec![1, 2, 3], params).unwrap();
+        let decode_req_id = decode_engine
+            .add_request_tokens(vec![1, 2, 3], params)
+            .unwrap();
         assert_eq!(decode_req_id.0, 1); // fresh engine counter starts at 1
 
         // Decode engine receives KV and starts generating

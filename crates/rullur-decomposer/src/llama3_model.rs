@@ -33,7 +33,10 @@ impl Llama3Model {
     /// Create a new Llama 3 model decomposer
     pub fn new(metadata: ModelMetadata) -> Self {
         let decomposer = Llama3Decomposer::new(metadata.clone());
-        Self { metadata, decomposer }
+        Self {
+            metadata,
+            decomposer,
+        }
     }
 
     /// Get metadata
@@ -74,13 +77,21 @@ impl Llama3Model {
         let mut x = embeddings;
         for layer_weights in &weights.layers {
             x = self.decomposer.decompose_transformer_layer(
-                builder, x, layer_weights, batch_size, seq_len,
+                builder,
+                x,
+                layer_weights,
+                batch_size,
+                seq_len,
             )?;
         }
 
         // 3. Final RMS normalization
         x = self.decomposer.decompose_rms_norm(
-            builder, x, weights.final_norm, batch_size, seq_len,
+            builder,
+            x,
+            weights.final_norm,
+            batch_size,
+            seq_len,
         )?;
 
         // 4. LM head projection
@@ -102,7 +113,8 @@ impl Llama3Model {
             },
             vec![x, weights.lm_head],
             vec![logits],
-            (2 * batch_size * seq_len * self.metadata.hidden_size * self.metadata.vocab_size) as u64,
+            (2 * batch_size * seq_len * self.metadata.hidden_size * self.metadata.vocab_size)
+                as u64,
         )?;
 
         Ok(logits)
@@ -149,12 +161,10 @@ impl Llama3Model {
             vec![self.metadata.hidden_size, self.metadata.hidden_size],
             DataType::F32,
         );
-        let kv_hidden = self.metadata.num_kv_heads
-            * (self.metadata.hidden_size / self.metadata.num_heads);
-        let k_weight_shape = TensorShape::new(
-            vec![self.metadata.hidden_size, kv_hidden],
-            DataType::F32,
-        );
+        let kv_hidden =
+            self.metadata.num_kv_heads * (self.metadata.hidden_size / self.metadata.num_heads);
+        let k_weight_shape =
+            TensorShape::new(vec![self.metadata.hidden_size, kv_hidden], DataType::F32);
         let v_weight_shape = k_weight_shape.clone();
         let o_weight_shape = q_weight_shape.clone();
         let mlp_norm_shape = attn_norm_shape.clone();
@@ -232,8 +242,9 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-tie_word_embeddings: false,
-eos_token_id: None,        };
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        };
 
         let model = Llama3Model::new(metadata);
         let mut builder = GraphBuilder::new();

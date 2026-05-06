@@ -37,7 +37,10 @@ impl StarCoderModel {
     /// Create a new StarCoder model decomposer
     pub fn new(metadata: ModelMetadata) -> Self {
         let decomposer = StarCoderDecomposer::new(metadata.clone());
-        Self { metadata, decomposer }
+        Self {
+            metadata,
+            decomposer,
+        }
     }
 
     /// Get metadata
@@ -83,14 +86,22 @@ impl StarCoderModel {
         let mut x = embeddings;
         for layer_weights in &weights.layers {
             x = self.decomposer.decompose_transformer_layer(
-                builder, x, layer_weights, batch_size, seq_len,
+                builder,
+                x,
+                layer_weights,
+                batch_size,
+                seq_len,
             )?;
         }
 
         // 5. Final layer normalization
         x = self.decomposer.decompose_layer_norm(
-            builder, x, weights.final_norm_weight, weights.final_norm_bias,
-            batch_size, seq_len,
+            builder,
+            x,
+            weights.final_norm_weight,
+            weights.final_norm_bias,
+            batch_size,
+            seq_len,
         )?;
 
         // 6. LM head projection
@@ -144,16 +155,22 @@ impl StarCoderModel {
             layers.push(StarCoderLayerWeights {
                 ln_1_weight: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
                 ln_1_bias: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-                c_attn_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, qkv_out], DataType::F32)),
+                c_attn_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, qkv_out], DataType::F32)),
                 c_attn_bias: builder.alloc_tensor(TensorShape::new(vec![qkv_out], DataType::F32)),
-                c_proj_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
+                c_proj_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
                 c_proj_bias: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
                 ln_2_weight: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
                 ln_2_bias: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-                c_fc_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
-                c_fc_bias: builder.alloc_tensor(TensorShape::new(vec![intermediate], DataType::F32)),
-                mlp_c_proj_weight: builder.alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
-                mlp_c_proj_bias: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
+                c_fc_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
+                c_fc_bias: builder
+                    .alloc_tensor(TensorShape::new(vec![intermediate], DataType::F32)),
+                mlp_c_proj_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
+                mlp_c_proj_bias: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
             });
         }
 
@@ -233,8 +250,9 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-tie_word_embeddings: false,
-eos_token_id: None,        };
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        };
 
         let model = StarCoderModel::new(metadata);
         let mut builder = GraphBuilder::new();

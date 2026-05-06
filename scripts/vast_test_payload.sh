@@ -9,14 +9,23 @@
 #   export GPU_TIER="4090"   # 4090 | a100 | h100
 #   export MODELS="TinyLlama/TinyLlama-1.1B-Chat-v1.0 microsoft/Phi-3-mini-4k-instruct"
 #   ./vast_test_payload.sh
+#
+# Cleanup:
+#   This script kills all servers, uploads results, and optionally destroys the
+#   Vast.ai instance on exit (set DESTROY_ON_EXIT=1). It also writes a version
+#   manifest so results can be correlated with exact software versions.
 
 set -euo pipefail
 
 RUN_ID="${RUN_ID:-$(date +%Y%m%d-%H%M%S)-${GPU_TIER:-unknown}}"
 GPU_TIER="${GPU_TIER:-4090}"
+DESTROY_ON_EXIT="${DESTROY_ON_EXIT:-0}"
+INSTANCE_ID="${INSTANCE_ID:-}"
 RESULTS_DIR="/tmp/results/${RUN_ID}"
 TRACES_DIR="/tmp/traces/${RUN_ID}"
 LOG_DIR="/tmp/logs/${RUN_ID}"
+VERSION_FILE="${RESULTS_DIR}/versions.json"
+export VERSION_FILE
 SNAPSHOT_DIR="./snapshots"
 MODELS_DIR="./models"
 CORPUS_DIR="./benchmark-corpus"
@@ -28,6 +37,40 @@ echo "Models:   ${MODELS}"
 echo ""
 
 mkdir -p "${RESULTS_DIR}" "${TRACES_DIR}" "${LOG_DIR}"
+
+# ---------------------------------------------------------------------------
+# Cleanup on exit
+# ---------------------------------------------------------------------------
+cleanup() {
+    local rc=$?
+    echo ""
+    echo "=== Cleanup (exit code: ${rc}) ==="
+
+    # Kill any remaining inference servers
+    for port in 8000 8001 8002 8003; do
+        kill_server "${port}" || true
+    done
+
+    # Upload whatever we have so far
+    upload || true
+
+    # Write version manifest
+    capture_versions || true
+
+    # Clean up local instance storage to avoid leaving model weights / traces behind
+    echo "Removing instance-side data..."
+    rm -rf "./models" "./snapshots" "./venvs" "./benchmark-corpus" ./rullur ./rullur-* 2>/dev/null || true
+
+    # Optionally destroy the Vast.ai instance
+    if [[ "${DESTROY_ON_EXIT}" == "1" && -n "${INSTANCE_ID}" ]]; then
+        echo "Destroying Vast.ai instance ${INSTANCE_ID}..."
+        python ./scripts/vast_cleanup.py destroy --instance-id "${INSTANCE_ID}" --force || true
+    fi
+
+    echo "=== Cleanup complete ==="
+}
+
+trap cleanup EXIT INT TERM
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -52,6 +95,85 @@ kill_server() {
         kill "${pid}" 2>/dev/null || true
         sleep 2
     fi
+}
+
+# ---------------------------------------------------------------------------
+# Version capture
+# ---------------------------------------------------------------------------
+capture_versions() {
+    echo "--- Capturing software versions ---"
+    local rullur_sha="unknown"
+    if command -v ./rullur &> /dev/null; then
+        rullur_sha=$(./rullur --version 2>/dev/null | grep -oE '[a-f0-9]{7,}' | head -1 || echo "unknown")
+    fi
+
+    local vllm_version="not_installed"
+    if [[ -d "./venvs/vllm" ]]; then
+        vllm_version=$(uv run --python ./venvs/vllm/bin/python -c "import vllm; print(vllm.__version__)" 2>/dev/null || echo "unknown")
+    fi
+
+    local sglang_version="not_installed"
+    if [[ -d "./venvs/sglang" ]]; then
+        sglang_version=$(uv run --python ./venvs/sglang/bin/python -c "import sglang; print(sglang.__version__)" 2>/dev/null || echo "unknown")
+    fi
+
+    local max_version="not_installed"
+    if [[ -d "./venvs/max" ]]; then
+        max_version=$(uv run --python ./venvs/max/bin/python -c "import modularmagic; print(modularmagic.__version__)" 2>/dev/null || echo "unknown")
+    fi
+
+    local nvcc_version="unknown"
+    if command -v nvcc &> /dev/null; then
+        nvcc_version=$(nvcc --version | grep "release" | sed 's/.*release //' | sed 's/,.*//' || echo "unknown")
+    fi
+
+    local driver_version="unknown"
+    if command -v nvidia-smi &> /dev/null; then
+        driver_version=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1 | tr -d ' ' || echo "unknown")
+    fi
+
+    local python_version
+    python_version=$(python3 --version 2>/dev/null || echo "unknown")
+
+    cat > "${VERSION_FILE}" <<EOF
+{
+  "run_id": "${RUN_ID}",
+  "gpu_tier": "${GPU_TIER}",
+  "instance_id": "${INSTANCE_ID}",
+  "timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+  "rullur_sha": "${rullur_sha}",
+  "vllm_version": "${vllm_version}",
+  "sglang_version": "${sglang_version}",
+  "max_version": "${max_version}",
+  "nvcc_version": "${nvcc_version}",
+  "driver_version": "${driver_version}",
+  "python_version": "${python_version}",
+  "cuda_visible_devices": "${CUDA_VISIBLE_DEVICES:-not_set}"
+}
+EOF
+    echo "Versions written to ${VERSION_FILE}"
+}
+
+# ---------------------------------------------------------------------------
+# Resume support — skip completed cells
+# ---------------------------------------------------------------------------
+SKIP_ENGINES="${SKIP_ENGINES:-}"
+
+should_skip() {
+    local model="$1"
+    local engine="$2"
+    if [[ -z "${SKIP_ENGINES}" ]]; then
+        return 1
+    fi
+    local key="${model}:${engine}"
+    # SKIP_ENGINES is a space-separated list of "model:engine" pairs
+    for skip in ${SKIP_ENGINES}; do
+        if [[ "${skip}" == "${key}" ]]; then
+            echo "[skip] ${key} already completed"
+            return 0
+        fi
+    done
+    return 1
 }
 
 # ---------------------------------------------------------------------------
@@ -83,100 +205,108 @@ run_grid() {
         echo "========== Model: ${model} =========="
 
         # -------- Rullur --------
-        echo "--- Rullur ---"
-        kill_server 8000
-        local rullur_config="/tmp/rullur_${safe_model}.toml"
-        python ./scripts/generate_model_config.py \
-            --model-path "${MODELS_DIR}/${model}" \
-            --backend cuda --port 8000 \
-            --output "${rullur_config}"
-        RULLUR_NVTX=1 RULLUR_LOG=debug \
-            ./rullur serve --config "${rullur_config}" \
-            > "${LOG_DIR}/${safe_model}_rullur.log" 2>&1 &
-        if wait_for_server 8000; then
-            python ./scripts/bench_runner.py \
-                --engine rullur --model "${model}" --base-url http://localhost:8000 \
-                --suite synthetic,sharegpt \
-                --corpus "${CORPUS_DIR}" \
-                --output "${RESULTS_DIR}/${safe_model}_rullur.json" \
-                --trace "${TRACES_DIR}/${safe_model}_rullur_requests.jsonl"
-
-            python ./scripts/eval_runner.py \
-                --engine rullur --model "${model}" --base-url http://localhost:8000 \
-                --suite correctness \
-                --corpus "${CORPUS_DIR}" \
-                --output "${RESULTS_DIR}/${safe_model}_rullur_correct.json"
-
+        if ! should_skip "${model}" "rullur"; then
+            echo "--- Rullur ---"
             kill_server 8000
-        else
-            echo "Rullur server failed to start for ${model}"
-            echo '{"error": "server_failed"}' > "${RESULTS_DIR}/${safe_model}_rullur.json"
+            local rullur_config="/tmp/rullur_${safe_model}.toml"
+            python ./scripts/generate_model_config.py \
+                --model-path "${MODELS_DIR}/${model}" \
+                --backend cuda --port 8000 \
+                --output "${rullur_config}"
+            RULLUR_NVTX=1 RULLUR_LOG=debug \
+                ./rullur serve --config "${rullur_config}" \
+                > "${LOG_DIR}/${safe_model}_rullur.log" 2>&1 &
+            if wait_for_server 8000; then
+                python ./scripts/bench_runner.py \
+                    --engine rullur --model "${model}" --base-url http://localhost:8000 \
+                    --suite synthetic,sharegpt \
+                    --corpus "${CORPUS_DIR}" \
+                    --output "${RESULTS_DIR}/${safe_model}_rullur.json" \
+                    --trace "${TRACES_DIR}/${safe_model}_rullur_requests.jsonl"
+
+                python ./scripts/eval_runner.py \
+                    --engine rullur --model "${model}" --base-url http://localhost:8000 \
+                    --suite correctness \
+                    --corpus "${CORPUS_DIR}" \
+                    --output "${RESULTS_DIR}/${safe_model}_rullur_correct.json"
+
+                kill_server 8000
+            else
+                echo "Rullur server failed to start for ${model}"
+                echo '{"error": "server_failed"}' > "${RESULTS_DIR}/${safe_model}_rullur.json"
+            fi
         fi
 
         # -------- vLLM --------
-        echo "--- vLLM ---"
-        kill_server 8001
-        if [[ -d "./venvs/vllm" ]]; then
-            uv run --python ./venvs/vllm/bin/python -m vllm.entrypoints.openai.api_server \
-                --model "${MODELS_DIR}/${model}" --port 8001 \
-                > "${LOG_DIR}/${safe_model}_vllm.log" 2>&1 &
-            if wait_for_server 8001; then
-                python ./scripts/bench_runner.py \
-                    --engine vllm --model "${model}" --base-url http://localhost:8001 \
-                    --suite synthetic,sharegpt \
-                    --corpus "${CORPUS_DIR}" \
-                    --output "${RESULTS_DIR}/${safe_model}_vllm.json" \
-                    --trace "${TRACES_DIR}/${safe_model}_vllm_requests.jsonl"
-                kill_server 8001
+        if ! should_skip "${model}" "vllm"; then
+            echo "--- vLLM ---"
+            kill_server 8001
+            if [[ -d "./venvs/vllm" ]]; then
+                uv run --python ./venvs/vllm/bin/python -m vllm.entrypoints.openai.api_server \
+                    --model "${MODELS_DIR}/${model}" --port 8001 \
+                    > "${LOG_DIR}/${safe_model}_vllm.log" 2>&1 &
+                if wait_for_server 8001; then
+                    python ./scripts/bench_runner.py \
+                        --engine vllm --model "${model}" --base-url http://localhost:8001 \
+                        --suite synthetic,sharegpt \
+                        --corpus "${CORPUS_DIR}" \
+                        --output "${RESULTS_DIR}/${safe_model}_vllm.json" \
+                        --trace "${TRACES_DIR}/${safe_model}_vllm_requests.jsonl"
+                    kill_server 8001
+                else
+                    echo "vLLM server failed for ${model}"
+                fi
             else
-                echo "vLLM server failed for ${model}"
+                echo "vLLM venv not found; skipping"
             fi
-        else
-            echo "vLLM venv not found; skipping"
         fi
 
         # -------- SGLang --------
-        echo "--- SGLang ---"
-        kill_server 8002
-        if [[ -d "./venvs/sglang" ]]; then
-            uv run --python ./venvs/sglang/bin/python -m sglang.launch_server \
-                --model "${MODELS_DIR}/${model}" --port 8002 \
-                > "${LOG_DIR}/${safe_model}_sglang.log" 2>&1 &
-            if wait_for_server 8002; then
-                python ./scripts/bench_runner.py \
-                    --engine sglang --model "${model}" --base-url http://localhost:8002 \
-                    --suite synthetic,sharegpt \
-                    --corpus "${CORPUS_DIR}" \
-                    --output "${RESULTS_DIR}/${safe_model}_sglang.json" \
-                    --trace "${TRACES_DIR}/${safe_model}_sglang_requests.jsonl"
-                kill_server 8002
+        if ! should_skip "${model}" "sglang"; then
+            echo "--- SGLang ---"
+            kill_server 8002
+            if [[ -d "./venvs/sglang" ]]; then
+                uv run --python ./venvs/sglang/bin/python -m sglang.launch_server \
+                    --model "${MODELS_DIR}/${model}" --port 8002 \
+                    > "${LOG_DIR}/${safe_model}_sglang.log" 2>&1 &
+                if wait_for_server 8002; then
+                    python ./scripts/bench_runner.py \
+                        --engine sglang --model "${model}" --base-url http://localhost:8002 \
+                        --suite synthetic,sharegpt \
+                        --corpus "${CORPUS_DIR}" \
+                        --output "${RESULTS_DIR}/${safe_model}_sglang.json" \
+                        --trace "${TRACES_DIR}/${safe_model}_sglang_requests.jsonl"
+                    kill_server 8002
+                else
+                    echo "SGLang server failed for ${model}"
+                fi
             else
-                echo "SGLang server failed for ${model}"
+                echo "SGLang venv not found; skipping"
             fi
-        else
-            echo "SGLang venv not found; skipping"
         fi
 
         # -------- MAX --------
-        echo "--- MAX ---"
-        kill_server 8003
-        if [[ -d "./venvs/max" ]]; then
-            uv run --python ./venvs/max/bin/python -m modularmagic.serve \
-                --model "${MODELS_DIR}/${model}" --port 8003 \
-                > "${LOG_DIR}/${safe_model}_max.log" 2>&1 &
-            if wait_for_server 8003; then
-                python ./scripts/bench_runner.py \
-                    --engine max --model "${model}" --base-url http://localhost:8003 \
-                    --suite synthetic,sharegpt \
-                    --corpus "${CORPUS_DIR}" \
-                    --output "${RESULTS_DIR}/${safe_model}_max.json" \
-                    --trace "${TRACES_DIR}/${safe_model}_max_requests.jsonl"
-                kill_server 8003
+        if ! should_skip "${model}" "max"; then
+            echo "--- MAX ---"
+            kill_server 8003
+            if [[ -d "./venvs/max" ]]; then
+                uv run --python ./venvs/max/bin/python -m modularmagic.serve \
+                    --model "${MODELS_DIR}/${model}" --port 8003 \
+                    > "${LOG_DIR}/${safe_model}_max.log" 2>&1 &
+                if wait_for_server 8003; then
+                    python ./scripts/bench_runner.py \
+                        --engine max --model "${model}" --base-url http://localhost:8003 \
+                        --suite synthetic,sharegpt \
+                        --corpus "${CORPUS_DIR}" \
+                        --output "${RESULTS_DIR}/${safe_model}_max.json" \
+                        --trace "${TRACES_DIR}/${safe_model}_max_requests.jsonl"
+                    kill_server 8003
+                else
+                    echo "MAX server failed for ${model}"
+                fi
             else
-                echo "MAX server failed for ${model}"
+                echo "MAX venv not found; skipping"
             fi
-        else
-            echo "MAX venv not found; skipping"
         fi
     done
 }
@@ -187,6 +317,11 @@ run_grid() {
 upload() {
     echo "--- Upload results ---"
     if command -v rclone &> /dev/null; then
+        # Ensure version manifest exists before upload
+        if [[ ! -f "${VERSION_FILE}" ]]; then
+            capture_versions || true
+        fi
+
         local rclone_conf="/tmp/rclone_hetzner_payload.conf"
         cat > "${rclone_conf}" <<EOF
 [hetzner]

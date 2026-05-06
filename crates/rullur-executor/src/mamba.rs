@@ -226,9 +226,7 @@ mod tests {
         let D = vec![0.0f32; 2];
         let mut y = vec![0.0f32; 1 * 4 * 2];
 
-        selective_scan(&config, &x, &delta, &A, &B, &C, &D, &mut y,
-        )
-        .unwrap();
+        selective_scan(&config, &x, &delta, &A, &B, &C, &D, &mut y).unwrap();
 
         // y should not be all zeros
         assert!(y.iter().any(|&v| v != 0.0));
@@ -251,9 +249,7 @@ mod tests {
         let D = vec![1.0f32; 2]; // Skip connection
         let mut y = vec![0.0f32; 4];
 
-        selective_scan(&config, &x, &delta, &A, &B, &C, &D, &mut y,
-        )
-        .unwrap();
+        selective_scan(&config, &x, &delta, &A, &B, &C, &D, &mut y).unwrap();
 
         // With D=1, y should include x directly
         assert!(y.iter().any(|&v| v > 1.0));
@@ -274,9 +270,7 @@ mod tests {
         let mut A_bar = vec![0.0f32; 1 * 2 * 2 * 2];
         let mut B_bar = vec![0.0f32; 1 * 2 * 2 * 2];
 
-        discretize_delta(&config, &A, &B, &delta, &mut A_bar, &mut B_bar,
-        )
-        .unwrap();
+        discretize_delta(&config, &A, &B, &delta, &mut A_bar, &mut B_bar).unwrap();
 
         // A_bar should be exp(delta * A) = exp(0.1 * -0.5) = exp(-0.05) ≈ 0.951
         assert!((A_bar[0] - 0.951).abs() < 0.01);
@@ -301,10 +295,6 @@ mod tests {
         let D = vec![];
         let mut y = vec![0.0f32; 4];
 
-        assert!(
-            selective_scan(&config, &x, &delta, &A, &B, &C, &D, &mut y,
-            )
-            .is_err()
-        );
+        assert!(selective_scan(&config, &x, &delta, &A, &B, &C, &D, &mut y,).is_err());
     }
 }

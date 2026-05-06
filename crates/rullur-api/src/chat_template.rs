@@ -39,7 +39,10 @@ impl ChatTemplateType {
     pub fn from_model_name(name: &str) -> Option<Self> {
         let name_lower = name.to_lowercase();
 
-        if name_lower.contains("llama-3") || name_lower.contains("llama3") || name_lower.contains("llama-3.1") {
+        if name_lower.contains("llama-3")
+            || name_lower.contains("llama3")
+            || name_lower.contains("llama-3.1")
+        {
             Some(Self::Llama3)
         } else if name_lower.contains("llama-2") || name_lower.contains("llama2") {
             Some(Self::Llama2)

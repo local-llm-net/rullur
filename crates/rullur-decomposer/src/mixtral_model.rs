@@ -78,9 +78,13 @@ impl MixtralModel {
         }
 
         // 3. Final RMS normalization
-        x = self
-            .decomposer
-            .decompose_rms_norm(builder, x, weights.final_norm, batch_size, seq_len)?;
+        x = self.decomposer.decompose_rms_norm(
+            builder,
+            x,
+            weights.final_norm,
+            batch_size,
+            seq_len,
+        )?;
 
         // 4. LM head projection
         let lm_head_output_shape = TensorShape::new(
@@ -152,8 +156,7 @@ impl MixtralModel {
     ) -> MixtralLayerWeights {
         let hidden = self.metadata.hidden_size;
         let intermediate = self.metadata.intermediate_size;
-        let kv_hidden =
-            self.metadata.num_kv_heads * (hidden / self.metadata.num_heads);
+        let kv_hidden = self.metadata.num_kv_heads * (hidden / self.metadata.num_heads);
 
         // Attention weights
         let attn_norm_shape = TensorShape::new(vec![hidden], DataType::F32);

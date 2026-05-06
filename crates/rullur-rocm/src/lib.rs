@@ -34,9 +34,9 @@ pub mod hip_context;
 pub mod new_ops;
 
 #[cfg(feature = "rocm")]
-pub mod buffer;
-#[cfg(feature = "rocm")]
 pub mod backend;
+#[cfg(feature = "rocm")]
+pub mod buffer;
 
 // Hardware-specific accelerations
 pub mod matrix_cores;
@@ -56,7 +56,7 @@ pub use new_ops::{
 
 // Backend exports
 #[cfg(feature = "rocm")]
-pub use backend::{RocmBackend, RocmError, check_hip_error};
+pub use backend::{check_hip_error, RocmBackend, RocmError};
 #[cfg(feature = "rocm")]
 pub use buffer::HipBuffer;
 
@@ -66,9 +66,7 @@ pub use new_ops::{HipOpError, HipOpResult};
 
 // Matrix Core exports
 #[cfg(feature = "rocm")]
-pub use matrix_cores::{
-    MfmaCapability, MfmaGemm, MfmaGemmBiasGelu, init_matrix_cores,
-};
+pub use matrix_cores::{init_matrix_cores, MfmaCapability, MfmaGemm, MfmaGemmBiasGelu};
 
 // When rocm is disabled, export non-FFI types
 #[cfg(not(feature = "rocm"))]

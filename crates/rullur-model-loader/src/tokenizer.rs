@@ -18,9 +18,9 @@ impl LlamaTokenizer {
     pub fn from_pretrained<P: AsRef<Path>>(_path: P) -> Result<Self> {
         // Llama-2 special tokens
         Ok(Self {
-            bos_token_id: 1,  // <s>
-            eos_token_id: 2,  // </s>
-            pad_token_id: 0,  // <unk>
+            bos_token_id: 1, // <s>
+            eos_token_id: 2, // </s>
+            pad_token_id: 0, // <unk>
         })
     }
 

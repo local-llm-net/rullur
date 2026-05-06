@@ -78,11 +78,31 @@ impl GemmMetal {
         let n_u32 = n as u32;
         let k_u32 = k as u32;
 
-        encoder.set_bytes(3, std::mem::size_of::<u32>() as u64, &m_u32 as *const u32 as *const _);
-        encoder.set_bytes(4, std::mem::size_of::<u32>() as u64, &n_u32 as *const u32 as *const _);
-        encoder.set_bytes(5, std::mem::size_of::<u32>() as u64, &k_u32 as *const u32 as *const _);
-        encoder.set_bytes(6, std::mem::size_of::<f32>() as u64, &alpha as *const f32 as *const _);
-        encoder.set_bytes(7, std::mem::size_of::<f32>() as u64, &beta as *const f32 as *const _);
+        encoder.set_bytes(
+            3,
+            std::mem::size_of::<u32>() as u64,
+            &m_u32 as *const u32 as *const _,
+        );
+        encoder.set_bytes(
+            4,
+            std::mem::size_of::<u32>() as u64,
+            &n_u32 as *const u32 as *const _,
+        );
+        encoder.set_bytes(
+            5,
+            std::mem::size_of::<u32>() as u64,
+            &k_u32 as *const u32 as *const _,
+        );
+        encoder.set_bytes(
+            6,
+            std::mem::size_of::<f32>() as u64,
+            &alpha as *const f32 as *const _,
+        );
+        encoder.set_bytes(
+            7,
+            std::mem::size_of::<f32>() as u64,
+            &beta as *const f32 as *const _,
+        );
 
         if self.use_tiled {
             // Tiled version: dispatch threadgroups

@@ -1,11 +1,11 @@
 //! Writer for creating .rullur files
 
-use std::fs::File;
-use std::io::{Write, Seek, SeekFrom};
-use std::path::Path;
 use crate::format::*;
-use crate::{Result, Error};
+use crate::{Error, Result};
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Seek, SeekFrom, Write};
+use std::path::Path;
 
 /// Writer for creating .rullur files
 pub struct RullurWriter {
@@ -24,7 +24,10 @@ impl RullurWriter {
     }
 
     /// Create writer with estimated tensor count for optimal header reservation
-    pub fn with_estimated_tensors<P: AsRef<Path>>(path: P, estimated_tensors: usize) -> Result<Self> {
+    pub fn with_estimated_tensors<P: AsRef<Path>>(
+        path: P,
+        estimated_tensors: usize,
+    ) -> Result<Self> {
         let mut file = File::create(path)?;
 
         // Estimate header size based on tensor count
@@ -35,7 +38,8 @@ impl RullurWriter {
         let estimated_header = ((20 + estimated_tensors * 216) as f64 * 1.25) as u64;
 
         // Align to TENSOR_ALIGNMENT
-        let header_reserve = estimated_header + calculate_padding(estimated_header, TENSOR_ALIGNMENT);
+        let header_reserve =
+            estimated_header + calculate_padding(estimated_header, TENSOR_ALIGNMENT);
 
         // Reserve space for header
         file.write_all(&vec![0u8; header_reserve as usize])?;
@@ -116,9 +120,9 @@ impl RullurWriter {
 
     /// Finalize and write the archive
     pub fn finalize(mut self) -> Result<WriteStats> {
-        let metadata = self.metadata.ok_or_else(|| {
-            Error::Other("Metadata not set".to_string())
-        })?;
+        let metadata = self
+            .metadata
+            .ok_or_else(|| Error::Other("Metadata not set".to_string()))?;
 
         // Build tensor index
         let mut tensor_index = HashMap::new();
@@ -134,14 +138,17 @@ impl RullurWriter {
         };
 
         // Serialize archive
-        let archive_bytes = rkyv::to_bytes::<_, 256>(&archive)
-            .map_err(|e| Error::Serialization(e.to_string()))?;
+        let archive_bytes =
+            rkyv::to_bytes::<_, 256>(&archive).map_err(|e| Error::Serialization(e.to_string()))?;
         let archive_size = archive_bytes.len() as u64;
 
         // Calculate header components
         let base_header_size = 8 + 4 + 8; // magic + version + archive_size
         let align_padding = calculate_padding(base_header_size, 8);
-        let header_padding = calculate_padding(base_header_size + align_padding + archive_size, TENSOR_ALIGNMENT);
+        let header_padding = calculate_padding(
+            base_header_size + align_padding + archive_size,
+            TENSOR_ALIGNMENT,
+        );
         let actual_header_size = base_header_size + align_padding + archive_size + header_padding;
 
         // Check if our estimate was good
@@ -247,7 +254,9 @@ mod tests {
         writer.set_metadata(metadata).unwrap();
 
         let data = vec![0u8; 40]; // 10 floats
-        writer.add_tensor("test_tensor", &data, &[10], DataType::F32).unwrap();
+        writer
+            .add_tensor("test_tensor", &data, &[10], DataType::F32)
+            .unwrap();
 
         let stats = writer.finalize().unwrap();
         assert_eq!(stats.total_tensors, 1);

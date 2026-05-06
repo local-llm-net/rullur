@@ -36,13 +36,19 @@ impl InternVLModel {
     /// Create a new InternVL model
     pub fn new(metadata: ModelMetadata) -> Self {
         let decomposer = InternVLDecomposer::new(metadata.clone());
-        Self { metadata, decomposer }
+        Self {
+            metadata,
+            decomposer,
+        }
     }
 
     /// Create with custom config
     pub fn with_config(metadata: ModelMetadata, config: InternVLConfig) -> Self {
         let decomposer = InternVLDecomposer::with_config(metadata.clone(), config);
-        Self { metadata, decomposer }
+        Self {
+            metadata,
+            decomposer,
+        }
     }
 
     /// Get metadata
@@ -74,18 +80,30 @@ impl InternVLModel {
                 vec![1, num_patches + 1, vision_hidden],
                 DataType::F32,
             )),
-            cls_token: builder.alloc_tensor(TensorShape::new(
-                vec![1, 1, vision_hidden],
-                DataType::F32,
-            )),
+            cls_token: builder
+                .alloc_tensor(TensorShape::new(vec![1, 1, vision_hidden], DataType::F32)),
             layers: (0..config.num_vision_layers)
                 .map(|_| InternVLVisionLayerWeights {
-                    norm1: builder.alloc_tensor(TensorShape::new(vec![vision_hidden], DataType::F32)),
-                    qkv: builder.alloc_tensor(TensorShape::new(vec![vision_hidden, 3 * vision_hidden], DataType::F32)),
-                    proj: builder.alloc_tensor(TensorShape::new(vec![vision_hidden, vision_hidden], DataType::F32)),
-                    norm2: builder.alloc_tensor(TensorShape::new(vec![vision_hidden], DataType::F32)),
-                    fc1: builder.alloc_tensor(TensorShape::new(vec![vision_hidden, vision_intermediate], DataType::F32)),
-                    fc2: builder.alloc_tensor(TensorShape::new(vec![vision_intermediate, vision_hidden], DataType::F32)),
+                    norm1: builder
+                        .alloc_tensor(TensorShape::new(vec![vision_hidden], DataType::F32)),
+                    qkv: builder.alloc_tensor(TensorShape::new(
+                        vec![vision_hidden, 3 * vision_hidden],
+                        DataType::F32,
+                    )),
+                    proj: builder.alloc_tensor(TensorShape::new(
+                        vec![vision_hidden, vision_hidden],
+                        DataType::F32,
+                    )),
+                    norm2: builder
+                        .alloc_tensor(TensorShape::new(vec![vision_hidden], DataType::F32)),
+                    fc1: builder.alloc_tensor(TensorShape::new(
+                        vec![vision_hidden, vision_intermediate],
+                        DataType::F32,
+                    )),
+                    fc2: builder.alloc_tensor(TensorShape::new(
+                        vec![vision_intermediate, vision_hidden],
+                        DataType::F32,
+                    )),
                 })
                 .collect(),
             norm: builder.alloc_tensor(TensorShape::new(vec![vision_hidden], DataType::F32)),
@@ -93,9 +111,15 @@ impl InternVLModel {
 
         // Projector weights
         let projector = InternVLProjectorWeights {
-            linear1_weight: builder.alloc_tensor(TensorShape::new(vec![vision_hidden, llm_hidden], DataType::F32)),
+            linear1_weight: builder.alloc_tensor(TensorShape::new(
+                vec![vision_hidden, llm_hidden],
+                DataType::F32,
+            )),
             linear1_bias: builder.alloc_tensor(TensorShape::new(vec![llm_hidden], DataType::F32)),
-            linear2_weight: builder.alloc_tensor(TensorShape::new(vec![llm_hidden, llm_hidden], DataType::F32)),
+            linear2_weight: builder.alloc_tensor(TensorShape::new(
+                vec![llm_hidden, llm_hidden],
+                DataType::F32,
+            )),
             linear2_bias: builder.alloc_tensor(TensorShape::new(vec![llm_hidden], DataType::F32)),
         };
 
@@ -109,15 +133,34 @@ impl InternVLModel {
             .map(|_| {
                 let kv_hidden = config.llm_kv_heads * (llm_hidden / config.llm_heads);
                 InternVLLLMLayerWeights {
-                    input_layernorm: builder.alloc_tensor(TensorShape::new(vec![llm_hidden], DataType::F32)),
-                    q_proj: builder.alloc_tensor(TensorShape::new(vec![llm_hidden, llm_hidden], DataType::F32)),
-                    k_proj: builder.alloc_tensor(TensorShape::new(vec![llm_hidden, kv_hidden], DataType::F32)),
-                    v_proj: builder.alloc_tensor(TensorShape::new(vec![llm_hidden, kv_hidden], DataType::F32)),
-                    o_proj: builder.alloc_tensor(TensorShape::new(vec![llm_hidden, llm_hidden], DataType::F32)),
-                    post_attention_layernorm: builder.alloc_tensor(TensorShape::new(vec![llm_hidden], DataType::F32)),
-                    gate_proj: builder.alloc_tensor(TensorShape::new(vec![llm_hidden, llm_intermediate], DataType::F32)),
-                    up_proj: builder.alloc_tensor(TensorShape::new(vec![llm_hidden, llm_intermediate], DataType::F32)),
-                    down_proj: builder.alloc_tensor(TensorShape::new(vec![llm_intermediate, llm_hidden], DataType::F32)),
+                    input_layernorm: builder
+                        .alloc_tensor(TensorShape::new(vec![llm_hidden], DataType::F32)),
+                    q_proj: builder.alloc_tensor(TensorShape::new(
+                        vec![llm_hidden, llm_hidden],
+                        DataType::F32,
+                    )),
+                    k_proj: builder
+                        .alloc_tensor(TensorShape::new(vec![llm_hidden, kv_hidden], DataType::F32)),
+                    v_proj: builder
+                        .alloc_tensor(TensorShape::new(vec![llm_hidden, kv_hidden], DataType::F32)),
+                    o_proj: builder.alloc_tensor(TensorShape::new(
+                        vec![llm_hidden, llm_hidden],
+                        DataType::F32,
+                    )),
+                    post_attention_layernorm: builder
+                        .alloc_tensor(TensorShape::new(vec![llm_hidden], DataType::F32)),
+                    gate_proj: builder.alloc_tensor(TensorShape::new(
+                        vec![llm_hidden, llm_intermediate],
+                        DataType::F32,
+                    )),
+                    up_proj: builder.alloc_tensor(TensorShape::new(
+                        vec![llm_hidden, llm_intermediate],
+                        DataType::F32,
+                    )),
+                    down_proj: builder.alloc_tensor(TensorShape::new(
+                        vec![llm_intermediate, llm_hidden],
+                        DataType::F32,
+                    )),
                 }
             })
             .collect();
@@ -209,8 +252,9 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-tie_word_embeddings: false,
-eos_token_id: None,        };
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        };
 
         let model = InternVLModel::new(metadata);
         let mut builder = GraphBuilder::new();

@@ -58,11 +58,7 @@ fn build_hip_kernels() {
 
     for kernel in kernels {
         let kernel_path = PathBuf::from(kernel);
-        let obj_name = kernel_path
-            .file_stem()
-            .unwrap()
-            .to_str()
-            .unwrap();
+        let obj_name = kernel_path.file_stem().unwrap().to_str().unwrap();
         let obj_path = out_dir.join(format!("{}.o", obj_name));
 
         println!("cargo:rerun-if-changed={}", kernel);
@@ -103,15 +99,16 @@ fn build_hip_kernels() {
         panic!("Failed to create static library");
     }
 
-    println!("cargo:warning=Successfully built ROCm kernels at {}", lib_path.display());
+    println!(
+        "cargo:warning=Successfully built ROCm kernels at {}",
+        lib_path.display()
+    );
 }
 
 #[cfg(feature = "rocm")]
 fn detect_gpu_architecture() -> Option<String> {
     // Try to detect AMD GPU architecture using rocminfo
-    let output = Command::new("rocminfo")
-        .output()
-        .ok()?;
+    let output = Command::new("rocminfo").output().ok()?;
 
     let stdout = String::from_utf8_lossy(&output.stdout);
 
@@ -147,11 +144,12 @@ fn detect_gpu_architecture() -> Option<String> {
     }
 
     if stdout.contains("MI300") {
-        return Some("gfx940".to_string() );
+        return Some("gfx940".to_string());
     }
 
     // Try environment variable
-    env::var("AMDGPU_TARGETS").ok()
+    env::var("AMDGPU_TARGETS")
+        .ok()
         .or_else(|| env::var("HIP_PLATFORM").ok())
 }
 

@@ -295,9 +295,25 @@ def main() -> None:
         ))
         results.append(result)
 
+    # Load version metadata if available
+    versions: dict[str, Any] = {}
+    versions_file = os.environ.get("VERSION_FILE", "")
+    if versions_file and os.path.exists(versions_file):
+        try:
+            with open(versions_file) as f:
+                versions = json.load(f)
+        except Exception:
+            pass
+
     os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)
+    output = {
+        "engine": args.engine,
+        "model": args.model,
+        "versions": versions,
+        "suites": results,
+    }
     with open(args.output, "w") as f:
-        json.dump({"engine": args.engine, "model": args.model, "suites": results}, f, indent=2)
+        json.dump(output, f, indent=2)
 
     print(f"Wrote results to {args.output}")
 

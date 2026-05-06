@@ -32,7 +32,10 @@ impl GptNeoXModel {
     /// Create a new GPT-NeoX model decomposer
     pub fn new(metadata: ModelMetadata, rotary_pct: f32) -> Self {
         let decomposer = GptNeoXDecomposer::new(metadata.clone(), rotary_pct);
-        Self { metadata, decomposer }
+        Self {
+            metadata,
+            decomposer,
+        }
     }
 
     /// Create a GPT-NeoX 20B model decomposer

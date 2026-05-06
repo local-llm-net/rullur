@@ -1,10 +1,10 @@
 //! Validate command implementation
 
-use std::path::PathBuf;
-use anyhow::{Result, Context};
+use anyhow::{Context, Result};
 use colored::Colorize;
-use rullur_format::MmapRullurReader;
 use indicatif::{ProgressBar, ProgressStyle};
+use rullur_format::MmapRullurReader;
+use std::path::PathBuf;
 
 pub fn run(file: PathBuf) -> Result<()> {
     println!();
@@ -15,14 +15,13 @@ pub fn run(file: PathBuf) -> Result<()> {
     pb.set_style(
         ProgressStyle::default_spinner()
             .template("{spinner:.green} {msg}")
-            .unwrap()
+            .unwrap(),
     );
     pb.enable_steady_tick(std::time::Duration::from_millis(100));
 
     // Open and validate
     pb.set_message("Opening file...");
-    let reader = MmapRullurReader::open(&file)
-        .context("Failed to open .rullur file")?;
+    let reader = MmapRullurReader::open(&file).context("Failed to open .rullur file")?;
 
     pb.set_message("Validating header...");
     let metadata = reader.metadata();
@@ -30,7 +29,11 @@ pub fn run(file: PathBuf) -> Result<()> {
 
     pb.set_message("Validating tensor index...");
     let tensor_count = reader.tensor_count();
-    println!("{} Tensor index validated ({} tensors)", "✓".green(), tensor_count);
+    println!(
+        "{} Tensor index validated ({} tensors)",
+        "✓".green(),
+        tensor_count
+    );
 
     // Validate each tensor's checksum
     pb.set_message(format!("Validating {} tensors...", tensor_count));
@@ -59,12 +62,24 @@ pub fn run(file: PathBuf) -> Result<()> {
         println!("{}", "✓ File validation passed!".green().bold());
         println!();
         println!("  {} {}", "Format version:".bold(), "1.0");
-        println!("  {} {}", "Architecture:".bold(), metadata.architecture.as_str());
+        println!(
+            "  {} {}",
+            "Architecture:".bold(),
+            metadata.architecture.as_str()
+        );
         println!("  {} {}", "Total tensors:".bold(), tensor_count);
-        println!("  {} {}", "Total size:".bold(), humansize::format_size(metadata.total_size as u64, humansize::BINARY));
+        println!(
+            "  {} {}",
+            "Total size:".bold(),
+            humansize::format_size(metadata.total_size as u64, humansize::BINARY)
+        );
         println!();
     } else {
-        println!("{} Validation failed with {} errors:", "✗".red(), errors.len());
+        println!(
+            "{} Validation failed with {} errors:",
+            "✗".red(),
+            errors.len()
+        );
         for error in errors {
             println!("  {} {}", "•".red(), error);
         }

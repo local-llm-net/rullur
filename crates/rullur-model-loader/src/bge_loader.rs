@@ -155,7 +155,10 @@ mod tests {
         let names = BgeWeightNames::new(12);
 
         assert_eq!(names.word_embeddings, "embeddings.word_embeddings.weight");
-        assert_eq!(names.position_embeddings, "embeddings.position_embeddings.weight");
+        assert_eq!(
+            names.position_embeddings,
+            "embeddings.position_embeddings.weight"
+        );
         assert_eq!(names.pooler_dense_weight, "pooler.dense.weight");
         assert_eq!(names.layers.len(), 12);
     }
@@ -164,9 +167,18 @@ mod tests {
     fn test_bge_layer_weight_names() {
         let layer = BgeLayerWeightNames::new(0);
 
-        assert_eq!(layer.query_weight, "encoder.layer.0.attention.self.query.weight");
-        assert_eq!(layer.key_weight, "encoder.layer.0.attention.self.key.weight");
-        assert_eq!(layer.intermediate_weight, "encoder.layer.0.intermediate.dense.weight");
+        assert_eq!(
+            layer.query_weight,
+            "encoder.layer.0.attention.self.query.weight"
+        );
+        assert_eq!(
+            layer.key_weight,
+            "encoder.layer.0.attention.self.key.weight"
+        );
+        assert_eq!(
+            layer.intermediate_weight,
+            "encoder.layer.0.intermediate.dense.weight"
+        );
     }
 
     #[test]

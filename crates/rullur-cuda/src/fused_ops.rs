@@ -6,14 +6,11 @@
 //! - FusedGemmBias: GEMM + bias addition
 
 use crate::ffi::{
-    fused_rmsnorm_gemm_fp16, fused_rmsnorm_gemm_fp32,
-    fused_qkv_full_fp16, fused_qkv_full_fp32,
-    fused_qkv_projection_bias_fp16, fused_qkv_projection_bias_fp32,
-    fused_qkv_projection_fp16, fused_qkv_projection_fp32,
-    gemm_bias_fp16, gemm_bias_fp32,
-    launch_rmsnorm_gemm_prepare_fp32,
-    launch_split_qkv_fp16, launch_split_qkv_fp32,
-    CublasHandleT, CudaStreamT,
+    fused_qkv_full_fp16, fused_qkv_full_fp32, fused_qkv_projection_bias_fp16,
+    fused_qkv_projection_bias_fp32, fused_qkv_projection_fp16, fused_qkv_projection_fp32,
+    fused_rmsnorm_gemm_fp16, fused_rmsnorm_gemm_fp32, gemm_bias_fp16, gemm_bias_fp32,
+    launch_rmsnorm_gemm_prepare_fp32, launch_split_qkv_fp16, launch_split_qkv_fp32, CublasHandleT,
+    CudaStreamT,
 };
 use crate::{CudaError, CudaResult};
 use rullur_core::DataType;

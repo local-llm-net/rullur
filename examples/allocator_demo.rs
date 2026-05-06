@@ -45,7 +45,7 @@ fn simulate_tensor_ops(num_ops: usize) -> std::time::Duration {
 
     let mut tensors = Vec::new();
     for _ in 0..num_ops {
-        tensors.push(vec![0f32; 4096]);  // Small tensor
+        tensors.push(vec![0f32; 4096]); // Small tensor
         tensors.push(vec![0f32; 16384]); // Medium tensor
         tensors.push(vec![0f32; 65536]); // Large tensor
     }

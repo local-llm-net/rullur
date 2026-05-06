@@ -3,9 +3,7 @@
 //! Provides counters, gauges, and histograms for request latency,
 //! token throughput, KV cache utilization, and GPU metrics.
 
-use prometheus::{
-    Counter, Encoder, Gauge, Histogram, HistogramOpts, Opts, Registry, TextEncoder,
-};
+use prometheus::{Counter, Encoder, Gauge, Histogram, HistogramOpts, Opts, Registry, TextEncoder};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -68,14 +66,18 @@ impl MetricsRegistry {
             "Number of requests currently running",
         ))
         .unwrap();
-        registry.register(Box::new(requests_running.clone())).unwrap();
+        registry
+            .register(Box::new(requests_running.clone()))
+            .unwrap();
 
         let requests_waiting = Gauge::with_opts(Opts::new(
             "rullur_requests_waiting",
             "Number of requests waiting in queue",
         ))
         .unwrap();
-        registry.register(Box::new(requests_waiting.clone())).unwrap();
+        registry
+            .register(Box::new(requests_waiting.clone()))
+            .unwrap();
 
         let tokens_generated_total = Counter::with_opts(Opts::new(
             "rullur_tokens_generated_total",
@@ -95,13 +97,15 @@ impl MetricsRegistry {
             .register(Box::new(prompt_tokens_total.clone()))
             .unwrap();
 
-        let request_latency_seconds = Histogram::with_opts(HistogramOpts::new(
-            "rullur_request_latency_seconds",
-            "Request latency in seconds",
+        let request_latency_seconds = Histogram::with_opts(
+            HistogramOpts::new(
+                "rullur_request_latency_seconds",
+                "Request latency in seconds",
+            )
+            .buckets(vec![
+                0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
+            ]),
         )
-        .buckets(vec![
-            0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
-        ]))
         .unwrap();
         registry
             .register(Box::new(request_latency_seconds.clone()))
@@ -112,7 +116,9 @@ impl MetricsRegistry {
             "GPU KV cache usage as a fraction (0.0 - 1.0)",
         ))
         .unwrap();
-        registry.register(Box::new(gpu_cache_usage.clone())).unwrap();
+        registry
+            .register(Box::new(gpu_cache_usage.clone()))
+            .unwrap();
 
         let serving_requests_running = Gauge::with_opts(Opts::new(
             "rullur_serving_requests_running",

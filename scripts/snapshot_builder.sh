@@ -66,18 +66,24 @@ phase2() {
     echo "Creating vLLM venv..."
     uv venv "${venv_base}/vllm"
     uv pip install --python "${venv_base}/vllm/bin/python" vllm
+    local vllm_ver
+    vllm_ver=$(uv run --python "${venv_base}/vllm/bin/python" -c "import vllm; print(vllm.__version__)" 2>/dev/null || echo "unknown")
     tar czf "${SNAPSHOT_DIR}/uv-venv-vllm-latest.tar.gz" -C "${venv_base}" vllm
 
     # SGLang
     echo "Creating SGLang venv..."
     uv venv "${venv_base}/sglang"
     uv pip install --python "${venv_base}/sglang/bin/python" sglang[all]
+    local sglang_ver
+    sglang_ver=$(uv run --python "${venv_base}/sglang/bin/python" -c "import sglang; print(sglang.__version__)" 2>/dev/null || echo "unknown")
     tar czf "${SNAPSHOT_DIR}/uv-venv-sglang-latest.tar.gz" -C "${venv_base}" sglang
 
     # MAX (Modular Magic)
     echo "Creating MAX venv..."
     uv venv "${venv_base}/max"
     uv pip install --python "${venv_base}/max/bin/python" modularmagic
+    local max_ver
+    max_ver=$(uv run --python "${venv_base}/max/bin/python" -c "import modularmagic; print(modularmagic.__version__)" 2>/dev/null || echo "unknown")
     tar czf "${SNAPSHOT_DIR}/uv-venv-max-latest.tar.gz" -C "${venv_base}" max
 
     # Bench tools (shared evaluation deps)
@@ -88,6 +94,16 @@ phase2() {
         requests aiohttp tqdm
     tar czf "${SNAPSHOT_DIR}/uv-venv-bench-latest.tar.gz" -C "${venv_base}" bench
 
+    # Write version manifest into snapshot dir
+    cat > "${SNAPSHOT_DIR}/versions.json" <<EOF
+{
+  "rullur_sha": "${GIT_SHA}",
+  "vllm_version": "${vllm_ver}",
+  "sglang_version": "${sglang_ver}",
+  "max_version": "${max_ver}",
+  "build_timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+}
+EOF
     echo "Venv snapshots built."
 }
 

@@ -8,10 +8,7 @@ use axum::{
 };
 
 /// Add security headers to all responses
-pub async fn security_headers_middleware(
-    request: Request<Body>,
-    next: Next,
-) -> Response {
+pub async fn security_headers_middleware(request: Request<Body>, next: Next) -> Response {
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
 
@@ -22,10 +19,7 @@ pub async fn security_headers_middleware(
     );
 
     // Prevent clickjacking
-    headers.insert(
-        header::X_FRAME_OPTIONS,
-        HeaderValue::from_static("DENY"),
-    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
 
     // Content Security Policy - restrictive for API
     headers.insert(

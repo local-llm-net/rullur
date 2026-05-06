@@ -340,7 +340,7 @@ mod tests {
             MicroOpType::Gemm {
                 trans_a: false,
                 trans_b: false,
-                m: 2, // Different M
+                m: 2,    // Different M
                 n: 2048, // Different size
                 k: 2048,
                 alpha: 1.0,

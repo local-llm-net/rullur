@@ -53,17 +53,11 @@ fn test_weight_loading_simple() {
 
     // Simulate loading weights (in real case, would come from ModelWeights)
     let weight_data: Vec<f32> = vec![0.1, 0.2, 0.3, 0.4, 0.5, 0.6];
-    let weight_bytes: Vec<u8> = weight_data
-        .iter()
-        .flat_map(|&f| f.to_le_bytes())
-        .collect();
+    let weight_bytes: Vec<u8> = weight_data.iter().flat_map(|&f| f.to_le_bytes()).collect();
 
     // Input data
     let input_data: Vec<f32> = vec![1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
-    let input_bytes: Vec<u8> = input_data
-        .iter()
-        .flat_map(|&f| f.to_le_bytes())
-        .collect();
+    let input_bytes: Vec<u8> = input_data.iter().flat_map(|&f| f.to_le_bytes()).collect();
 
     // Set inputs (input + weight)
     session.set_input(0, &input_bytes).unwrap();

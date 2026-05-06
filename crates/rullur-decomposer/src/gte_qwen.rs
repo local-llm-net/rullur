@@ -19,7 +19,10 @@ impl GteQwenDecomposer {
     /// Create a new GTE-Qwen decomposer
     pub fn new(metadata: ModelMetadata) -> Self {
         let qwen_decomposer = QwenDecomposer::new(metadata.clone());
-        Self { qwen_decomposer, metadata }
+        Self {
+            qwen_decomposer,
+            metadata,
+        }
     }
 
     /// Get metadata
@@ -110,8 +113,9 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-tie_word_embeddings: false,
-eos_token_id: None,        }
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        }
     }
 
     #[test]

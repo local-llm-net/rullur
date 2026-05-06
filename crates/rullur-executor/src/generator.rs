@@ -1,7 +1,7 @@
 //! Text generation with autoregressive decoding
 
-use crate::{sample_token, InferenceSession, KVCache, LoRAManager, SamplingStrategy};
 use crate::structured_generation::{ConstraintType, StructuredGenerator, Vocabulary};
+use crate::{sample_token, InferenceSession, KVCache, LoRAManager, SamplingStrategy};
 use rullur_core::{Result, RullurError};
 use std::sync::Arc;
 

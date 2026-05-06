@@ -78,9 +78,13 @@ impl MistralModel {
         }
 
         // 3. Final RMS normalization
-        x = self
-            .decomposer
-            .decompose_rms_norm(builder, x, weights.final_norm, batch_size, seq_len)?;
+        x = self.decomposer.decompose_rms_norm(
+            builder,
+            x,
+            weights.final_norm,
+            batch_size,
+            seq_len,
+        )?;
 
         // 4. LM head projection
         let lm_head_output_shape = TensorShape::new(

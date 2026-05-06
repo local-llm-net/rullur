@@ -81,7 +81,13 @@ impl SelectiveScan {
         stream: CudaStreamT,
     ) -> CudaResult<()> {
         launch_selective_scan_fp32(
-            x, delta, A, B, C, D, y,
+            x,
+            delta,
+            A,
+            B,
+            C,
+            D,
+            y,
             self.config.batch_size as i32,
             self.config.seq_len as i32,
             self.config.dim as i32,
@@ -161,9 +167,7 @@ impl DiscretizeDelta {
         stream: CudaStreamT,
     ) -> CudaResult<()> {
         launch_discretize_delta(
-            A, B, delta, A_bar, B_bar,
-            batch_size, seq_len, dim, state_dim,
-            stream,
+            A, B, delta, A_bar, B_bar, batch_size, seq_len, dim, state_dim, stream,
         );
         Ok(())
     }

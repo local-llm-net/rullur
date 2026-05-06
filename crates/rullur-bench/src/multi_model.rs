@@ -139,7 +139,10 @@ impl MultiModelBench {
         config: &BenchmarkConfig,
         num_models: usize,
     ) -> Result<BenchmarkResult, RullurError> {
-        println!("  Benchmarking memory sharing with {} models...", num_models);
+        println!(
+            "  Benchmarking memory sharing with {} models...",
+            num_models
+        );
 
         // Measure memory with independent models
         let independent_memory = self.measure_independent_memory(num_models)?;

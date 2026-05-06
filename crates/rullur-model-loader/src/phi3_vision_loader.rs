@@ -120,10 +120,7 @@ impl Phi3VisionEncoderWeightNames {
 
     /// Get all weight names
     pub fn all_names(&self) -> Vec<&str> {
-        let mut names = vec![
-            self.patch_embed.as_str(),
-            self.pos_embed.as_str(),
-        ];
+        let mut names = vec![self.patch_embed.as_str(), self.pos_embed.as_str()];
 
         for layer in &self.layers {
             names.extend(layer.all_names());

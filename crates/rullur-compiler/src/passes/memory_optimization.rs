@@ -158,7 +158,7 @@ impl Default for MemoryOptimizationPass {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rullur_micro_ops::{MicroOp, MicroOpType, BinaryOp};
+    use rullur_micro_ops::{BinaryOp, MicroOp, MicroOpType};
 
     #[test]
     fn test_lifetime_analysis() {

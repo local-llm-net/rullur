@@ -37,9 +37,7 @@ pub struct PassManager {
 
 impl PassManager {
     pub fn new() -> Self {
-        Self {
-            passes: Vec::new(),
-        }
+        Self { passes: Vec::new() }
     }
 
     /// Register an optimization pass

@@ -382,8 +382,9 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-tie_word_embeddings: false,
-eos_token_id: None,        }
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        }
     }
 
     #[test]
@@ -480,8 +481,9 @@ eos_token_id: None,        }
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-tie_word_embeddings: false,
-eos_token_id: None,        };
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        };
 
         let decomposer = GptJDecomposer::new(metadata.clone());
 

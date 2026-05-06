@@ -85,10 +85,7 @@ impl FalconWeightNames {
             };
 
             layers.push(FalconLayerWeightNames {
-                input_norm_weight: format!(
-                    "transformer.h.{}.input_layernorm.weight",
-                    layer_idx
-                ),
+                input_norm_weight: format!("transformer.h.{}.input_layernorm.weight", layer_idx),
                 input_norm_bias: format!("transformer.h.{}.input_layernorm.bias", layer_idx),
                 qkv_weight: format!(
                     "transformer.h.{}.self_attention.query_key_value.weight",

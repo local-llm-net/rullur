@@ -56,10 +56,7 @@ impl DistributedTensor {
 
     /// Create from f32 slice
     pub fn from_f32(data: &[f32], shape: TensorShape, device: Device) -> Self {
-        let bytes = data
-            .iter()
-            .flat_map(|&x| x.to_le_bytes())
-            .collect();
+        let bytes = data.iter().flat_map(|&x| x.to_le_bytes()).collect();
 
         Self::new(bytes, shape, device)
     }
@@ -263,10 +260,7 @@ impl DistributedTensor {
     pub fn from_array2_f32(array: &Array2<f32>, device: Device) -> Self {
         let shape = TensorShape::new(vec![array.nrows(), array.ncols()], DataType::F32);
 
-        let bytes: Vec<u8> = array
-            .iter()
-            .flat_map(|&x| x.to_le_bytes())
-            .collect();
+        let bytes: Vec<u8> = array.iter().flat_map(|&x| x.to_le_bytes()).collect();
 
         Self::new(bytes, shape, device)
     }
@@ -304,14 +298,18 @@ impl DistributedTensor {
     /// Deserialize from bytes
     pub fn deserialize(bytes: &[u8], device: Device) -> Result<Self> {
         if bytes.len() < 4 {
-            return Err(RullurError::Backend("Invalid serialized tensor".to_string()));
+            return Err(RullurError::Backend(
+                "Invalid serialized tensor".to_string(),
+            ));
         }
 
         // Read shape length
         let shape_len = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
 
         if bytes.len() < 4 + shape_len {
-            return Err(RullurError::Backend("Invalid serialized tensor".to_string()));
+            return Err(RullurError::Backend(
+                "Invalid serialized tensor".to_string(),
+            ));
         }
 
         // Deserialize shape

@@ -47,8 +47,8 @@ impl MemoryPlan {
 
     /// Memory efficiency (actual allocated / peak needed)
     pub fn memory_efficiency(&self) -> f64 {
-        let total_if_no_reuse: usize = self.activation_tensors.len() *
-            (self.peak_activation_bytes / self.activation_tensors.len().max(1));
+        let total_if_no_reuse: usize = self.activation_tensors.len()
+            * (self.peak_activation_bytes / self.activation_tensors.len().max(1));
 
         if total_if_no_reuse == 0 {
             return 1.0;
@@ -86,18 +86,12 @@ impl MemoryPlanner {
         let kv_cache_memory_bytes = self.calculate_memory(&kv_cache_tensors, graph);
 
         // 4. Calculate peak activation memory
-        let peak_activation_bytes = self.calculate_peak_activation_memory(
-            graph,
-            &activation_tensors,
-            &tensor_lifetimes,
-        )?;
+        let peak_activation_bytes =
+            self.calculate_peak_activation_memory(graph, &activation_tensors, &tensor_lifetimes)?;
 
         // 5. Find memory reuse opportunities
-        let reuse_groups = self.find_reuse_opportunities(
-            &activation_tensors,
-            &tensor_lifetimes,
-            graph,
-        );
+        let reuse_groups =
+            self.find_reuse_opportunities(&activation_tensors, &tensor_lifetimes, graph);
 
         Ok(MemoryPlan {
             weight_tensors,
@@ -124,9 +118,7 @@ impl MemoryPlanner {
         for (op_idx, op) in graph.ops.iter().enumerate() {
             // Outputs are created at this operation
             for &tensor_id in &op.outputs {
-                lifetimes.entry(tensor_id)
-                    .or_insert((op_idx, op_idx))
-                    .0 = op_idx;
+                lifetimes.entry(tensor_id).or_insert((op_idx, op_idx)).0 = op_idx;
             }
 
             // Inputs are last used at this operation (may be updated later)
@@ -201,10 +193,10 @@ impl MemoryPlanner {
         // Check if tensor is input/output of attention operations
         for op in &graph.ops {
             match op.op_type {
-                MicroOpType::Attention { .. } |
-                MicroOpType::FlashAttention { .. } |
-                MicroOpType::RingAttention { .. } |
-                MicroOpType::SlidingWindowAttention { .. } => {
+                MicroOpType::Attention { .. }
+                | MicroOpType::FlashAttention { .. }
+                | MicroOpType::RingAttention { .. }
+                | MicroOpType::SlidingWindowAttention { .. } => {
                     if op.inputs.contains(&tensor_id) || op.outputs.contains(&tensor_id) {
                         return true;
                     }
@@ -217,7 +209,8 @@ impl MemoryPlanner {
 
     /// Calculate total memory for a set of tensors
     fn calculate_memory(&self, tensors: &[TensorId], graph: &ComputeGraph) -> usize {
-        tensors.iter()
+        tensors
+            .iter()
             .filter_map(|&tensor_id| graph.tensor_shapes.get(&tensor_id))
             .map(|shape| shape.size_bytes())
             .sum()
@@ -325,8 +318,8 @@ impl Default for MemoryPlanner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rullur_core::{TensorShape, DataType, TensorLayout};
-    use rullur_micro_ops::{MicroOp, MicroOpType, MicroOpAttributes, HardwareHint};
+    use rullur_core::{DataType, TensorLayout, TensorShape};
+    use rullur_micro_ops::{HardwareHint, MicroOp, MicroOpAttributes, MicroOpType};
 
     #[test]
     fn test_simple_memory_plan() {
@@ -393,8 +386,10 @@ mod tests {
         // Actually, in our test case input_id is never an output, so it should be a weight
 
         // intermediate and output should be activations
-        assert!(plan.activation_tensors.contains(&intermediate_id) ||
-                plan.weight_tensors.contains(&input_id));
+        assert!(
+            plan.activation_tensors.contains(&intermediate_id)
+                || plan.weight_tensors.contains(&input_id)
+        );
 
         // Total memory should include all tensors
         assert!(plan.total_memory_bytes() > 0);

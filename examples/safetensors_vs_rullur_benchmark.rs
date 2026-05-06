@@ -23,11 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if !std::path::Path::new(rullur_path).exists() {
         println!("Converting SafeTensors to .rullur...");
-        convert_safetensors_to_rullur(
-            safetensors_path,
-            rullur_path,
-            ConvertOptions::default(),
-        )?;
+        convert_safetensors_to_rullur(safetensors_path, rullur_path, ConvertOptions::default())?;
         println!();
     }
 
@@ -36,9 +32,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let rullur_size = std::fs::metadata(rullur_path)?.len();
 
     println!("📊 File Sizes");
-    println!("  SafeTensors: {} bytes ({:.2} KB)", safetensors_size, safetensors_size as f64 / 1024.0);
-    println!("  .rullur:     {} bytes ({:.2} KB)", rullur_size, rullur_size as f64 / 1024.0);
-    println!("  Overhead:    {:.1}%", ((rullur_size as f64 / safetensors_size as f64) - 1.0) * 100.0);
+    println!(
+        "  SafeTensors: {} bytes ({:.2} KB)",
+        safetensors_size,
+        safetensors_size as f64 / 1024.0
+    );
+    println!(
+        "  .rullur:     {} bytes ({:.2} KB)",
+        rullur_size,
+        rullur_size as f64 / 1024.0
+    );
+    println!(
+        "  Overhead:    {:.1}%",
+        ((rullur_size as f64 / safetensors_size as f64) - 1.0) * 100.0
+    );
     println!();
 
     // Benchmark .rullur loading
@@ -52,7 +59,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _reader = MmapRullurReader::open(rullur_path)?;
     let cold_load = start.elapsed();
 
-    println!("  .rullur cold load:  {:.3}ms", cold_load.as_secs_f64() * 1000.0);
+    println!(
+        "  .rullur cold load:  {:.3}ms",
+        cold_load.as_secs_f64() * 1000.0
+    );
 
     // Warm loads (cached)
     let start = Instant::now();
@@ -62,7 +72,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let warm_total = start.elapsed();
     let warm_avg = warm_total / iterations;
 
-    println!("  .rullur warm load:  {:.3}ms (avg of {} iterations)", warm_avg.as_secs_f64() * 1000.0, iterations);
+    println!(
+        "  .rullur warm load:  {:.3}ms (avg of {} iterations)",
+        warm_avg.as_secs_f64() * 1000.0,
+        iterations
+    );
     println!();
 
     // Tensor access benchmark
@@ -92,9 +106,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let by_hash_total = start.elapsed();
         let by_hash_avg = by_hash_total / access_iterations;
 
-        println!("  Access by name:  {:.3}µs", by_name_avg.as_secs_f64() * 1_000_000.0);
-        println!("  Access by hash:  {:.3}µs", by_hash_avg.as_secs_f64() * 1_000_000.0);
-        println!("  Speedup:         {:.1}x", by_name_avg.as_secs_f64() / by_hash_avg.as_secs_f64());
+        println!(
+            "  Access by name:  {:.3}µs",
+            by_name_avg.as_secs_f64() * 1_000_000.0
+        );
+        println!(
+            "  Access by hash:  {:.3}µs",
+            by_hash_avg.as_secs_f64() * 1_000_000.0
+        );
+        println!(
+            "  Speedup:         {:.1}x",
+            by_name_avg.as_secs_f64() / by_hash_avg.as_secs_f64()
+        );
     }
 
     println!();

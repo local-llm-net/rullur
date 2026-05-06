@@ -16,8 +16,8 @@
 
 use rullur_core::{DataType, TensorShape};
 use rullur_cpu::CpuBackend;
-use rullur_decomposer::{GraphBuilder, LlamaDecomposer};
 use rullur_decomposer::llama::TransformerLayerWeights;
+use rullur_decomposer::{GraphBuilder, LlamaDecomposer};
 use rullur_executor::InferenceSession;
 use rullur_model_loader::{LayerWeightMap, ModelMetadata, ModelWeights};
 use std::env;
@@ -69,7 +69,11 @@ fn main() {
         }
     };
 
-    println!("Loaded {} tensors in {:.2?}", weights.len(), start.elapsed());
+    println!(
+        "Loaded {} tensors in {:.2?}",
+        weights.len(),
+        start.elapsed()
+    );
     println!();
 
     // List some weight names to verify
@@ -165,7 +169,10 @@ fn main() {
 
     println!("Graph built in {:.2?}", start.elapsed());
     println!("  Operations: {}", graph.num_ops());
-    println!("  Total FLOPs: {:.2} million", graph.total_flops() as f64 / 1e6);
+    println!(
+        "  Total FLOPs: {:.2} million",
+        graph.total_flops() as f64 / 1e6
+    );
     println!();
 
     // Create CPU backend and session
@@ -212,10 +219,7 @@ fn main() {
     // For demo, use zeros
     let input_size = batch_size * seq_len * metadata.hidden_size;
     let input_data = vec![0.0f32; input_size];
-    let input_bytes: Vec<u8> = input_data
-        .iter()
-        .flat_map(|&f| f.to_le_bytes())
-        .collect();
+    let input_bytes: Vec<u8> = input_data.iter().flat_map(|&f| f.to_le_bytes()).collect();
 
     // Set all inputs (input + weights)
     session.set_input(0, &input_bytes).unwrap();
@@ -253,23 +257,29 @@ fn main() {
 
     // Show some output statistics
     let mean = output_data.iter().sum::<f32>() / output_data.len() as f32;
-    let variance = output_data
-        .iter()
-        .map(|&x| (x - mean).powi(2))
-        .sum::<f32>()
-        / output_data.len() as f32;
+    let variance =
+        output_data.iter().map(|&x| (x - mean).powi(2)).sum::<f32>() / output_data.len() as f32;
     let std_dev = variance.sqrt();
 
     println!("Output statistics:");
-    println!("  Shape: [{}, {}, {}]", batch_size, seq_len, metadata.hidden_size);
+    println!(
+        "  Shape: [{}, {}, {}]",
+        batch_size, seq_len, metadata.hidden_size
+    );
     println!("  Mean: {:.6}", mean);
     println!("  Std dev: {:.6}", std_dev);
-    println!("  First 5 values: {:?}", &output_data[..5.min(output_data.len())]);
+    println!(
+        "  First 5 values: {:?}",
+        &output_data[..5.min(output_data.len())]
+    );
     println!();
 
     println!("✓ Successfully:");
     println!("  - Loaded {} weight tensors", weights.len());
-    println!("  - Built compute graph with {} operations", session.graph().num_ops());
+    println!(
+        "  - Built compute graph with {} operations",
+        session.graph().num_ops()
+    );
     println!("  - Created inference session");
     println!("  - Loaded actual Llama-2-7B weights");
     println!("  - Ran single-layer inference in {:.2?}", inference_time);

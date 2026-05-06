@@ -83,16 +83,17 @@ impl KVCache {
         }
 
         // Get or create layer cache
-        let layer_cache = self.layer_caches.entry(layer_idx).or_insert_with(|| {
-            LayerCache {
+        let layer_cache = self
+            .layer_caches
+            .entry(layer_idx)
+            .or_insert_with(|| LayerCache {
                 key_cache: Vec::new(),
                 value_cache: Vec::new(),
                 batch_size,
                 num_heads,
                 seq_len: 0,
                 head_dim,
-            }
-        });
+            });
 
         // Append new keys and values
         layer_cache.key_cache.extend_from_slice(new_keys);

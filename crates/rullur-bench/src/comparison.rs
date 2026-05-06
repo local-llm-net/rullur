@@ -87,9 +87,9 @@ impl BaselineRegistry {
         baseline_key: &str,
         candidate: &BenchmarkResult,
     ) -> Option<BenchmarkComparison> {
-        self.baselines.get(baseline_key).map(|baseline| {
-            BenchmarkComparison::new(&baseline.result, candidate)
-        })
+        self.baselines
+            .get(baseline_key)
+            .map(|baseline| BenchmarkComparison::new(&baseline.result, candidate))
     }
 
     /// Compare against all matching baselines
@@ -255,13 +255,11 @@ impl BaselineRegistry {
     pub fn get_baselines_for_system(&self, system: &BaselineSystem) -> Vec<&BaselineData> {
         self.baselines
             .values()
-            .filter(|data| {
-                match (system, &data.system) {
-                    (BaselineSystem::ModularMAX, BaselineSystem::ModularMAX) => true,
-                    (BaselineSystem::VLLM, BaselineSystem::VLLM) => true,
-                    (BaselineSystem::Custom(a), BaselineSystem::Custom(b)) => a == b,
-                    _ => false,
-                }
+            .filter(|data| match (system, &data.system) {
+                (BaselineSystem::ModularMAX, BaselineSystem::ModularMAX) => true,
+                (BaselineSystem::VLLM, BaselineSystem::VLLM) => true,
+                (BaselineSystem::Custom(a), BaselineSystem::Custom(b)) => a == b,
+                _ => false,
             })
             .collect()
     }
@@ -294,12 +292,7 @@ pub fn print_comparison_report(comparisons: &[BenchmarkComparison]) {
         println!();
 
         // TTFT
-        print_metric(
-            "Time to First Token",
-            comp.ttft_speedup,
-            "faster",
-            "slower",
-        );
+        print_metric("Time to First Token", comp.ttft_speedup, "faster", "slower");
 
         // TPOT
         print_metric(
@@ -310,20 +303,10 @@ pub fn print_comparison_report(comparisons: &[BenchmarkComparison]) {
         );
 
         // Throughput
-        print_metric(
-            "Throughput",
-            comp.throughput_improvement,
-            "higher",
-            "lower",
-        );
+        print_metric("Throughput", comp.throughput_improvement, "higher", "lower");
 
         // Memory
-        print_metric_inverted(
-            "Memory Usage",
-            comp.memory_ratio,
-            "less",
-            "more",
-        );
+        print_metric_inverted("Memory Usage", comp.memory_ratio, "less", "more");
 
         println!();
 
@@ -344,7 +327,10 @@ pub fn print_comparison_report(comparisons: &[BenchmarkComparison]) {
                 println!("🚀 EXCEEDS TARGET (>110% of MAX)");
             }
         } else {
-            println!("❌ Overall: {:.1}% behind baseline", (1.0 - avg_perf) * 100.0);
+            println!(
+                "❌ Overall: {:.1}% behind baseline",
+                (1.0 - avg_perf) * 100.0
+            );
         }
     }
 

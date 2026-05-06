@@ -121,12 +121,7 @@ extern "C" {
         stream: *mut std::ffi::c_void,
     );
 
-    fn gelu_hip(
-        input: *const f32,
-        output: *mut f32,
-        size: i32,
-        stream: *mut std::ffi::c_void,
-    );
+    fn gelu_hip(input: *const f32, output: *mut f32, size: i32, stream: *mut std::ffi::c_void);
 }
 
 // ==========================================
@@ -495,23 +490,40 @@ mod tests {
 
         // INT4 packed weights
         let qweight_host = vec![0x10u8, 0x32, 0x54, 0x76];
-        let mut qweight = HipDeviceMemory::allocate(qweight_host.len() * std::mem::size_of::<u8>()).unwrap();
-        qweight.copy_from_host(bytemuck::cast_slice(&qweight_host)).unwrap();
+        let mut qweight =
+            HipDeviceMemory::allocate(qweight_host.len() * std::mem::size_of::<u8>()).unwrap();
+        qweight
+            .copy_from_host(bytemuck::cast_slice(&qweight_host))
+            .unwrap();
 
         // Scales
         let scales_host = vec![0.1f32; out_features * (in_features / group_size)];
-        let mut scales = HipDeviceMemory::allocate(scales_host.len() * std::mem::size_of::<f32>()).unwrap();
-        scales.copy_from_host(bytemuck::cast_slice(&scales_host)).unwrap();
+        let mut scales =
+            HipDeviceMemory::allocate(scales_host.len() * std::mem::size_of::<f32>()).unwrap();
+        scales
+            .copy_from_host(bytemuck::cast_slice(&scales_host))
+            .unwrap();
 
-        let mut output = HipDeviceMemory::allocate(out_features * in_features * std::mem::size_of::<f32>()).unwrap();
+        let mut output =
+            HipDeviceMemory::allocate(out_features * in_features * std::mem::size_of::<f32>())
+                .unwrap();
 
         let dequant = AwqDequantizeHip::new(group_size);
         dequant
-            .dequantize(&qweight, &scales, None, &mut output, out_features, in_features)
+            .dequantize(
+                &qweight,
+                &scales,
+                None,
+                &mut output,
+                out_features,
+                in_features,
+            )
             .unwrap();
 
         let mut result = vec![0.0f32; out_features * in_features];
-        output.copy_to_host(bytemuck::cast_slice_mut(&mut result)).unwrap();
+        output
+            .copy_to_host(bytemuck::cast_slice_mut(&mut result))
+            .unwrap();
 
         // Verify some values are non-zero
         assert!(result.iter().any(|&x| x != 0.0));
@@ -524,7 +536,9 @@ mod tests {
         let input_host = vec![0.5f32; size];
 
         let mut input = HipDeviceMemory::allocate(size * std::mem::size_of::<f32>()).unwrap();
-        input.copy_from_host(bytemuck::cast_slice(&input_host)).unwrap();
+        input
+            .copy_from_host(bytemuck::cast_slice(&input_host))
+            .unwrap();
 
         let mut output = HipDeviceMemory::allocate(size * std::mem::size_of::<f32>()).unwrap();
 
@@ -532,7 +546,9 @@ mod tests {
         gelu.forward(&input, &mut output, size).unwrap();
 
         let mut result = vec![0.0f32; size];
-        output.copy_to_host(bytemuck::cast_slice_mut(&mut result)).unwrap();
+        output
+            .copy_to_host(bytemuck::cast_slice_mut(&mut result))
+            .unwrap();
 
         // GELU(0.5) ≈ 0.3457 (approximately)
         assert!((result[0] - 0.3457).abs() < 0.01);

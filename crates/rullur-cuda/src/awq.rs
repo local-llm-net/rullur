@@ -1,6 +1,6 @@
 //! AWQ Quantization CUDA Kernels
 
-use crate::{CudaBuffer, CudaResult, check_cuda_error};
+use crate::{check_cuda_error, CudaBuffer, CudaResult};
 use std::ptr;
 
 #[cfg(feature = "cuda")]
@@ -186,7 +186,14 @@ mod tests {
 
         let dequant = AwqDequantize::new(4, group_size);
         dequant
-            .dequantize(&qweight, &scales, None, &mut output, out_features, in_features)
+            .dequantize(
+                &qweight,
+                &scales,
+                None,
+                &mut output,
+                out_features,
+                in_features,
+            )
             .unwrap();
 
         let mut result = vec![0.0f32; out_features * in_features];

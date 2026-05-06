@@ -34,8 +34,18 @@ impl Bf16FlashAttentionCuda {
         stream: ffi::CudaStreamT,
     ) {
         ffi::launch_bf16_flash_attention(
-            q, k, v, o, batch_size, q_seq_len, kv_seq_len,
-            num_q_heads, num_kv_heads, head_dim, causal, stream,
+            q,
+            k,
+            v,
+            o,
+            batch_size,
+            q_seq_len,
+            kv_seq_len,
+            num_q_heads,
+            num_kv_heads,
+            head_dim,
+            causal,
+            stream,
         );
     }
 }
@@ -63,7 +73,14 @@ impl Bf16RmsNormCuda {
         stream: ffi::CudaStreamT,
     ) {
         ffi::launch_bf16_rmsnorm(
-            input, weight, output, batch_size, seq_len, hidden_size, eps, stream,
+            input,
+            weight,
+            output,
+            batch_size,
+            seq_len,
+            hidden_size,
+            eps,
+            stream,
         );
     }
 }

@@ -138,7 +138,10 @@ impl Mamba2Decomposer {
 
         // 2. Split projections
         let xz_shape = TensorShape::new(vec![batch_size, seq_len, d_inner], DataType::F32);
-        let bc_shape = TensorShape::new(vec![batch_size, seq_len, 2 * nheads * d_state], DataType::F32);
+        let bc_shape = TensorShape::new(
+            vec![batch_size, seq_len, 2 * nheads * d_state],
+            DataType::F32,
+        );
         let dt_shape = TensorShape::new(vec![batch_size, seq_len, nheads], DataType::F32);
         let xz = builder.alloc_tensor(xz_shape.clone());
         let bc = builder.alloc_tensor(bc_shape);
@@ -296,23 +299,19 @@ impl Mamba2Decomposer {
         let d_model = self.config.d_model;
 
         // 1. Pre-norm
-        let normed = self.decompose_rms_norm(
-            builder, input, weights.layer_norm, batch_size, seq_len,
-        )?;
+        let normed =
+            self.decompose_rms_norm(builder, input, weights.layer_norm, batch_size, seq_len)?;
 
         // 2. Mamba2 block
-        let mamba_out = self.decompose_mamba2_block(
-            builder, normed, weights, batch_size, seq_len,
-        )?;
+        let mamba_out =
+            self.decompose_mamba2_block(builder, normed, weights, batch_size, seq_len)?;
 
         // 3. Residual connection
         let output_shape = TensorShape::new(vec![batch_size, seq_len, d_model], DataType::F32);
         let output = builder.alloc_tensor(output_shape);
 
         builder.add_op(
-            MicroOpType::ElementwiseBinary {
-                op: BinaryOp::Add,
-            },
+            MicroOpType::ElementwiseBinary { op: BinaryOp::Add },
             vec![input, mamba_out],
             vec![output],
             (batch_size * seq_len * d_model) as u64,
@@ -348,8 +347,9 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-tie_word_embeddings: false,
-eos_token_id: None,        }
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        }
     }
 
     #[test]
@@ -373,8 +373,12 @@ eos_token_id: None,        }
         let input = builder.alloc_tensor(input_shape);
 
         let weights = Mamba2LayerWeights {
-            in_proj: builder.alloc_tensor(TensorShape::new(vec![d_model, in_proj_dim], DataType::F32)),
-            conv1d_weight: builder.alloc_tensor(TensorShape::new(vec![d_inner / 2, 1, d_conv], DataType::F32)),
+            in_proj: builder
+                .alloc_tensor(TensorShape::new(vec![d_model, in_proj_dim], DataType::F32)),
+            conv1d_weight: builder.alloc_tensor(TensorShape::new(
+                vec![d_inner / 2, 1, d_conv],
+                DataType::F32,
+            )),
             conv1d_bias: builder.alloc_tensor(TensorShape::new(vec![d_inner / 2], DataType::F32)),
             a_log: builder.alloc_tensor(TensorShape::new(vec![nheads], DataType::F32)),
             d: builder.alloc_tensor(TensorShape::new(vec![nheads], DataType::F32)),
@@ -413,8 +417,12 @@ eos_token_id: None,        }
         let input = builder.alloc_tensor(input_shape);
 
         let weights = Mamba2LayerWeights {
-            in_proj: builder.alloc_tensor(TensorShape::new(vec![d_model, in_proj_dim], DataType::F32)),
-            conv1d_weight: builder.alloc_tensor(TensorShape::new(vec![d_inner / 2, 1, d_conv], DataType::F32)),
+            in_proj: builder
+                .alloc_tensor(TensorShape::new(vec![d_model, in_proj_dim], DataType::F32)),
+            conv1d_weight: builder.alloc_tensor(TensorShape::new(
+                vec![d_inner / 2, 1, d_conv],
+                DataType::F32,
+            )),
             conv1d_bias: builder.alloc_tensor(TensorShape::new(vec![d_inner / 2], DataType::F32)),
             a_log: builder.alloc_tensor(TensorShape::new(vec![nheads], DataType::F32)),
             d: builder.alloc_tensor(TensorShape::new(vec![nheads], DataType::F32)),

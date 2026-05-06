@@ -131,7 +131,10 @@ mod tests {
         assert_eq!(layer.conv1d_weight, "backbone.layers.0.mixer.conv1d.weight");
         assert_eq!(layer.conv1d_bias, "backbone.layers.0.mixer.conv1d.bias");
         assert_eq!(layer.x_proj, "backbone.layers.0.mixer.x_proj.weight");
-        assert_eq!(layer.dt_proj_weight, "backbone.layers.0.mixer.dt_proj.weight");
+        assert_eq!(
+            layer.dt_proj_weight,
+            "backbone.layers.0.mixer.dt_proj.weight"
+        );
         assert_eq!(layer.dt_proj_bias, "backbone.layers.0.mixer.dt_proj.bias");
         assert_eq!(layer.a_log, "backbone.layers.0.mixer.A_log");
         assert_eq!(layer.d, "backbone.layers.0.mixer.D");

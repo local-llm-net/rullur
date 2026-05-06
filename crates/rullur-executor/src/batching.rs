@@ -30,7 +30,9 @@ impl Batch {
     /// Create a new batch from individual sequences
     pub fn from_sequences(sequences: Vec<Vec<u32>>, pad_token_id: u32) -> Result<Self> {
         if sequences.is_empty() {
-            return Err(RullurError::Backend("Cannot create empty batch".to_string()));
+            return Err(RullurError::Backend(
+                "Cannot create empty batch".to_string(),
+            ));
         }
 
         let batch_size = sequences.len();
@@ -173,7 +175,10 @@ impl DynamicBatcher {
 
         // Bucket by length
         let bucket = self.get_length_bucket(tokens.len());
-        let sequences = self.pending_sequences.entry(bucket).or_insert_with(Vec::new);
+        let sequences = self
+            .pending_sequences
+            .entry(bucket)
+            .or_insert_with(Vec::new);
         sequences.push(PendingSequence { tokens, request_id });
 
         Ok(())
@@ -274,7 +279,11 @@ impl ContinuousBatcher {
 
     /// Mark a sequence as finished
     pub fn finish_sequence(&mut self, seq_id: usize) {
-        if let Some(seq) = self.active_sequences.iter_mut().find(|s| s.seq_id == seq_id) {
+        if let Some(seq) = self
+            .active_sequences
+            .iter_mut()
+            .find(|s| s.seq_id == seq_id)
+        {
             seq.is_finished = true;
         }
     }
@@ -323,7 +332,10 @@ impl ContinuousBatcher {
 
     /// Get number of active sequences
     pub fn num_active(&self) -> usize {
-        self.active_sequences.iter().filter(|s| !s.is_finished).count()
+        self.active_sequences
+            .iter()
+            .filter(|s| !s.is_finished)
+            .count()
     }
 }
 
@@ -333,11 +345,7 @@ mod tests {
 
     #[test]
     fn test_batch_creation() {
-        let sequences = vec![
-            vec![1, 2, 3],
-            vec![4, 5, 6, 7],
-            vec![8, 9],
-        ];
+        let sequences = vec![vec![1, 2, 3], vec![4, 5, 6, 7], vec![8, 9]];
 
         let batch = Batch::from_sequences(sequences, 0).unwrap();
 
@@ -349,10 +357,7 @@ mod tests {
 
     #[test]
     fn test_attention_mask() {
-        let sequences = vec![
-            vec![1, 2, 3],
-            vec![4, 5],
-        ];
+        let sequences = vec![vec![1, 2, 3], vec![4, 5]];
 
         let batch = Batch::from_sequences(sequences, 0).unwrap();
 

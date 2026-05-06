@@ -12,11 +12,11 @@
 //!
 //! This allows 100x-1000x fewer parameters for fine-tuning.
 
+use parking_lot::RwLock;
 use rullur_core::{Result, RullurError};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use parking_lot::RwLock;
 
 /// LoRA adapter configuration
 #[derive(Debug, Clone)]
@@ -231,9 +231,10 @@ impl LoRAAdapter {
             RullurError::ModelLoadError(format!("Failed to read config file: {}", e))
         })?;
 
-        let config_json: serde_json::Value = serde_json::from_str(&config_content).map_err(|e| {
-            RullurError::ModelLoadError(format!("Failed to parse config JSON: {}", e))
-        })?;
+        let config_json: serde_json::Value =
+            serde_json::from_str(&config_content).map_err(|e| {
+                RullurError::ModelLoadError(format!("Failed to parse config JSON: {}", e))
+            })?;
 
         let r = config_json["r"].as_u64().unwrap_or(16) as usize;
         let alpha = config_json["lora_alpha"].as_f64().unwrap_or(32.0) as f32;
@@ -275,8 +276,15 @@ impl LoRAAdapter {
 
         // Temporary storage for parsed weights:
         // (module_name, layer_idx) -> (Option<lora_a>, Option<lora_b>, Option<shape_a>, Option<shape_b>)
-        let mut pending: HashMap<(String, usize), (Option<Vec<f32>>, Option<Vec<f32>>, Option<Vec<usize>>, Option<Vec<usize>>)> =
-            HashMap::new();
+        let mut pending: HashMap<
+            (String, usize),
+            (
+                Option<Vec<f32>>,
+                Option<Vec<f32>>,
+                Option<Vec<usize>>,
+                Option<Vec<usize>>,
+            ),
+        > = HashMap::new();
 
         let re = Regex::new(r".*layers\.(\d+)\.(?:[^.]+\.)*([^.]+)\.lora_(A|B)\.weight")
             .map_err(|e| RullurError::ModelLoadError(format!("Regex error: {}", e)))?;
@@ -296,10 +304,7 @@ impl LoRAAdapter {
                     ))
                 })?;
                 let data = loader.tensor_f32(&name).map_err(|e| {
-                    RullurError::ModelLoadError(format!(
-                        "Failed to load tensor '{}': {}",
-                        name, e
-                    ))
+                    RullurError::ModelLoadError(format!("Failed to load tensor '{}': {}", name, e))
                 })?;
 
                 let entry = pending.entry((module_name, layer_idx)).or_default();
@@ -460,11 +465,7 @@ impl LoRAManager {
             .clone();
 
         // Add to active adapters if not already present
-        if !self
-            .active_adapters
-            .iter()
-            .any(|a| a.name == adapter.name)
-        {
+        if !self.active_adapters.iter().any(|a| a.name == adapter.name) {
             self.active_adapters.push(adapter);
         }
 
@@ -662,7 +663,10 @@ mod tests {
         assert_eq!(adapter.name, "test_adapter");
         assert_eq!(adapter.config.r, 8);
         assert_eq!(adapter.config.alpha, 16.0);
-        assert!(adapter.config.target_modules.contains(&"q_proj".to_string()));
+        assert!(adapter
+            .config
+            .target_modules
+            .contains(&"q_proj".to_string()));
 
         // Check loaded weights
         let weights = adapter.get_weights("q_proj", 0).unwrap();

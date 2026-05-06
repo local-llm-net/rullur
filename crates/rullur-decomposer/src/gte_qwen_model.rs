@@ -26,7 +26,10 @@ impl GteQwenModel {
     /// Create a new GTE-Qwen model
     pub fn new(metadata: ModelMetadata) -> Self {
         let decomposer = GteQwenDecomposer::new(metadata.clone());
-        Self { metadata, decomposer }
+        Self {
+            metadata,
+            decomposer,
+        }
     }
 
     /// Get metadata
@@ -63,21 +66,21 @@ impl GteQwenModel {
         // 2. Pass through all layers
         let mut x = embeddings;
         for layer_weights in &weights.layers {
-            x = qwen.decompose_transformer_layer(
-                builder, x, layer_weights, batch_size, seq_len,
-            )?;
+            x = qwen.decompose_transformer_layer(builder, x, layer_weights, batch_size, seq_len)?;
         }
 
         // 3. Final normalization
-        x = qwen.decompose_rms_norm(
-            builder, x, weights.final_norm, batch_size, seq_len,
-        )?;
+        x = qwen.decompose_rms_norm(builder, x, weights.final_norm, batch_size, seq_len)?;
 
         // 4. Mean pooling
-        x = self.decomposer.decompose_mean_pooling(builder, x, batch_size, seq_len)?;
+        x = self
+            .decomposer
+            .decompose_mean_pooling(builder, x, batch_size, seq_len)?;
 
         // 5. L2 normalize
-        let output = self.decomposer.decompose_l2_normalize(builder, x, batch_size)?;
+        let output = self
+            .decomposer
+            .decompose_l2_normalize(builder, x, batch_size)?;
 
         Ok(output)
     }
@@ -94,18 +97,27 @@ impl GteQwenModel {
 
         let layers: Vec<QwenLayerWeights> = (0..self.metadata.num_layers)
             .map(|_| QwenLayerWeights {
-                attn_norm_weight: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-                q_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
+                attn_norm_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
+                q_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
                 q_bias: Some(builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32))),
-                k_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
+                k_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
                 k_bias: Some(builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32))),
-                v_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
+                v_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
                 v_bias: Some(builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32))),
-                o_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
-                mlp_norm_weight: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-                gate_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
-                up_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
-                down_weight: builder.alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
+                o_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
+                mlp_norm_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
+                gate_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
+                up_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
+                down_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
             })
             .collect();
 
@@ -176,8 +188,9 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-tie_word_embeddings: false,
-eos_token_id: None,        };
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        };
 
         let model = GteQwenModel::new(metadata);
         let mut builder = GraphBuilder::new();

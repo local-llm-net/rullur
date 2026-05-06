@@ -106,8 +106,9 @@ impl NngBackend {
         }
 
         // Create receiver socket for incoming messages
-        let recv_socket = Socket::new(Protocol::Pull0)
-            .map_err(|e| RullurError::Backend(format!("Failed to create receiver socket: {}", e)))?;
+        let recv_socket = Socket::new(Protocol::Pull0).map_err(|e| {
+            RullurError::Backend(format!("Failed to create receiver socket: {}", e))
+        })?;
 
         // Bind receiver socket to a port based on rank
         let recv_addr = format!("tcp://0.0.0.0:{}", 9000 + self.rank);
@@ -123,14 +124,19 @@ impl NngBackend {
         // Create sender sockets to all other ranks
         for other_rank in 0..self.world_size {
             if other_rank != self.rank {
-                let socket = Socket::new(Protocol::Push0)
-                    .map_err(|e| RullurError::Backend(format!("Failed to create sender socket: {}", e)))?;
+                let socket = Socket::new(Protocol::Push0).map_err(|e| {
+                    RullurError::Backend(format!("Failed to create sender socket: {}", e))
+                })?;
 
                 // Connect to other rank's receiver port
-                let target_addr = format!("tcp://{}:{}", self.config.master_address(), 9000 + other_rank);
-                socket
-                    .dial(&target_addr)
-                    .map_err(|e| RullurError::Backend(format!("Failed to connect to rank {}: {}", other_rank, e)))?;
+                let target_addr = format!(
+                    "tcp://{}:{}",
+                    self.config.master_address(),
+                    9000 + other_rank
+                );
+                socket.dial(&target_addr).map_err(|e| {
+                    RullurError::Backend(format!("Failed to connect to rank {}: {}", other_rank, e))
+                })?;
 
                 debug!("Connected to rank {} at {}", other_rank, target_addr);
 
@@ -322,14 +328,16 @@ impl DistributedBackend for NngBackend {
         let data = tensor.serialize()?;
 
         // Get connection to destination rank
-        let conn = self.connections.get(&dest)
+        let conn = self
+            .connections
+            .get(&dest)
             .ok_or_else(|| RullurError::Backend(format!("No connection to rank {}", dest)))?;
 
         // Send via NNG socket
         let msg = Message::from(&data[..]);
-        conn.socket
-            .send(msg)
-            .map_err(|(_, e)| RullurError::Backend(format!("Failed to send to rank {}: {}", dest, e)))?;
+        conn.socket.send(msg).map_err(|(_, e)| {
+            RullurError::Backend(format!("Failed to send to rank {}: {}", dest, e))
+        })?;
 
         debug!("Sent {} bytes to rank {}", data.len(), dest);
         Ok(())
@@ -352,12 +360,13 @@ impl DistributedBackend for NngBackend {
 
         // Receive from NNG socket
         let receiver = self.receiver.lock().await;
-        let socket = receiver.as_ref()
+        let socket = receiver
+            .as_ref()
             .ok_or_else(|| RullurError::Backend("Receiver socket not initialized".to_string()))?;
 
-        let msg = socket
-            .recv()
-            .map_err(|e| RullurError::Backend(format!("Failed to receive from rank {}: {}", src, e)))?;
+        let msg = socket.recv().map_err(|e| {
+            RullurError::Backend(format!("Failed to receive from rank {}: {}", src, e))
+        })?;
 
         // Deserialize tensor
         let received_tensor = DistributedTensor::deserialize(&msg, tensor.device())?;

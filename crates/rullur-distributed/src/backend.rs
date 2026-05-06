@@ -1,8 +1,8 @@
 //! Distributed backend trait for communication primitives
 
+use crate::tensor::DistributedTensor;
 use async_trait::async_trait;
 use rullur_core::Result;
-use crate::tensor::DistributedTensor;
 
 /// Collective operation types
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,10 +30,7 @@ pub struct ProcessGroup {
 
 impl ProcessGroup {
     /// World group (all ranks)
-    pub const WORLD: ProcessGroup = ProcessGroup {
-        id: 0,
-        ranks: &[],
-    };
+    pub const WORLD: ProcessGroup = ProcessGroup { id: 0, ranks: &[] };
 
     /// Create a new process group
     pub fn new(id: usize, ranks: &'static [usize]) -> Self {
@@ -101,12 +98,9 @@ pub trait DistributedBackend: Send + Sync {
     /// // Rank 0: tensor = [5, 7, 9]
     /// // Rank 1: tensor = [5, 7, 9]
     /// ```
-    async fn all_reduce(
-        &self,
-        tensor: &mut DistributedTensor,
-        op: CollectiveOp,
-    ) -> Result<()> {
-        self.all_reduce_group(tensor, op, &ProcessGroup::WORLD).await
+    async fn all_reduce(&self, tensor: &mut DistributedTensor, op: CollectiveOp) -> Result<()> {
+        self.all_reduce_group(tensor, op, &ProcessGroup::WORLD)
+            .await
     }
 
     /// All-reduce for a specific process group
@@ -131,12 +125,9 @@ pub trait DistributedBackend: Send + Sync {
     /// // Rank 0: tensor = [1, 2, 3]
     /// // Rank 1: tensor = [1, 2, 3]
     /// ```
-    async fn broadcast(
-        &self,
-        tensor: &mut DistributedTensor,
-        root: usize,
-    ) -> Result<()> {
-        self.broadcast_group(tensor, root, &ProcessGroup::WORLD).await
+    async fn broadcast(&self, tensor: &mut DistributedTensor, root: usize) -> Result<()> {
+        self.broadcast_group(tensor, root, &ProcessGroup::WORLD)
+            .await
     }
 
     /// Broadcast for a specific process group
@@ -158,10 +149,7 @@ pub trait DistributedBackend: Send + Sync {
     /// let result = backend.all_gather(&tensor).await?;
     /// // Both ranks: result = [1, 2, 3, 4]
     /// ```
-    async fn all_gather(
-        &self,
-        tensor: &DistributedTensor,
-    ) -> Result<Vec<DistributedTensor>> {
+    async fn all_gather(&self, tensor: &DistributedTensor) -> Result<Vec<DistributedTensor>> {
         self.all_gather_group(tensor, &ProcessGroup::WORLD).await
     }
 
@@ -181,7 +169,8 @@ pub trait DistributedBackend: Send + Sync {
         tensors: &[DistributedTensor],
         op: CollectiveOp,
     ) -> Result<DistributedTensor> {
-        self.reduce_scatter_group(tensors, op, &ProcessGroup::WORLD).await
+        self.reduce_scatter_group(tensors, op, &ProcessGroup::WORLD)
+            .await
     }
 
     /// Reduce-scatter for a specific process group
@@ -261,32 +250,30 @@ impl BackendConfig {
     /// - WORLD_SIZE: Total number of processes
     /// - BACKEND: Backend type (optional, default: gloo)
     pub fn from_env() -> Result<Self> {
-        let master_addr = std::env::var("MASTER_ADDR")
-            .unwrap_or_else(|_| "localhost".to_string());
+        let master_addr = std::env::var("MASTER_ADDR").unwrap_or_else(|_| "localhost".to_string());
 
         let master_port = std::env::var("MASTER_PORT")
             .unwrap_or_else(|_| "29500".to_string())
             .parse()
-            .map_err(|e| rullur_core::RullurError::InvalidRequest(
-                format!("Invalid MASTER_PORT: {}", e)
-            ))?;
+            .map_err(|e| {
+                rullur_core::RullurError::InvalidRequest(format!("Invalid MASTER_PORT: {}", e))
+            })?;
 
         let rank = std::env::var("RANK")
             .unwrap_or_else(|_| "0".to_string())
             .parse()
-            .map_err(|e| rullur_core::RullurError::InvalidRequest(
-                format!("Invalid RANK: {}", e)
-            ))?;
+            .map_err(|e| {
+                rullur_core::RullurError::InvalidRequest(format!("Invalid RANK: {}", e))
+            })?;
 
         let world_size = std::env::var("WORLD_SIZE")
             .unwrap_or_else(|_| "1".to_string())
             .parse()
-            .map_err(|e| rullur_core::RullurError::InvalidRequest(
-                format!("Invalid WORLD_SIZE: {}", e)
-            ))?;
+            .map_err(|e| {
+                rullur_core::RullurError::InvalidRequest(format!("Invalid WORLD_SIZE: {}", e))
+            })?;
 
-        let backend_type = std::env::var("BACKEND")
-            .unwrap_or_else(|_| "gloo".to_string());
+        let backend_type = std::env::var("BACKEND").unwrap_or_else(|_| "gloo".to_string());
 
         Ok(Self {
             master_addr,

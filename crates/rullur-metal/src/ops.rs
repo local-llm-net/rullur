@@ -53,8 +53,16 @@ impl RmsNormMetal {
         encoder.set_buffer(2, Some(output.raw_buffer()), 0);
 
         let hidden_dim_u32 = hidden_dim as u32;
-        encoder.set_bytes(3, std::mem::size_of::<u32>() as u64, &hidden_dim_u32 as *const u32 as *const _);
-        encoder.set_bytes(4, std::mem::size_of::<f32>() as u64, &self.eps as *const f32 as *const _);
+        encoder.set_bytes(
+            3,
+            std::mem::size_of::<u32>() as u64,
+            &hidden_dim_u32 as *const u32 as *const _,
+        );
+        encoder.set_bytes(
+            4,
+            std::mem::size_of::<f32>() as u64,
+            &self.eps as *const f32 as *const _,
+        );
 
         let grid_size = MTLSize::new(batch_size as u64, 1, 1);
         let threadgroup_size = MTLSize::new(1, 1, 1);
@@ -128,9 +136,21 @@ impl AwqDequantizeMetal {
         let in_features_u32 = in_features as u32;
         let group_size_u32 = self.group_size as u32;
 
-        encoder.set_bytes(4, std::mem::size_of::<u32>() as u64, &out_features_u32 as *const u32 as *const _);
-        encoder.set_bytes(5, std::mem::size_of::<u32>() as u64, &in_features_u32 as *const u32 as *const _);
-        encoder.set_bytes(6, std::mem::size_of::<u32>() as u64, &group_size_u32 as *const u32 as *const _);
+        encoder.set_bytes(
+            4,
+            std::mem::size_of::<u32>() as u64,
+            &out_features_u32 as *const u32 as *const _,
+        );
+        encoder.set_bytes(
+            5,
+            std::mem::size_of::<u32>() as u64,
+            &in_features_u32 as *const u32 as *const _,
+        );
+        encoder.set_bytes(
+            6,
+            std::mem::size_of::<u32>() as u64,
+            &group_size_u32 as *const u32 as *const _,
+        );
 
         let total = (out_features * in_features) as u64;
         let grid_size = MTLSize::new(total, 1, 1);

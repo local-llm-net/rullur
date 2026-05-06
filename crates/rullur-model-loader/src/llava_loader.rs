@@ -283,10 +283,7 @@ impl LLaVAProjectorWeightNames {
 
     /// Get all weight names
     fn all_names(&self) -> Vec<&str> {
-        let mut names = vec![
-            self.linear1_weight.as_str(),
-            self.linear1_bias.as_str(),
-        ];
+        let mut names = vec![self.linear1_weight.as_str(), self.linear1_bias.as_str()];
 
         if let Some(ref w) = self.linear2_weight {
             names.push(w.as_str());
@@ -367,7 +364,10 @@ mod tests {
 
         // Projector (MLP)
         assert!(names.projector.linear2_weight.is_some());
-        assert_eq!(names.projector.linear1_weight, "model.mm_projector.0.weight");
+        assert_eq!(
+            names.projector.linear1_weight,
+            "model.mm_projector.0.weight"
+        );
 
         // LLM
         assert_eq!(names.llm.layers.len(), 32);

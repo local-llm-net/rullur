@@ -20,7 +20,7 @@
 //!   t2 = FusedRmsNormGEMM(input, weight)  // 1.7x faster!
 //! ```
 
-use crate::{passes::OptimizationPass, Result, fusion::FusionPattern};
+use crate::{fusion::FusionPattern, passes::OptimizationPass, Result};
 use rullur_decomposer::graph::ComputeGraph;
 use rullur_micro_ops::{MicroOp, MicroOpType};
 
@@ -32,10 +32,7 @@ pub struct FusionDetectionPass {
 impl FusionDetectionPass {
     pub fn new() -> Self {
         Self {
-            enabled_patterns: vec![
-                FusionPattern::RmsNormGemm,
-                FusionPattern::ElementwiseChain,
-            ],
+            enabled_patterns: vec![FusionPattern::RmsNormGemm, FusionPattern::ElementwiseChain],
         }
     }
 
@@ -111,7 +108,11 @@ impl FusionDetectionPass {
     }
 
     /// Apply fusion opportunities to the graph
-    fn apply_fusions(&self, mut graph: ComputeGraph, opportunities: Vec<FusionOpportunity>) -> Result<ComputeGraph> {
+    fn apply_fusions(
+        &self,
+        mut graph: ComputeGraph,
+        opportunities: Vec<FusionOpportunity>,
+    ) -> Result<ComputeGraph> {
         // Sort opportunities by first operation index (descending) to avoid index invalidation
         let mut sorted_opps = opportunities;
         sorted_opps.sort_by(|a, b| b.ops[0].cmp(&a.ops[0]));
@@ -134,7 +135,11 @@ impl FusionDetectionPass {
     }
 
     /// Apply RmsNorm+GEMM fusion
-    fn apply_rmsnorm_gemm_fusion(&self, mut graph: ComputeGraph, op_indices: &[usize]) -> Result<ComputeGraph> {
+    fn apply_rmsnorm_gemm_fusion(
+        &self,
+        mut graph: ComputeGraph,
+        op_indices: &[usize],
+    ) -> Result<ComputeGraph> {
         if op_indices.len() != 2 {
             return Ok(graph);
         }
@@ -152,9 +157,15 @@ impl FusionDetectionPass {
         };
 
         let (m, n, k, trans_a, trans_b, alpha, beta) = match &gemm_op.op_type {
-            MicroOpType::Gemm { m, n, k, trans_a, trans_b, alpha, beta } => {
-                (*m, *n, *k, *trans_a, *trans_b, *alpha, *beta)
-            }
+            MicroOpType::Gemm {
+                m,
+                n,
+                k,
+                trans_a,
+                trans_b,
+                alpha,
+                beta,
+            } => (*m, *n, *k, *trans_a, *trans_b, *alpha, *beta),
             _ => return Ok(graph),
         };
 
@@ -198,7 +209,11 @@ impl FusionDetectionPass {
     }
 
     /// Apply elementwise chain fusion
-    fn apply_elementwise_chain_fusion(&self, mut graph: ComputeGraph, op_indices: &[usize]) -> Result<ComputeGraph> {
+    fn apply_elementwise_chain_fusion(
+        &self,
+        mut graph: ComputeGraph,
+        op_indices: &[usize],
+    ) -> Result<ComputeGraph> {
         if op_indices.len() < 2 {
             return Ok(graph);
         }
@@ -272,7 +287,9 @@ impl OptimizationPass for FusionDetectionPass {
         for opp in &opportunities {
             tracing::debug!(
                 "Fusion opportunity: {:?} (ops {:?}, {:.1}x speedup)",
-                opp.pattern, opp.ops, opp.expected_speedup
+                opp.pattern,
+                opp.ops,
+                opp.expected_speedup
             );
         }
 
@@ -319,14 +336,17 @@ mod tests {
         let ops = vec![
             MicroOp {
                 id: 0,
-                op_type: MicroOpType::RmsNorm { eps: 1e-5, hidden_size: 512 },
+                op_type: MicroOpType::RmsNorm {
+                    eps: 1e-5,
+                    hidden_size: 512,
+                },
                 inputs: vec![TensorId(0)],
                 outputs: vec![TensorId(1)],
                 flops: 100,
-                    attributes: rullur_micro_ops::MicroOpAttributes::default(),
-                    hardware_hint: rullur_micro_ops::HardwareHint::CudaCore,
-                    fusable: true,
-                },
+                attributes: rullur_micro_ops::MicroOpAttributes::default(),
+                hardware_hint: rullur_micro_ops::HardwareHint::CudaCore,
+                fusable: true,
+            },
             MicroOp {
                 id: 1,
                 op_type: MicroOpType::Gemm {
@@ -341,10 +361,10 @@ mod tests {
                 inputs: vec![TensorId(1), TensorId(2)],
                 outputs: vec![TensorId(3)],
                 flops: 1000,
-                    attributes: rullur_micro_ops::MicroOpAttributes::default(),
-                    hardware_hint: rullur_micro_ops::HardwareHint::CudaCore,
-                    fusable: true,
-                },
+                attributes: rullur_micro_ops::MicroOpAttributes::default(),
+                hardware_hint: rullur_micro_ops::HardwareHint::CudaCore,
+                fusable: true,
+            },
         ];
 
         let opp = pass.detect_rmsnorm_gemm(&ops, 0);
@@ -363,7 +383,10 @@ mod tests {
             ops: vec![
                 MicroOp {
                     id: 0,
-                    op_type: MicroOpType::RmsNorm { eps: 1e-5, hidden_size: 512 },
+                    op_type: MicroOpType::RmsNorm {
+                        eps: 1e-5,
+                        hidden_size: 512,
+                    },
                     inputs: vec![TensorId(0)],
                     outputs: vec![TensorId(1)],
                     flops: 100,
@@ -422,30 +445,30 @@ mod tests {
                 inputs: vec![TensorId(0), TensorId(1)],
                 outputs: vec![TensorId(2)],
                 flops: 100,
-                    attributes: rullur_micro_ops::MicroOpAttributes::default(),
-                    hardware_hint: rullur_micro_ops::HardwareHint::CudaCore,
-                    fusable: true,
-                },
+                attributes: rullur_micro_ops::MicroOpAttributes::default(),
+                hardware_hint: rullur_micro_ops::HardwareHint::CudaCore,
+                fusable: true,
+            },
             MicroOp {
                 id: 1,
                 op_type: MicroOpType::ElementwiseBinary { op: BinaryOp::Mul },
                 inputs: vec![TensorId(2), TensorId(3)],
                 outputs: vec![TensorId(4)],
                 flops: 100,
-                    attributes: rullur_micro_ops::MicroOpAttributes::default(),
-                    hardware_hint: rullur_micro_ops::HardwareHint::CudaCore,
-                    fusable: true,
-                },
+                attributes: rullur_micro_ops::MicroOpAttributes::default(),
+                hardware_hint: rullur_micro_ops::HardwareHint::CudaCore,
+                fusable: true,
+            },
             MicroOp {
                 id: 2,
                 op_type: MicroOpType::ElementwiseBinary { op: BinaryOp::Sub },
                 inputs: vec![TensorId(4), TensorId(5)],
                 outputs: vec![TensorId(6)],
                 flops: 100,
-                    attributes: rullur_micro_ops::MicroOpAttributes::default(),
-                    hardware_hint: rullur_micro_ops::HardwareHint::CudaCore,
-                    fusable: true,
-                },
+                attributes: rullur_micro_ops::MicroOpAttributes::default(),
+                hardware_hint: rullur_micro_ops::HardwareHint::CudaCore,
+                fusable: true,
+            },
         ];
 
         let opp = pass.detect_elementwise_chain(&ops, 0);

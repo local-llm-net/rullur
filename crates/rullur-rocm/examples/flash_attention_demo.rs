@@ -30,7 +30,11 @@ fn main() {
     let k: Vec<f32> = (0..size).map(|i| (i as f32 * 0.01).cos()).collect();
     let v: Vec<f32> = (0..size).map(|i| (i as f32 * 0.01).tan()).collect();
 
-    println!("Input size: {} elements ({} MB)", size, size * 4 / 1024 / 1024);
+    println!(
+        "Input size: {} elements ({} MB)",
+        size,
+        size * 4 / 1024 / 1024
+    );
     println!();
 
     // Initialize HIP context
@@ -120,7 +124,11 @@ fn main() {
         let elapsed = start.elapsed();
         times.push(elapsed);
 
-        print!("  Iteration {}: {:.2}ms\r", i + 1, elapsed.as_secs_f64() * 1000.0);
+        print!(
+            "  Iteration {}: {:.2}ms\r",
+            i + 1,
+            elapsed.as_secs_f64() * 1000.0
+        );
     }
     println!();
     println!();

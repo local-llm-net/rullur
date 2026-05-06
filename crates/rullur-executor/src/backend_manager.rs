@@ -3,9 +3,9 @@
 //! Provides unified interface for executing operations across different hardware backends
 //! (CPU, CUDA, ROCm, Metal, Vulkan) with integrated memory management.
 
-use crate::memory_pool::{MemoryPoolManager, PoolType, BlockHandle};
-use rullur_core::{Backend, BackendType, BufferId, BufferMap, Result, RullurError, TensorShape};
+use crate::memory_pool::{BlockHandle, MemoryPoolManager, PoolType};
 use parking_lot::RwLock;
+use rullur_core::{Backend, BackendType, BufferId, BufferMap, Result, RullurError, TensorShape};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -105,7 +105,10 @@ impl BackendContext {
 
     /// Free buffer and return memory to pool
     pub fn free_buffer(&self, buffer_id: BufferId) -> Result<()> {
-        let handle = self.buffer_to_handle.write().remove(&buffer_id)
+        let handle = self
+            .buffer_to_handle
+            .write()
+            .remove(&buffer_id)
             .ok_or_else(|| RullurError::Backend(format!("Buffer {:?} not found", buffer_id)))?;
 
         self.buffer_shapes.write().remove(&buffer_id);
@@ -117,7 +120,11 @@ impl BackendContext {
 
     /// Get buffer data
     pub fn get_buffer_data(&self, buffer_id: BufferId) -> Result<Vec<u8>> {
-        let handle = self.buffer_to_handle.read().get(&buffer_id).copied()
+        let handle = self
+            .buffer_to_handle
+            .read()
+            .get(&buffer_id)
+            .copied()
             .ok_or_else(|| RullurError::Backend(format!("Buffer {:?} not found", buffer_id)))?;
 
         self.memory_pool.get(handle)
@@ -125,7 +132,11 @@ impl BackendContext {
 
     /// Update buffer data
     pub fn update_buffer_data(&self, buffer_id: BufferId, data: Vec<u8>) -> Result<()> {
-        let handle = self.buffer_to_handle.read().get(&buffer_id).copied()
+        let handle = self
+            .buffer_to_handle
+            .read()
+            .get(&buffer_id)
+            .copied()
             .ok_or_else(|| RullurError::Backend(format!("Buffer {:?} not found", buffer_id)))?;
 
         let mut buffer_data = self.memory_pool.get_mut(handle)?;
@@ -351,7 +362,7 @@ impl Default for BackendRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rullur_core::{DataType, TensorLayout, MicroOpTrait};
+    use rullur_core::{DataType, MicroOpTrait, TensorLayout};
 
     // Mock backend for testing
     struct MockBackend {
@@ -363,11 +374,7 @@ mod tests {
             self
         }
 
-        fn execute_micro_op(
-            &self,
-            _op: &dyn MicroOpTrait,
-            _buffers: &BufferMap,
-        ) -> Result<()> {
+        fn execute_micro_op(&self, _op: &dyn MicroOpTrait, _buffers: &BufferMap) -> Result<()> {
             Ok(())
         }
 
@@ -472,7 +479,9 @@ mod tests {
             layout: TensorLayout::RowMajor,
         };
 
-        let buffer_id = context.allocate_buffer(&shape, PoolType::Activations).unwrap();
+        let buffer_id = context
+            .allocate_buffer(&shape, PoolType::Activations)
+            .unwrap();
 
         // Verify stats
         let stats = context.memory_stats();

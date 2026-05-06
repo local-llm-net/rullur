@@ -448,12 +448,7 @@ extern "C" {
 
     pub fn cudaMalloc(devPtr: *mut *mut c_void, size: usize) -> c_int;
     pub fn cudaFree(devPtr: *mut c_void) -> c_int;
-    pub fn cudaMemcpy(
-        dst: *mut c_void,
-        src: *const c_void,
-        count: usize,
-        kind: c_int,
-    ) -> c_int;
+    pub fn cudaMemcpy(dst: *mut c_void, src: *const c_void, count: usize, kind: c_int) -> c_int;
     pub fn cudaMemcpyAsync(
         dst: *mut c_void,
         src: *const c_void,
@@ -997,9 +992,9 @@ pub const CUBLAS_OP_N: c_int = 0;
 pub const CUBLAS_OP_T: c_int = 1;
 
 // cuBLAS data types (cudaDataType_t values)
-pub const CUDA_R_16F: c_int = 2;    // half (IEEE 754 FP16)
-pub const CUDA_R_16BF: c_int = 14;  // bfloat16
-pub const CUDA_R_32F: c_int = 0;    // float (IEEE 754 FP32)
+pub const CUDA_R_16F: c_int = 2; // half (IEEE 754 FP16)
+pub const CUDA_R_16BF: c_int = 14; // bfloat16
+pub const CUDA_R_32F: c_int = 0; // float (IEEE 754 FP32)
 pub const CUDA_R_8F_E4M3: c_int = 28; // FP8 E4M3
 pub const CUDA_R_8F_E5M2: c_int = 29; // FP8 E5M2
 

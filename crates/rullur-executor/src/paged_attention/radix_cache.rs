@@ -8,9 +8,9 @@
 
 use super::block_manager::{BlockAllocator, BlockId, RequestId};
 use parking_lot::RwLock;
+use rullur_core::{Result, RullurError};
 use std::collections::HashMap;
 use std::sync::Arc;
-use rullur_core::{Result, RullurError};
 
 /// Token sequence type
 pub type TokenSeq = Vec<u32>;
@@ -186,7 +186,9 @@ impl RadixCache {
         }
 
         // Store current node for this request
-        self.active_requests.write().insert(request_id, current.clone());
+        self.active_requests
+            .write()
+            .insert(request_id, current.clone());
 
         // Update statistics
         {
@@ -216,11 +218,9 @@ impl RadixCache {
     ) -> Result<()> {
         let current_node = {
             let active = self.active_requests.read();
-            active.get(&request_id)
-                .cloned()
-                .ok_or_else(|| RullurError::Backend(
-                    format!("Request {:?} not found in radix cache", request_id)
-                ))?
+            active.get(&request_id).cloned().ok_or_else(|| {
+                RullurError::Backend(format!("Request {:?} not found in radix cache", request_id))
+            })?
         };
 
         let mut current = current_node;
@@ -242,9 +242,10 @@ impl RadixCache {
                 child_node.inc_ref();
             } else {
                 // Create new child
-                let new_node = Arc::new(RwLock::new(
-                    RadixNode::new_child(token, node.prefix_len + 1)
-                ));
+                let new_node = Arc::new(RwLock::new(RadixNode::new_child(
+                    token,
+                    node.prefix_len + 1,
+                )));
 
                 // Assign blocks at block boundaries: one block covers block_size tokens.
                 // Only the first token in each block gets the block assigned.
@@ -273,10 +274,9 @@ impl RadixCache {
     pub fn remove_request(&self, request_id: RequestId) -> Result<()> {
         let node = {
             let mut active = self.active_requests.write();
-            active.remove(&request_id)
-                .ok_or_else(|| RullurError::Backend(
-                    format!("Request {:?} not found", request_id)
-                ))?
+            active.remove(&request_id).ok_or_else(|| {
+                RullurError::Backend(format!("Request {:?} not found", request_id))
+            })?
         };
 
         // Decrement reference count

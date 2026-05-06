@@ -44,11 +44,7 @@ impl Default for CorsConfig {
                 "http://127.0.0.1:3000".to_string(),
                 "http://127.0.0.1:8080".to_string(),
             ],
-            allowed_methods: vec![
-                "GET".to_string(),
-                "POST".to_string(),
-                "OPTIONS".to_string(),
-            ],
+            allowed_methods: vec!["GET".to_string(), "POST".to_string(), "OPTIONS".to_string()],
             allowed_headers: vec![
                 "Content-Type".to_string(),
                 "Authorization".to_string(),
@@ -244,7 +240,10 @@ impl ApiServer {
             .route("/v1/chat/completions", post(create_chat_completion))
             .route("/v1/embeddings", post(create_embedding))
             .route("/v1/completions/stream", post(create_completion_stream))
-            .route("/v1/chat/completions/stream", post(create_chat_completion_stream));
+            .route(
+                "/v1/chat/completions/stream",
+                post(create_chat_completion_stream),
+            );
 
         // vLLM-compatible routes
         let vllm_routes = Router::new()
@@ -276,34 +275,30 @@ impl ApiServer {
         // 3. Rate limiting
         if let Some(limiter) = &rate_limit_state.limiter {
             let limiter = limiter.clone();
-            app = app.layer(middleware::from_fn(move |req, next: axum::middleware::Next| {
-                let limiter = limiter.clone();
-                async move {
-                    match limiter.check() {
-                        Ok(_) => next.run(req).await,
-                        Err(_) => {
-                            let body = serde_json::json!({
-                                "error": {
-                                    "message": "Rate limit exceeded. Please slow down.",
-                                    "type": "rate_limit_error",
-                                    "code": "rate_limit_exceeded"
-                                }
-                            });
-                            (
-                                StatusCode::TOO_MANY_REQUESTS,
-                                axum::Json(body),
-                            ).into_response()
+            app = app.layer(middleware::from_fn(
+                move |req, next: axum::middleware::Next| {
+                    let limiter = limiter.clone();
+                    async move {
+                        match limiter.check() {
+                            Ok(_) => next.run(req).await,
+                            Err(_) => {
+                                let body = serde_json::json!({
+                                    "error": {
+                                        "message": "Rate limit exceeded. Please slow down.",
+                                        "type": "rate_limit_error",
+                                        "code": "rate_limit_exceeded"
+                                    }
+                                });
+                                (StatusCode::TOO_MANY_REQUESTS, axum::Json(body)).into_response()
+                            }
                         }
                     }
-                }
-            }));
+                },
+            ));
         }
 
         // 4. Authentication
-        app = app.layer(middleware::from_fn_with_state(
-            auth_state,
-            auth_middleware,
-        ));
+        app = app.layer(middleware::from_fn_with_state(auth_state, auth_middleware));
 
         // 5. CORS (if enabled)
         if self.config.enable_cors {
@@ -320,15 +315,48 @@ impl ApiServer {
     pub async fn run(self) -> Result<(), Box<dyn std::error::Error>> {
         let addr: SocketAddr = format!("{}:{}", self.config.host, self.config.port)
             .parse()
-            .map_err(|e| format!("Invalid address '{}:{}': {}", self.config.host, self.config.port, e))?;
+            .map_err(|e| {
+                format!(
+                    "Invalid address '{}:{}': {}",
+                    self.config.host, self.config.port, e
+                )
+            })?;
 
         info!("Rullur API server starting on {}", addr);
         info!("Model: {}", self.config.model_name);
         info!("Security:");
-        info!("  Authentication: {}", if self.config.security.auth.enabled { "enabled" } else { "disabled" });
-        info!("  Rate limiting: {}", if self.config.security.rate_limit.enabled { "enabled" } else { "disabled" });
-        info!("  CORS: {}", if self.config.enable_cors { "enabled" } else { "disabled" });
-        info!("  Security headers: {}", if self.config.security.enable_security_headers { "enabled" } else { "disabled" });
+        info!(
+            "  Authentication: {}",
+            if self.config.security.auth.enabled {
+                "enabled"
+            } else {
+                "disabled"
+            }
+        );
+        info!(
+            "  Rate limiting: {}",
+            if self.config.security.rate_limit.enabled {
+                "enabled"
+            } else {
+                "disabled"
+            }
+        );
+        info!(
+            "  CORS: {}",
+            if self.config.enable_cors {
+                "enabled"
+            } else {
+                "disabled"
+            }
+        );
+        info!(
+            "  Security headers: {}",
+            if self.config.security.enable_security_headers {
+                "enabled"
+            } else {
+                "disabled"
+            }
+        );
         info!("Endpoints:");
         info!("  OpenAI-compatible:");
         info!("    POST /v1/completions");

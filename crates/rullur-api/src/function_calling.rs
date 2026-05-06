@@ -3,10 +3,10 @@
 //! This module provides function calling support compatible with OpenAI's API.
 //! It allows models to call external functions/tools in a structured way.
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value as JsonValue;
 use crate::errors::{ApiError, ApiResult};
 use crate::models::{ChatMessage, FunctionCall};
+use serde::{Deserialize, Serialize};
+use serde_json::Value as JsonValue;
 
 /// Function definition for function calling
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -32,9 +32,7 @@ pub enum FunctionCallMode {
     None,
 
     /// Force a specific function call
-    Specific {
-        name: String,
-    },
+    Specific { name: String },
 }
 
 impl Default for FunctionCallMode {
@@ -125,7 +123,8 @@ impl FunctionPromptBuilder {
             prompt.push_str("# Available Functions\n\n");
             prompt.push_str("You have access to the following functions. ");
             prompt.push_str("Use them when appropriate by responding with a JSON object ");
-            prompt.push_str("in the format: {\"name\": \"function_name\", \"arguments\": {...}}\n\n");
+            prompt
+                .push_str("in the format: {\"name\": \"function_name\", \"arguments\": {...}}\n\n");
 
             for func in &self.functions {
                 prompt.push_str(&format!("## Function: {}\n", func.name));
@@ -162,10 +161,8 @@ impl FunctionPromptBuilder {
                 "function" => {
                     // Function result
                     if let Some(name) = &msg.name {
-                        prompt.push_str(&format!(
-                            "Function {} returned: {}\n\n",
-                            name, msg.content
-                        ));
+                        prompt
+                            .push_str(&format!("Function {} returned: {}\n\n", name, msg.content));
                     }
                 }
                 _ => {}
@@ -176,7 +173,9 @@ impl FunctionPromptBuilder {
         match &self.function_call_mode {
             FunctionCallMode::Auto => {
                 prompt.push_str("Assistant: ");
-                prompt.push_str("(Respond normally, or call a function if appropriate by outputting JSON)\n");
+                prompt.push_str(
+                    "(Respond normally, or call a function if appropriate by outputting JSON)\n",
+                );
             }
             FunctionCallMode::None => {
                 prompt.push_str("Assistant: ");
@@ -225,8 +224,7 @@ impl FunctionPromptBuilder {
                     Ok(json) => {
                         if let Some(name) = json.get("name").and_then(|v| v.as_str()) {
                             let empty_obj = serde_json::json!({});
-                            let arguments = json.get("arguments")
-                                .unwrap_or(&empty_obj);
+                            let arguments = json.get("arguments").unwrap_or(&empty_obj);
 
                             return Ok(Some(FunctionCall {
                                 name: name.to_string(),
@@ -248,22 +246,22 @@ impl FunctionPromptBuilder {
     /// Validate function call against definitions
     pub fn validate_function_call(&self, func_call: &FunctionCall) -> ApiResult<()> {
         // Check if function exists
-        let _func_def = self.functions.iter()
+        let _func_def = self
+            .functions
+            .iter()
             .find(|f| f.name == func_call.name)
-            .ok_or_else(|| ApiError::InvalidRequest(
-                format!("Function '{}' not found", func_call.name)
-            ))?;
+            .ok_or_else(|| {
+                ApiError::InvalidRequest(format!("Function '{}' not found", func_call.name))
+            })?;
 
         // Parse arguments
         let args: JsonValue = serde_json::from_str(&func_call.arguments)
-            .map_err(|e| ApiError::InvalidRequest(
-                format!("Invalid function arguments: {}", e)
-            ))?;
+            .map_err(|e| ApiError::InvalidRequest(format!("Invalid function arguments: {}", e)))?;
 
         // Basic validation: check if it's an object
         if !args.is_object() {
             return Err(ApiError::InvalidRequest(
-                "Function arguments must be a JSON object".to_string()
+                "Function arguments must be a JSON object".to_string(),
             ));
         }
 
@@ -310,14 +308,12 @@ mod tests {
     fn test_build_prompt() {
         let builder = FunctionPromptBuilder::new(vec![create_test_function()]);
 
-        let messages = vec![
-            ChatMessage {
-                role: "user".to_string(),
-                content: "What's the weather in Boston?".to_string(),
-                name: None,
-                function_call: None,
-            },
-        ];
+        let messages = vec![ChatMessage {
+            role: "user".to_string(),
+            content: "What's the weather in Boston?".to_string(),
+            name: None,
+            function_call: None,
+        }];
 
         let prompt = builder.build_prompt(&messages);
 
@@ -333,7 +329,13 @@ mod tests {
 
         assert!(schema.is_object());
         assert_eq!(
-            schema.get("properties").unwrap().get("name").unwrap().get("enum").unwrap()[0],
+            schema
+                .get("properties")
+                .unwrap()
+                .get("name")
+                .unwrap()
+                .get("enum")
+                .unwrap()[0],
             "get_weather"
         );
     }

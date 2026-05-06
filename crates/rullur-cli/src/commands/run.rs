@@ -1,14 +1,14 @@
 //! Run command - Text generation inference
 
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 use colored::*;
 use indicatif::{ProgressBar, ProgressStyle};
 use std::path::PathBuf;
 use std::time::Instant;
 use tokenizers::Tokenizer;
 
-use rullur_model_loader::SafeTensorsLoader;
 use crate::llama::{LlamaConfig, LlamaModel};
+use rullur_model_loader::SafeTensorsLoader;
 
 /// Run text generation on a model
 pub fn run(
@@ -32,21 +32,26 @@ pub fn run(
         bail!("config.json not found in model directory");
     }
 
-    let config_str = std::fs::read_to_string(&config_path)
-        .context("Failed to read config.json")?;
-    let config_json: serde_json::Value = serde_json::from_str(&config_str)
-        .context("Failed to parse config.json")?;
+    let config_str = std::fs::read_to_string(&config_path).context("Failed to read config.json")?;
+    let config_json: serde_json::Value =
+        serde_json::from_str(&config_str).context("Failed to parse config.json")?;
 
     // Extract model parameters
     let hidden_size = config_json["hidden_size"].as_u64().unwrap_or(2048) as usize;
     let num_layers = config_json["num_hidden_layers"].as_u64().unwrap_or(24) as usize;
     let num_heads = config_json["num_attention_heads"].as_u64().unwrap_or(16) as usize;
-    let num_kv_heads = config_json["num_key_value_heads"].as_u64().unwrap_or(num_heads as u64) as usize;
+    let num_kv_heads = config_json["num_key_value_heads"]
+        .as_u64()
+        .unwrap_or(num_heads as u64) as usize;
     let vocab_size = config_json["vocab_size"].as_u64().unwrap_or(32000) as usize;
-    let intermediate_size = config_json["intermediate_size"].as_u64().unwrap_or(hidden_size as u64 * 4) as usize;
+    let intermediate_size = config_json["intermediate_size"]
+        .as_u64()
+        .unwrap_or(hidden_size as u64 * 4) as usize;
     let rms_norm_eps = config_json["rms_norm_eps"].as_f64().unwrap_or(1e-6) as f32;
     let rope_theta = config_json["rope_theta"].as_f64().unwrap_or(10000.0) as f32;
-    let max_position_embeddings = config_json["max_position_embeddings"].as_u64().unwrap_or(8192) as usize;
+    let max_position_embeddings = config_json["max_position_embeddings"]
+        .as_u64()
+        .unwrap_or(8192) as usize;
     let tie_word_embeddings = config_json["tie_word_embeddings"].as_bool().unwrap_or(true);
     let eos_token_id = config_json["eos_token_id"].as_u64().unwrap_or(0) as u32;
 
@@ -55,12 +60,21 @@ pub fn run(
     println!("  {} {}", "Model type:".dimmed(), model_type);
     println!("  {} {}", "Hidden size:".dimmed(), hidden_size);
     println!("  {} {}", "Layers:".dimmed(), num_layers);
-    println!("  {} {} (KV: {})", "Attention heads:".dimmed(), num_heads, num_kv_heads);
+    println!(
+        "  {} {} (KV: {})",
+        "Attention heads:".dimmed(),
+        num_heads,
+        num_kv_heads
+    );
     println!("  {} {}", "Vocab size:".dimmed(), vocab_size);
     if verbose {
         println!("  {} {}", "Intermediate size:".dimmed(), intermediate_size);
         println!("  {} {}", "RoPE theta:".dimmed(), rope_theta);
-        println!("  {} {}", "Max positions:".dimmed(), max_position_embeddings);
+        println!(
+            "  {} {}",
+            "Max positions:".dimmed(),
+            max_position_embeddings
+        );
     }
 
     // Create LlamaConfig
@@ -89,32 +103,44 @@ pub fn run(
 
     // Find and load weights
     let weights_path = find_weights_file(&model_path)?;
-    println!("  {} Loading weights from {:?}...", "→".dimmed(), weights_path.file_name().unwrap());
+    println!(
+        "  {} Loading weights from {:?}...",
+        "→".dimmed(),
+        weights_path.file_name().unwrap()
+    );
 
     let start = Instant::now();
-    let loader = SafeTensorsLoader::from_file(&weights_path)
-        .context("Failed to load weights")?;
+    let loader = SafeTensorsLoader::from_file(&weights_path).context("Failed to load weights")?;
 
     // Build LLaMA model
     println!("  {} Building model...", "→".dimmed());
-    let model = LlamaModel::from_safetensors(&loader, config)
-        .context("Failed to build LLaMA model")?;
+    let model =
+        LlamaModel::from_safetensors(&loader, config).context("Failed to build LLaMA model")?;
 
     let load_time = start.elapsed();
-    println!("  {} Model loaded in {:.2}s", "✓".green(), load_time.as_secs_f32());
+    println!(
+        "  {} Model loaded in {:.2}s",
+        "✓".green(),
+        load_time.as_secs_f32()
+    );
 
     // Encode prompt
     println!();
     println!("{} \"{}\"", "Prompt:".cyan().bold(), prompt);
 
-    let encoding = tokenizer.encode(prompt.clone(), true)
+    let encoding = tokenizer
+        .encode(prompt.clone(), true)
         .map_err(|e| anyhow::anyhow!("Failed to encode prompt: {}", e))?;
 
     let input_ids: Vec<u32> = encoding.get_ids().to_vec();
     let num_prompt_tokens = input_ids.len();
 
     if verbose {
-        println!("  {} Prompt tokens: {:?}", "→".dimmed(), &input_ids[..input_ids.len().min(20)]);
+        println!(
+            "  {} Prompt tokens: {:?}",
+            "→".dimmed(),
+            &input_ids[..input_ids.len().min(20)]
+        );
     }
 
     // Run generation
@@ -132,7 +158,8 @@ pub fn run(
     let start = Instant::now();
 
     // Initialize KV cache
-    let mut kv_cache = crate::llama::KVCache::new(model.config.num_hidden_layers, model.config.num_kv_heads);
+    let mut kv_cache =
+        crate::llama::KVCache::new(model.config.num_hidden_layers, model.config.num_kv_heads);
 
     // Process prompt tokens (prefill)
     pb.set_message("prefill");
@@ -189,12 +216,14 @@ pub fn run(
     };
 
     // Decode full output
-    let output_ids: Vec<u32> = input_ids.iter()
+    let output_ids: Vec<u32> = input_ids
+        .iter()
         .chain(generated_tokens.iter())
         .copied()
         .collect();
 
-    let output_text = tokenizer.decode(&output_ids, true)
+    let output_text = tokenizer
+        .decode(&output_ids, true)
         .map_err(|e| anyhow::anyhow!("Failed to decode output: {}", e))?;
 
     println!();
@@ -208,8 +237,18 @@ pub fn run(
     println!("  {} {} tokens", "Prompt:".dimmed(), num_prompt_tokens);
     println!("  {} {} tokens", "Generated:".dimmed(), num_generated);
     println!();
-    println!("  {} {:.2}s ({:.1} tok/s)", "Prefill:".dimmed(), prefill_time.as_secs_f32(), prefill_speed);
-    println!("  {} {:.2}s ({:.1} tok/s)", "Decode:".dimmed(), decode_time.as_secs_f32(), decode_speed);
+    println!(
+        "  {} {:.2}s ({:.1} tok/s)",
+        "Prefill:".dimmed(),
+        prefill_time.as_secs_f32(),
+        prefill_speed
+    );
+    println!(
+        "  {} {:.2}s ({:.1} tok/s)",
+        "Decode:".dimmed(),
+        decode_time.as_secs_f32(),
+        decode_speed
+    );
     println!("  {} {:.2}s", "Total:".dimmed(), total_time.as_secs_f32());
 
     Ok(())
@@ -298,13 +337,20 @@ fn find_weights_file(model_path: &PathBuf) -> Result<PathBuf> {
     if let Ok(entries) = std::fs::read_dir(model_path) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().map(|e| e == "safetensors").unwrap_or(false) {
+            if path
+                .extension()
+                .map(|e| e == "safetensors")
+                .unwrap_or(false)
+            {
                 return Ok(path);
             }
         }
     }
 
-    bail!("No weight files found in {:?}. Expected model.safetensors or similar.", model_path)
+    bail!(
+        "No weight files found in {:?}. Expected model.safetensors or similar.",
+        model_path
+    )
 }
 
 /// List available models in cache

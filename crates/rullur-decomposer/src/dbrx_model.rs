@@ -2,8 +2,8 @@
 //!
 //! DBRX is a Mixture of Experts model with 16 experts and top-4 routing.
 
-use crate::graph::GraphBuilder;
 use crate::dbrx::{DbrxDecomposer, DbrxExpertWeights, DbrxLayerWeights};
+use crate::graph::GraphBuilder;
 use rullur_core::{DataType, Result, TensorId, TensorShape};
 use rullur_model_loader::ModelMetadata;
 
@@ -32,7 +32,10 @@ impl DbrxModel {
     /// Create a new DBRX model decomposer
     pub fn new(metadata: ModelMetadata) -> Self {
         let decomposer = DbrxDecomposer::new(metadata.clone());
-        Self { metadata, decomposer }
+        Self {
+            metadata,
+            decomposer,
+        }
     }
 
     /// Get metadata
@@ -69,13 +72,21 @@ impl DbrxModel {
         let mut x = embeddings;
         for layer_weights in &weights.layers {
             x = self.decomposer.decompose_transformer_layer(
-                builder, x, layer_weights, batch_size, seq_len,
+                builder,
+                x,
+                layer_weights,
+                batch_size,
+                seq_len,
             )?;
         }
 
         // 3. Final layer normalization
         x = self.decomposer.decompose_rms_norm(
-            builder, x, weights.final_norm, batch_size, seq_len,
+            builder,
+            x,
+            weights.final_norm,
+            batch_size,
+            seq_len,
         )?;
 
         // 4. LM head projection
@@ -124,18 +135,24 @@ impl DbrxModel {
         for _ in 0..self.metadata.num_layers {
             let experts: Vec<DbrxExpertWeights> = (0..num_experts)
                 .map(|_| DbrxExpertWeights {
-                    w1: builder.alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
-                    v1: builder.alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
-                    w2: builder.alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
+                    w1: builder
+                        .alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
+                    v1: builder
+                        .alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
+                    w2: builder
+                        .alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
                 })
                 .collect();
 
             layers.push(DbrxLayerWeights {
                 attn_norm: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-                wqkv: builder.alloc_tensor(TensorShape::new(vec![hidden, qkv_out_dim], DataType::F32)),
-                out_proj: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
+                wqkv: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, qkv_out_dim], DataType::F32)),
+                out_proj: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
                 mlp_norm: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-                router: builder.alloc_tensor(TensorShape::new(vec![hidden, num_experts], DataType::F32)),
+                router: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, num_experts], DataType::F32)),
                 experts,
             });
         }
@@ -209,8 +226,9 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-tie_word_embeddings: false,
-eos_token_id: None,        };
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        };
 
         let model = DbrxModel::new(metadata);
         let mut builder = GraphBuilder::new();

@@ -1,7 +1,7 @@
 //! Full BGE embedding model decomposition
 
-use crate::graph::GraphBuilder;
 use crate::bge::{BgeDecomposer, BgeLayerWeights};
+use crate::graph::GraphBuilder;
 use rullur_core::{DataType, Result, TensorId, TensorShape};
 use rullur_micro_ops::MicroOpType;
 use rullur_model_loader::ModelMetadata;
@@ -42,7 +42,10 @@ impl BgeModel {
     /// Create a new BGE model
     pub fn new(metadata: ModelMetadata) -> Self {
         let decomposer = BgeDecomposer::new(metadata.clone());
-        Self { metadata, decomposer }
+        Self {
+            metadata,
+            decomposer,
+        }
     }
 
     /// Get metadata
@@ -93,7 +96,11 @@ impl BgeModel {
                 hidden_size: hidden,
                 eps: 1e-12,
             },
-            vec![combined_emb, weights.embeddings.norm_weight, weights.embeddings.norm_bias],
+            vec![
+                combined_emb,
+                weights.embeddings.norm_weight,
+                weights.embeddings.norm_bias,
+            ],
             vec![normed_emb],
             (batch_size * seq_len * hidden) as u64,
         )?;
@@ -102,15 +109,23 @@ impl BgeModel {
         let mut x = normed_emb;
         for layer_weights in &weights.layers {
             x = self.decomposer.decompose_encoder_layer(
-                builder, x, layer_weights, batch_size, seq_len,
+                builder,
+                x,
+                layer_weights,
+                batch_size,
+                seq_len,
             )?;
         }
 
         // 5. CLS pooling
-        x = self.decomposer.decompose_cls_pooling(builder, x, batch_size)?;
+        x = self
+            .decomposer
+            .decompose_cls_pooling(builder, x, batch_size)?;
 
         // 6. L2 normalize
-        let output = self.decomposer.decompose_l2_normalize(builder, x, batch_size)?;
+        let output = self
+            .decomposer
+            .decompose_l2_normalize(builder, x, batch_size)?;
 
         Ok(output)
     }
@@ -139,26 +154,38 @@ impl BgeModel {
 
         let layers: Vec<BgeLayerWeights> = (0..self.metadata.num_layers)
             .map(|_| BgeLayerWeights {
-                query_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
+                query_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
                 query_bias: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-                key_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
+                key_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
                 key_bias: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-                value_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
+                value_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
                 value_bias: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-                attn_output_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
-                attn_output_bias: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-                attn_norm_weight: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
+                attn_output_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
+                attn_output_bias: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
+                attn_norm_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
                 attn_norm_bias: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-                intermediate_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
-                intermediate_bias: builder.alloc_tensor(TensorShape::new(vec![intermediate], DataType::F32)),
-                output_weight: builder.alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
+                intermediate_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
+                intermediate_bias: builder
+                    .alloc_tensor(TensorShape::new(vec![intermediate], DataType::F32)),
+                output_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
                 output_bias: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-                output_norm_weight: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-                output_norm_bias: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
+                output_norm_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
+                output_norm_bias: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
             })
             .collect();
 
-        let pooler_weight = builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32));
+        let pooler_weight =
+            builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32));
         let pooler_bias = builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32));
 
         BgeModelWeights {
@@ -235,8 +262,9 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-tie_word_embeddings: false,
-eos_token_id: None,        };
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        };
 
         let model = BgeModel::new(metadata);
         let mut builder = GraphBuilder::new();

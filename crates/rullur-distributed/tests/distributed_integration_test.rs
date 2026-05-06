@@ -2,9 +2,7 @@
 //!
 //! Tests pipeline parallelism and distributed execution scenarios
 
-use rullur_distributed::{
-    Activation, GPipeScheduler, PipelineConfig, PipelineScheduler,
-};
+use rullur_distributed::{Activation, GPipeScheduler, PipelineConfig, PipelineScheduler};
 
 /// Test basic pipeline configuration
 #[test]
@@ -42,10 +40,7 @@ fn test_pipeline_config_uneven() {
     );
 
     println!("✅ Uneven pipeline distribution test passed");
-    println!(
-        "   35 layers → {:?}",
-        config.layers_per_stage
-    );
+    println!("   35 layers → {:?}", config.layers_per_stage);
 }
 
 /// Test GPipe 1F1B schedule generation
@@ -98,13 +93,15 @@ async fn test_pipeline_execution_2_stages() {
 
     // Create test batch using new Activation constructor
     let batch: Vec<Activation> = (0..4)
-        .map(|i| Activation::new(
-            i,
-            vec![1.0; batch_size * seq_len * hidden_dim],
-            batch_size,
-            seq_len,
-            hidden_dim,
-        ))
+        .map(|i| {
+            Activation::new(
+                i,
+                vec![1.0; batch_size * seq_len * hidden_dim],
+                batch_size,
+                seq_len,
+                hidden_dim,
+            )
+        })
         .collect();
 
     // Execute
@@ -113,12 +110,16 @@ async fn test_pipeline_execution_2_stages() {
     assert_eq!(results.len(), 4, "Should process all microbatches");
 
     for (i, result) in results.iter().enumerate() {
+        assert_eq!(result.microbatch_id, i, "Microbatch ID should be preserved");
         assert_eq!(
-            result.microbatch_id, i,
-            "Microbatch ID should be preserved"
+            result.seq_len, seq_len,
+            "Sequence length should be preserved"
         );
-        assert_eq!(result.seq_len, seq_len, "Sequence length should be preserved");
-        assert_eq!(result.data.len(), batch_size * seq_len * hidden_dim, "Data size should be preserved");
+        assert_eq!(
+            result.data.len(),
+            batch_size * seq_len * hidden_dim,
+            "Data size should be preserved"
+        );
     }
 
     println!("✅ 2-stage pipeline execution test passed");
@@ -137,13 +138,15 @@ async fn test_pipeline_execution_4_stages() {
 
     // Create test batch with varying initial values
     let batch: Vec<Activation> = (0..8)
-        .map(|i| Activation::new(
-            i,
-            vec![1.0 + i as f32; batch_size * seq_len * hidden_dim],
-            batch_size,
-            seq_len,
-            hidden_dim,
-        ))
+        .map(|i| {
+            Activation::new(
+                i,
+                vec![1.0 + i as f32; batch_size * seq_len * hidden_dim],
+                batch_size,
+                seq_len,
+                hidden_dim,
+            )
+        })
         .collect();
 
     // Execute
@@ -170,13 +173,15 @@ async fn test_pipeline_varying_microbatches() {
         let scheduler = PipelineScheduler::with_model_config(config, hidden_dim, 128, 4).unwrap();
 
         let batch: Vec<Activation> = (0..num_microbatches)
-            .map(|i| Activation::new(
-                i,
-                vec![i as f32; batch_size * seq_len * hidden_dim],
-                batch_size,
-                seq_len,
-                hidden_dim,
-            ))
+            .map(|i| {
+                Activation::new(
+                    i,
+                    vec![i as f32; batch_size * seq_len * hidden_dim],
+                    batch_size,
+                    seq_len,
+                    hidden_dim,
+                )
+            })
             .collect();
 
         let results = scheduler.execute(batch).await.unwrap();
@@ -207,17 +212,11 @@ fn test_gpipe_schedule_properties() {
         .take_while(|(_, mb)| *mb < config.num_stages)
         .collect();
 
-    assert!(
-        !warmup_ops.is_empty(),
-        "Should have warm-up phase"
-    );
+    assert!(!warmup_ops.is_empty(), "Should have warm-up phase");
 
     // GPipe property 2: Each stage should process each microbatch once
     for stage_id in 0..config.num_stages {
-        let stage_ops: Vec<_> = forward
-            .iter()
-            .filter(|(s, _)| *s == stage_id)
-            .collect();
+        let stage_ops: Vec<_> = forward.iter().filter(|(s, _)| *s == stage_id).collect();
 
         // Each stage should process at least the microbatches
         assert!(
@@ -248,7 +247,10 @@ fn test_large_model_distribution() {
     }
 
     println!("✅ Large model distribution test passed");
-    println!("   80-layer model distributed across 8 stages: {:?}", config.layers_per_stage);
+    println!(
+        "   80-layer model distributed across 8 stages: {:?}",
+        config.layers_per_stage
+    );
 }
 
 /// Test pipeline throughput scaling
@@ -276,10 +278,7 @@ fn test_pipeline_throughput_analysis() {
     println!("   Speedup: {:.2}x", speedup);
 
     // With enough microbatches, should approach num_stages speedup
-    assert!(
-        speedup > 1.5,
-        "Pipeline should provide significant speedup"
-    );
+    assert!(speedup > 1.5, "Pipeline should provide significant speedup");
 }
 
 /// Test error handling in pipeline

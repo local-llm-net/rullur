@@ -87,12 +87,7 @@ impl MetricsCollector {
 
     /// Get peak memory usage in MB
     pub fn peak_memory_mb(&self) -> f64 {
-        self.memory_snapshots
-            .iter()
-            .max()
-            .copied()
-            .unwrap_or(0) as f64
-            / (1024.0 * 1024.0)
+        self.memory_snapshots.iter().max().copied().unwrap_or(0) as f64 / (1024.0 * 1024.0)
     }
 }
 
@@ -138,11 +133,7 @@ impl Statistics {
             return 0.0;
         }
         let mean = self.mean();
-        let variance = self
-            .values
-            .iter()
-            .map(|v| (v - mean).powi(2))
-            .sum::<f64>()
+        let variance = self.values.iter().map(|v| (v - mean).powi(2)).sum::<f64>()
             / (self.values.len() - 1) as f64;
         variance.sqrt()
     }

@@ -3,10 +3,7 @@
 //! This example demonstrates creating and loading .rullur files
 //! with zero-copy memory-mapped access.
 
-use rullur_format::{
-    RullurWriter, RullurReader, MmapRullurReader,
-    RullurMetadata, DataType,
-};
+use rullur_format::{DataType, MmapRullurReader, RullurMetadata, RullurReader, RullurWriter};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("=== Rullur Format Demo ===\n");
@@ -17,14 +14,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 1. Create some sample tensor data
     println!("1. Creating sample tensors...");
     let weights: Vec<f32> = (0..1000).map(|i| i as f32 * 0.01).collect();
-    let weights_bytes: Vec<u8> = weights.iter()
-        .flat_map(|&f| f.to_le_bytes())
-        .collect();
+    let weights_bytes: Vec<u8> = weights.iter().flat_map(|&f| f.to_le_bytes()).collect();
 
     let bias: Vec<f32> = (0..100).map(|i| i as f32 * 0.1).collect();
-    let bias_bytes: Vec<u8> = bias.iter()
-        .flat_map(|&f| f.to_le_bytes())
-        .collect();
+    let bias_bytes: Vec<u8> = bias.iter().flat_map(|&f| f.to_le_bytes()).collect();
 
     println!("   - Created weight tensor: {} elements", weights.len());
     println!("   - Created bias tensor: {} elements\n", bias.len());
@@ -61,7 +54,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("   ✓ Header size: {} bytes", stats.header_size);
     }
     let write_time = start.elapsed();
-    println!("   ✓ Write time: {:.2}ms\n", write_time.as_secs_f64() * 1000.0);
+    println!(
+        "   ✓ Write time: {:.2}ms\n",
+        write_time.as_secs_f64() * 1000.0
+    );
 
     // 3. Read with standard reader
     println!("3. Reading with standard reader...");
@@ -78,14 +74,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("   ✓ Read bias: {} bytes", bias_data.len());
     }
     let read_time = start.elapsed();
-    println!("   ✓ Read time: {:.2}ms\n", read_time.as_secs_f64() * 1000.0);
+    println!(
+        "   ✓ Read time: {:.2}ms\n",
+        read_time.as_secs_f64() * 1000.0
+    );
 
     // 4. Read with memory-mapped reader (zero-copy)
     println!("4. Reading with memory-mapped reader (zero-copy)...");
     let start = std::time::Instant::now();
     {
         let reader = MmapRullurReader::open(temp_path)?;
-        println!("   ✓ Architecture: {}", reader.metadata().architecture.as_str());
+        println!(
+            "   ✓ Architecture: {}",
+            reader.metadata().architecture.as_str()
+        );
         println!("   ✓ Tensor count: {}", reader.tensor_count());
 
         let weight_tensor = reader.get_tensor("model.weight")?;
@@ -105,7 +107,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("   ✓ Bias[99]: {}", bias_floats[99]);
     }
     let mmap_time = start.elapsed();
-    println!("   ✓ Memory-mapped load time: {:.2}ms\n", mmap_time.as_secs_f64() * 1000.0);
+    println!(
+        "   ✓ Memory-mapped load time: {:.2}ms\n",
+        mmap_time.as_secs_f64() * 1000.0
+    );
 
     // 5. Benchmark repeated loads (cached)
     println!("5. Benchmarking cached loads...");
@@ -116,16 +121,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let cached_time = start.elapsed();
     let avg_cached = cached_time.as_secs_f64() * 1000.0 / iterations as f64;
-    println!("   ✓ Average cached load time: {:.3}ms ({} iterations)\n", avg_cached, iterations);
+    println!(
+        "   ✓ Average cached load time: {:.3}ms ({} iterations)\n",
+        avg_cached, iterations
+    );
 
     // 6. Performance summary
     println!("=== Performance Summary ===");
-    println!("Write time:           {:.2}ms", write_time.as_secs_f64() * 1000.0);
-    println!("Standard read:        {:.2}ms", read_time.as_secs_f64() * 1000.0);
-    println!("Memory-mapped (1st):  {:.2}ms", mmap_time.as_secs_f64() * 1000.0);
+    println!(
+        "Write time:           {:.2}ms",
+        write_time.as_secs_f64() * 1000.0
+    );
+    println!(
+        "Standard read:        {:.2}ms",
+        read_time.as_secs_f64() * 1000.0
+    );
+    println!(
+        "Memory-mapped (1st):  {:.2}ms",
+        mmap_time.as_secs_f64() * 1000.0
+    );
     println!("Memory-mapped (avg):  {:.3}ms", avg_cached);
-    println!("\nSpeedup (mmap vs standard): {:.1}x", read_time.as_secs_f64() / mmap_time.as_secs_f64());
-    println!("Speedup (cached):           {:.1}x", read_time.as_secs_f64() * 1000.0 / avg_cached);
+    println!(
+        "\nSpeedup (mmap vs standard): {:.1}x",
+        read_time.as_secs_f64() / mmap_time.as_secs_f64()
+    );
+    println!(
+        "Speedup (cached):           {:.1}x",
+        read_time.as_secs_f64() * 1000.0 / avg_cached
+    );
 
     // Cleanup
     std::fs::remove_file(temp_path)?;

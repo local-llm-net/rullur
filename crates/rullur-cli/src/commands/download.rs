@@ -10,20 +10,25 @@ use std::path::PathBuf;
 
 /// Known small models that work well for testing
 pub const RECOMMENDED_MODELS: &[(&str, &str)] = &[
-    ("HuggingFaceTB/SmolLM2-135M", "SmolLM2 135M - Very small, fast for testing"),
-    ("HuggingFaceTB/SmolLM2-360M", "SmolLM2 360M - Small but capable"),
-    ("TinyLlama/TinyLlama-1.1B-Chat-v1.0", "TinyLlama 1.1B - Good balance of size/quality"),
+    (
+        "HuggingFaceTB/SmolLM2-135M",
+        "SmolLM2 135M - Very small, fast for testing",
+    ),
+    (
+        "HuggingFaceTB/SmolLM2-360M",
+        "SmolLM2 360M - Small but capable",
+    ),
+    (
+        "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+        "TinyLlama 1.1B - Good balance of size/quality",
+    ),
     ("microsoft/phi-2", "Phi-2 2.7B - High quality small model"),
     ("Qwen/Qwen2.5-0.5B", "Qwen2.5 0.5B - Very efficient"),
     ("google/gemma-2b", "Gemma 2B - Google's small model"),
 ];
 
 /// Files needed for model inference
-const MODEL_FILES: &[&str] = &[
-    "config.json",
-    "tokenizer.json",
-    "tokenizer_config.json",
-];
+const MODEL_FILES: &[&str] = &["config.json", "tokenizer.json", "tokenizer_config.json"];
 
 /// Weight file patterns (in priority order)
 const WEIGHT_PATTERNS: &[&str] = &[
@@ -42,11 +47,18 @@ pub fn run(model_id: String, output_dir: Option<PathBuf>, list_recommended: bool
         }
         println!();
         println!("Usage: {} download <MODEL_ID>", "rullur".cyan());
-        println!("Example: {} download HuggingFaceTB/SmolLM2-135M", "rullur".cyan());
+        println!(
+            "Example: {} download HuggingFaceTB/SmolLM2-135M",
+            "rullur".cyan()
+        );
         return Ok(());
     }
 
-    println!("{} {}", "Downloading model:".cyan().bold(), model_id.green());
+    println!(
+        "{} {}",
+        "Downloading model:".cyan().bold(),
+        model_id.green()
+    );
 
     // Determine output directory
     let output_dir = output_dir.unwrap_or_else(|| {
@@ -118,7 +130,11 @@ pub fn run(model_id: String, output_dir: Option<PathBuf>, list_recommended: bool
     // Warn if critical files are missing
     if !missing_required.is_empty() {
         println!();
-        println!("  {} Missing required files: {:?}", "Warning:".yellow(), missing_required);
+        println!(
+            "  {} Missing required files: {:?}",
+            "Warning:".yellow(),
+            missing_required
+        );
         println!("    The model may not work without these files.");
     }
 
@@ -185,8 +201,14 @@ pub fn run(model_id: String, output_dir: Option<PathBuf>, list_recommended: bool
     pb.finish_and_clear();
 
     if !weights_downloaded {
-        println!("{} No weight files found. Model may use a different format.", "Warning:".yellow());
-        println!("  Try downloading manually from: https://huggingface.co/{}", model_id);
+        println!(
+            "{} No weight files found. Model may use a different format.",
+            "Warning:".yellow()
+        );
+        println!(
+            "  Try downloading manually from: https://huggingface.co/{}",
+            model_id
+        );
     }
 
     // Print summary
@@ -232,8 +254,8 @@ fn download_file_direct(model_id: &str, filename: &str, output_dir: &PathBuf) ->
         .with_context(|| format!("Failed to fetch {}", url))?;
 
     let dest = output_dir.join(filename);
-    let mut file = File::create(&dest)
-        .with_context(|| format!("Failed to create file: {:?}", dest))?;
+    let mut file =
+        File::create(&dest).with_context(|| format!("Failed to create file: {:?}", dest))?;
 
     let mut reader = response.into_reader();
     std::io::copy(&mut reader, &mut file)

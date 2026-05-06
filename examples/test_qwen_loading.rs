@@ -19,7 +19,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("  Layers: {}", metadata.num_layers);
     println!("  Hidden size: {}", metadata.hidden_size);
     println!("  Intermediate size: {}", metadata.intermediate_size);
-    println!("  Heads: {} (KV heads: {})", metadata.num_heads, metadata.num_kv_heads);
+    println!(
+        "  Heads: {} (KV heads: {})",
+        metadata.num_heads, metadata.num_kv_heads
+    );
     println!("  Vocab size: {}", metadata.vocab_size);
     println!("  RoPE theta: {} (extended)", metadata.rope_theta);
     println!("  Uses GQA: {}", metadata.uses_gqa());
@@ -38,13 +41,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let weights = ModelWeights::from_safetensors(weights_path, metadata.clone())?;
 
-    println!("Loaded {} tensors in {:.2?}\n", weights.len(), start.elapsed());
+    println!(
+        "Loaded {} tensors in {:.2?}\n",
+        weights.len(),
+        start.elapsed()
+    );
 
     // Check expected weight names (no attention biases for Qwen2.5-0.5B)
     let weight_names = QwenWeightNames::new(metadata.num_layers, false);
     let all_weight_names = weight_names.all_weight_names();
 
-    println!("Expected {} weights (no bias), got {} weights", all_weight_names.len(), weights.len());
+    println!(
+        "Expected {} weights (no bias), got {} weights",
+        all_weight_names.len(),
+        weights.len()
+    );
 
     // Verify each expected weight exists
     let mut found = 0;
@@ -58,7 +69,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    println!("Found {}/{} expected weights\n", found, all_weight_names.len());
+    println!(
+        "Found {}/{} expected weights\n",
+        found,
+        all_weight_names.len()
+    );
 
     if !missing.is_empty() {
         println!("Missing weights:");
@@ -95,7 +110,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (name, expected_elements) in samples {
         if let Some(data) = weights.get(name) {
             let num_elements = data.len() / 4; // F32 = 4 bytes
-            let status = if num_elements == expected_elements { "OK" } else { "MISMATCH" };
+            let status = if num_elements == expected_elements {
+                "OK"
+            } else {
+                "MISMATCH"
+            };
             if num_elements != expected_elements {
                 all_shapes_match = false;
             }
@@ -123,8 +142,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let actual_elements = embed_data.len() / 4;
 
         println!("\nEmbed tokens validation:");
-        println!("  Expected: {} elements ({} f32 bytes)", expected_elements, expected_elements * 4);
-        println!("  Actual:   {} elements ({} bytes)", actual_elements, embed_data.len());
+        println!(
+            "  Expected: {} elements ({} f32 bytes)",
+            expected_elements,
+            expected_elements * 4
+        );
+        println!(
+            "  Actual:   {} elements ({} bytes)",
+            actual_elements,
+            embed_data.len()
+        );
 
         if actual_elements == expected_elements {
             println!("  BF16 -> F32 conversion successful!");
@@ -140,7 +167,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if found >= expected_count && all_shapes_match {
         println!("All {} weights loaded and validated successfully!", found);
         println!("Qwen 2.5 0.5B support is working correctly.");
-        println!("  - GQA ratio: {}:{}", metadata.num_heads / metadata.num_kv_heads, 1);
+        println!(
+            "  - GQA ratio: {}:{}",
+            metadata.num_heads / metadata.num_kv_heads,
+            1
+        );
         println!("  - Extended RoPE theta: {}", metadata.rope_theta);
         println!("  - Weight tying: lm_head tied to embed_tokens");
     } else {

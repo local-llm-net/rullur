@@ -148,9 +148,9 @@ impl BlockAllocator {
     pub fn append_tokens(&self, request_id: RequestId, num_new_tokens: usize) -> Result<()> {
         let mut block_tables = self.block_tables.lock();
 
-        let block_table = block_tables.get_mut(&request_id).ok_or_else(|| {
-            RullurError::Backend(format!("Request {:?} not found", request_id))
-        })?;
+        let block_table = block_tables
+            .get_mut(&request_id)
+            .ok_or_else(|| RullurError::Backend(format!("Request {:?} not found", request_id)))?;
 
         let current_tokens = block_table.len() * self.block_size;
         let total_tokens = current_tokens + num_new_tokens;
@@ -185,9 +185,9 @@ impl BlockAllocator {
     pub fn free(&self, request_id: RequestId) -> Result<()> {
         let mut block_tables = self.block_tables.lock();
 
-        let block_table = block_tables.remove(&request_id).ok_or_else(|| {
-            RullurError::Backend(format!("Request {:?} not found", request_id))
-        })?;
+        let block_table = block_tables
+            .remove(&request_id)
+            .ok_or_else(|| RullurError::Backend(format!("Request {:?} not found", request_id)))?;
 
         let mut free_blocks = self.free_blocks.lock();
         let mut ref_counts = self.ref_counts.lock();

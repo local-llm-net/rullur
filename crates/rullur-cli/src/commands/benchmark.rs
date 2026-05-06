@@ -1,10 +1,10 @@
 //! Benchmark command implementation
 
-use std::path::PathBuf;
-use anyhow::{Result, Context};
+use anyhow::{Context, Result};
 use colored::Colorize;
-use rullur_format::MmapRullurReader;
 use indicatif::{ProgressBar, ProgressStyle};
+use rullur_format::MmapRullurReader;
+use std::path::PathBuf;
 
 pub fn run(file: PathBuf, iterations: usize) -> Result<()> {
     println!();
@@ -22,7 +22,7 @@ pub fn run(file: PathBuf, iterations: usize) -> Result<()> {
         ProgressStyle::default_bar()
             .template("{spinner:.green} [{bar:40.cyan/blue}] {pos}/{len} {msg}")
             .unwrap()
-            .progress_chars("#>-")
+            .progress_chars("#>-"),
     );
 
     // Warm-up
@@ -57,8 +57,16 @@ pub fn run(file: PathBuf, iterations: usize) -> Result<()> {
     let median = sorted[iterations / 2];
 
     println!("{}", "Load Performance".bold());
-    println!("  {} {:.3}ms", "Average:".bold(), avg.as_secs_f64() * 1000.0);
-    println!("  {} {:.3}ms", "Median:".bold(), median.as_secs_f64() * 1000.0);
+    println!(
+        "  {} {:.3}ms",
+        "Average:".bold(),
+        avg.as_secs_f64() * 1000.0
+    );
+    println!(
+        "  {} {:.3}ms",
+        "Median:".bold(),
+        median.as_secs_f64() * 1000.0
+    );
     println!("  {} {:.3}ms", "Min:".bold(), min.as_secs_f64() * 1000.0);
     println!("  {} {:.3}ms", "Max:".bold(), max.as_secs_f64() * 1000.0);
     println!();
@@ -82,7 +90,11 @@ pub fn run(file: PathBuf, iterations: usize) -> Result<()> {
         let total: std::time::Duration = access_times.iter().sum();
         let avg = total / test_iterations as u32;
 
-        println!("  {} {:.3}µs", "Average access time:".bold(), avg.as_secs_f64() * 1_000_000.0);
+        println!(
+            "  {} {:.3}µs",
+            "Average access time:".bold(),
+            avg.as_secs_f64() * 1_000_000.0
+        );
     }
 
     println!();
@@ -90,7 +102,11 @@ pub fn run(file: PathBuf, iterations: usize) -> Result<()> {
     // Throughput calculation
     let throughput = (file_size as f64) / avg.as_secs_f64() / (1024.0 * 1024.0 * 1024.0);
     println!("{}", "Metrics".bold());
-    println!("  {} {}", "File size:".bold(), humansize::format_size(file_size, humansize::BINARY));
+    println!(
+        "  {} {}",
+        "File size:".bold(),
+        humansize::format_size(file_size, humansize::BINARY)
+    );
     println!("  {} {:.2} GB/s", "Throughput:".bold(), throughput);
     println!();
 

@@ -48,24 +48,22 @@
 //! }
 //! ```
 
-pub mod backend;
-pub mod tensor;
-pub mod nng_backend;
-pub mod tensor_parallel;
 pub mod attention;
-pub mod pipeline_parallel;
-pub mod hybrid_parallel;
+pub mod backend;
 pub mod expert_parallel;
+pub mod hybrid_parallel;
+pub mod nng_backend;
+pub mod pipeline_parallel;
+pub mod tensor;
+pub mod tensor_parallel;
 
 // NCCL backend (optional - requires CUDA)
 #[cfg(feature = "cuda")]
 pub mod nccl_backend;
 
-pub use backend::{
-    BackendConfig, CollectiveOp, DistributedBackend, ProcessGroup,
-};
-pub use tensor::{Device, DistributedTensor};
+pub use backend::{BackendConfig, CollectiveOp, DistributedBackend, ProcessGroup};
 pub use nng_backend::NngBackend;
+pub use tensor::{Device, DistributedTensor};
 
 #[cfg(feature = "cuda")]
 pub use nccl_backend::NcclBackend;
@@ -73,14 +71,13 @@ pub use nccl_backend::NcclBackend;
 #[cfg(feature = "cuda")]
 pub use cudarc::nccl::Id as NcclId;
 
-pub use tensor_parallel::{ColumnParallelLinear, RowParallelLinear, ParallelEmbedding};
 pub use attention::TensorParallelAttention;
+pub use expert_parallel::{all_to_all_tokens, ExpertParallelMoELayer, TokenRouting};
+pub use hybrid_parallel::{HybridParallelManager, HybridProcessGroups, ParallelConfig};
 pub use pipeline_parallel::{
-    PipelineConfig, PipelineStage, PipelineScheduler, GPipeScheduler,
-    Activation, LayerWeights,
+    Activation, GPipeScheduler, LayerWeights, PipelineConfig, PipelineScheduler, PipelineStage,
 };
-pub use hybrid_parallel::{ParallelConfig, HybridProcessGroups, HybridParallelManager};
-pub use expert_parallel::{ExpertParallelMoELayer, TokenRouting, all_to_all_tokens};
+pub use tensor_parallel::{ColumnParallelLinear, ParallelEmbedding, RowParallelLinear};
 
 // Re-export core types
 pub use rullur_core::{DataType, Result, RullurError, TensorShape};

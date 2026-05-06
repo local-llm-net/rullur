@@ -28,7 +28,11 @@ Thumbs.db
 *.bin
 models/
 
-# Logs
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+
 *.log
 
 # Environment

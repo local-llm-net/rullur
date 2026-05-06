@@ -2,9 +2,9 @@
 //!
 //! Fast dequantization of GPTQ-quantized weights.
 
-use crate::{CudaResult, CudaError};
 #[cfg(feature = "cuda")]
 use crate::CudaBackend;
+use crate::{CudaError, CudaResult};
 use std::os::raw::c_int;
 
 #[cfg(feature = "cuda")]
@@ -362,7 +362,10 @@ mod tests {
         let op = GptqDequantizeInt4::new(4, 8, 4, true);
 
         let mut output = vec![0.0f32; 4 * 8];
-        let qweight = vec![0x12u8, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0, 0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF];
+        let qweight = vec![
+            0x12u8, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0, 0x01, 0x23, 0x45, 0x67, 0x89, 0xAB,
+            0xCD, 0xEF,
+        ];
         let scales = vec![0.1f32; 4 * 2]; // 2 groups per row
 
         op.forward(&mut output, &qweight, &scales, None, &backend)

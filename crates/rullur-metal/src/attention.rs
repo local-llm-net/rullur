@@ -60,10 +60,26 @@ impl FlashAttentionMetal {
         let head_dim_u32 = head_dim as u32;
         let causal_u8 = self.causal as u8;
 
-        encoder.set_bytes(4, std::mem::size_of::<u32>() as u64, &seq_len_u32 as *const u32 as *const _);
-        encoder.set_bytes(5, std::mem::size_of::<u32>() as u64, &head_dim_u32 as *const u32 as *const _);
-        encoder.set_bytes(6, std::mem::size_of::<f32>() as u64, &self.scale as *const f32 as *const _);
-        encoder.set_bytes(7, std::mem::size_of::<u8>() as u64, &causal_u8 as *const u8 as *const _);
+        encoder.set_bytes(
+            4,
+            std::mem::size_of::<u32>() as u64,
+            &seq_len_u32 as *const u32 as *const _,
+        );
+        encoder.set_bytes(
+            5,
+            std::mem::size_of::<u32>() as u64,
+            &head_dim_u32 as *const u32 as *const _,
+        );
+        encoder.set_bytes(
+            6,
+            std::mem::size_of::<f32>() as u64,
+            &self.scale as *const f32 as *const _,
+        );
+        encoder.set_bytes(
+            7,
+            std::mem::size_of::<u8>() as u64,
+            &causal_u8 as *const u8 as *const _,
+        );
 
         // Grid: seq_len x head_dim
         let grid_size = MTLSize::new(seq_len as u64, head_dim as u64, 1);

@@ -7,8 +7,8 @@
 
 use parking_lot::RwLock;
 use rullur_core::{
-    Backend, BackendType, BufferId, BufferMap, DataType, MicroOpTrait,
-    Result as RullurResult, RullurError, TensorShape,
+    Backend, BackendType, BufferId, BufferMap, DataType, MicroOpTrait, Result as RullurResult,
+    RullurError, TensorShape,
 };
 use rullur_cpu::CpuBackend;
 use rullur_micro_ops::{BinaryOp, MicroOp, MicroOpType};
@@ -87,7 +87,9 @@ impl RocmBackend {
         unsafe {
             let result = ffi::hipStreamCreate(&mut stream);
             if result != ffi::HipError::Success {
-                return Err(RocmError::Runtime("Failed to create HIP stream".to_string()));
+                return Err(RocmError::Runtime(
+                    "Failed to create HIP stream".to_string(),
+                ));
             }
         }
 
@@ -96,14 +98,18 @@ impl RocmBackend {
             let result = ffi::rocblas_create_handle(&mut rocblas_handle);
             if result != ffi::RocblasStatus::Success {
                 ffi::hipStreamDestroy(stream);
-                return Err(RocmError::Rocblas("Failed to create rocBLAS handle".to_string()));
+                return Err(RocmError::Rocblas(
+                    "Failed to create rocBLAS handle".to_string(),
+                ));
             }
 
             let result = ffi::rocblas_set_stream(rocblas_handle, stream);
             if result != ffi::RocblasStatus::Success {
                 ffi::rocblas_destroy_handle(rocblas_handle);
                 ffi::hipStreamDestroy(stream);
-                return Err(RocmError::Rocblas("Failed to bind rocBLAS handle to stream".to_string()));
+                return Err(RocmError::Rocblas(
+                    "Failed to bind rocBLAS handle to stream".to_string(),
+                ));
             }
         }
 
@@ -170,14 +176,11 @@ impl RocmBackend {
             .ok_or_else(|| RullurError::Backend(format!("Unknown ROCm buffer {:?}", buffer_id)))
     }
 
-    fn copy_buffer_to_host(
-        &self,
-        buffer_id: BufferId,
-    ) -> RullurResult<Vec<u8>> {
+    fn copy_buffer_to_host(&self, buffer_id: BufferId) -> RullurResult<Vec<u8>> {
         let buffers = self.buffers.read();
-        let record = buffers.get(&buffer_id).ok_or_else(|| {
-            RullurError::Backend(format!("Unknown ROCm buffer {:?}", buffer_id))
-        })?;
+        let record = buffers
+            .get(&buffer_id)
+            .ok_or_else(|| RullurError::Backend(format!("Unknown ROCm buffer {:?}", buffer_id)))?;
 
         let mut host = vec![0u8; record.shape.size_bytes()];
         record
@@ -187,15 +190,11 @@ impl RocmBackend {
         Ok(host)
     }
 
-    fn copy_host_into_buffer(
-        &self,
-        buffer_id: BufferId,
-        data: &[u8],
-    ) -> RullurResult<()> {
+    fn copy_host_into_buffer(&self, buffer_id: BufferId, data: &[u8]) -> RullurResult<()> {
         let mut buffers = self.buffers.write();
-        let record = buffers.get_mut(&buffer_id).ok_or_else(|| {
-            RullurError::Backend(format!("Unknown ROCm buffer {:?}", buffer_id))
-        })?;
+        let record = buffers
+            .get_mut(&buffer_id)
+            .ok_or_else(|| RullurError::Backend(format!("Unknown ROCm buffer {:?}", buffer_id)))?;
 
         if data.len() != record.shape.size_bytes() {
             return Err(RullurError::Backend(format!(
@@ -261,10 +260,16 @@ impl RocmBackend {
 
         for tensor_id in &micro_op.outputs {
             let cpu_buffer_id = *cpu_buffer_map.get(tensor_id).ok_or_else(|| {
-                RullurError::Backend(format!("Missing CPU output buffer for tensor {:?}", tensor_id))
+                RullurError::Backend(format!(
+                    "Missing CPU output buffer for tensor {:?}",
+                    tensor_id
+                ))
             })?;
             let gpu_buffer_id = *buffers.get(tensor_id).ok_or_else(|| {
-                RullurError::Backend(format!("Missing GPU output buffer for tensor {:?}", tensor_id))
+                RullurError::Backend(format!(
+                    "Missing GPU output buffer for tensor {:?}",
+                    tensor_id
+                ))
             })?;
 
             let shape = {
@@ -286,11 +291,7 @@ impl RocmBackend {
         Ok(())
     }
 
-    fn execute_micro_op_native(
-        &self,
-        op: &MicroOp,
-        buffers: &BufferMap,
-    ) -> RullurResult<bool> {
+    fn execute_micro_op_native(&self, op: &MicroOp, buffers: &BufferMap) -> RullurResult<bool> {
         let result = match op.op_type {
             MicroOpType::Gemm {
                 trans_a,
@@ -344,19 +345,19 @@ impl RocmBackend {
                     num_kv_heads.unwrap_or(num_heads),
                 )
                 .map(|_| true),
-            MicroOpType::EmbeddingLookup { vocab_size, hidden_size } => {
-                self.execute_embedding_lookup_native(op, buffers, vocab_size, hidden_size)
-                    .map(|_| true)
-            }
+            MicroOpType::EmbeddingLookup {
+                vocab_size,
+                hidden_size,
+            } => self
+                .execute_embedding_lookup_native(op, buffers, vocab_size, hidden_size)
+                .map(|_| true),
             MicroOpType::ElementwiseBinary { op: binary_op }
                 if matches!(binary_op, BinaryOp::Add | BinaryOp::Mul) =>
             {
                 self.execute_elementwise_binary_native(op, buffers, binary_op)
                     .map(|_| true)
             }
-            MicroOpType::Swiglu => {
-                self.execute_swiglu_native(op, buffers).map(|_| true)
-            }
+            MicroOpType::Swiglu => self.execute_swiglu_native(op, buffers).map(|_| true),
             _ => Ok(false),
         };
 
@@ -390,7 +391,10 @@ impl RocmBackend {
         let b_shape = self.buffer_shape(b_buffer)?;
         let out_shape = self.buffer_shape(out_buffer)?;
 
-        if a_shape.dtype != DataType::F32 || b_shape.dtype != DataType::F32 || out_shape.dtype != DataType::F32 {
+        if a_shape.dtype != DataType::F32
+            || b_shape.dtype != DataType::F32
+            || out_shape.dtype != DataType::F32
+        {
             return Err(RullurError::UnsupportedOp(
                 "ROCm native Gemm currently supports F32 only".to_string(),
             ));
@@ -553,7 +557,10 @@ impl RocmBackend {
         if q_hidden != num_q_heads * head_dim || k_hidden != num_kv_heads * head_dim {
             return Err(RullurError::UnsupportedOp(format!(
                 "ROCm RoPE hidden mismatch: q_hidden={}, expected {}; k_hidden={}, expected {}",
-                q_hidden, num_q_heads * head_dim, k_hidden, num_kv_heads * head_dim
+                q_hidden,
+                num_q_heads * head_dim,
+                k_hidden,
+                num_kv_heads * head_dim
             )));
         }
 
@@ -692,7 +699,9 @@ impl RocmBackend {
         if k_hidden != num_kv_heads * head_dim || v_hidden != num_kv_heads * head_dim {
             return Err(RullurError::UnsupportedOp(format!(
                 "ROCm FlashAttention K/V hidden mismatch: k_hidden={}, v_hidden={}, expected {}",
-                k_hidden, v_hidden, num_kv_heads * head_dim
+                k_hidden,
+                v_hidden,
+                num_kv_heads * head_dim
             )));
         }
 
@@ -750,7 +759,10 @@ impl RocmBackend {
         let table_shape = self.buffer_shape(table_buffer)?;
         let out_shape = self.buffer_shape(out_buffer)?;
 
-        if token_shape.dtype != DataType::U32 || table_shape.dtype != DataType::F32 || out_shape.dtype != DataType::F32 {
+        if token_shape.dtype != DataType::U32
+            || table_shape.dtype != DataType::F32
+            || out_shape.dtype != DataType::F32
+        {
             return Err(RullurError::UnsupportedOp(
                 "ROCm native EmbeddingLookup currently supports U32 token IDs and F32 embeddings only".to_string(),
             ));
@@ -802,7 +814,10 @@ impl RocmBackend {
         let b_shape = self.buffer_shape(b_buffer)?;
         let out_shape = self.buffer_shape(out_buffer)?;
 
-        if a_shape.dtype != DataType::F32 || b_shape.dtype != DataType::F32 || out_shape.dtype != DataType::F32 {
+        if a_shape.dtype != DataType::F32
+            || b_shape.dtype != DataType::F32
+            || out_shape.dtype != DataType::F32
+        {
             return Err(RullurError::UnsupportedOp(
                 "ROCm native ElementwiseBinary currently supports F32 only".to_string(),
             ));
@@ -844,11 +859,7 @@ impl RocmBackend {
         check_hip_error().map_err(|e| RullurError::Backend(e.to_string()))
     }
 
-    fn execute_swiglu_native(
-        &self,
-        op: &MicroOp,
-        buffers: &BufferMap,
-    ) -> RullurResult<()> {
+    fn execute_swiglu_native(&self, op: &MicroOp, buffers: &BufferMap) -> RullurResult<()> {
         let gate_buffer = buffers[&op.inputs[0]];
         let up_buffer = buffers[&op.inputs[1]];
         let out_buffer = buffers[&op.outputs[0]];
@@ -857,7 +868,10 @@ impl RocmBackend {
         let up_shape = self.buffer_shape(up_buffer)?;
         let out_shape = self.buffer_shape(out_buffer)?;
 
-        if gate_shape.dtype != DataType::F32 || up_shape.dtype != DataType::F32 || out_shape.dtype != DataType::F32 {
+        if gate_shape.dtype != DataType::F32
+            || up_shape.dtype != DataType::F32
+            || out_shape.dtype != DataType::F32
+        {
             return Err(RullurError::UnsupportedOp(
                 "ROCm native Swiglu currently supports F32 only".to_string(),
             ));
@@ -897,10 +911,7 @@ impl Backend for RocmBackend {
         self
     }
 
-    fn execute_micro_op(&self,
-        op: &dyn MicroOpTrait,
-        buffers: &BufferMap,
-    ) -> RullurResult<()> {
+    fn execute_micro_op(&self, op: &dyn MicroOpTrait, buffers: &BufferMap) -> RullurResult<()> {
         let micro_op = op
             .as_any()
             .downcast_ref::<MicroOp>()
@@ -914,14 +925,14 @@ impl Backend for RocmBackend {
         self.execute_via_cpu_bridge(op, buffers)
     }
 
-    fn allocate_buffer(&self,
-        shape: &TensorShape,
-    ) -> RullurResult<BufferId> {
+    fn allocate_buffer(&self, shape: &TensorShape) -> RullurResult<BufferId> {
         let buffer_id = BufferId(self.next_buffer_id.fetch_add(1, Ordering::Relaxed));
         let mut buffer = HipBuffer::<u8>::new(shape.size_bytes())
             .map_err(|e| RullurError::Backend(e.to_string()))?;
         let zeros = vec![0u8; shape.size_bytes()];
-        buffer.copy_from_host(&zeros).map_err(|e| RullurError::Backend(e.to_string()))?;
+        buffer
+            .copy_from_host(&zeros)
+            .map_err(|e| RullurError::Backend(e.to_string()))?;
 
         self.buffers.write().insert(
             buffer_id,
@@ -946,18 +957,15 @@ impl Backend for RocmBackend {
         unsafe {
             let result = ffi::hipStreamSynchronize(self.stream);
             if result != ffi::HipError::Success {
-                return Err(RullurError::Backend("HIP stream synchronization failed".to_string()));
+                return Err(RullurError::Backend(
+                    "HIP stream synchronization failed".to_string(),
+                ));
             }
         }
         Ok(())
     }
 
-    fn copy_buffer(
-        &self,
-        src: BufferId,
-        dst: BufferId,
-        size: usize,
-    ) -> RullurResult<()> {
+    fn copy_buffer(&self, src: BufferId, dst: BufferId, size: usize) -> RullurResult<()> {
         let mut buffers = self.buffers.write();
         let src_ptr = {
             let src_record = buffers.get(&src).ok_or_else(|| {
@@ -995,30 +1003,24 @@ impl Backend for RocmBackend {
                 ffi::HIP_MEMCPY_DEVICE_TO_DEVICE,
             );
             if result != ffi::HipError::Success {
-                return Err(RullurError::Backend("HIP device-to-device copy failed".to_string()));
+                return Err(RullurError::Backend(
+                    "HIP device-to-device copy failed".to_string(),
+                ));
             }
         }
 
         Ok(())
     }
 
-    fn copy_host_to_device(
-        &self,
-        src: &[u8],
-        dst: BufferId,
-    ) -> RullurResult<()> {
+    fn copy_host_to_device(&self, src: &[u8], dst: BufferId) -> RullurResult<()> {
         self.copy_host_into_buffer(dst, src)
     }
 
-    fn copy_device_to_host(
-        &self,
-        src: BufferId,
-        dst: &mut [u8],
-    ) -> RullurResult<()> {
+    fn copy_device_to_host(&self, src: BufferId, dst: &mut [u8]) -> RullurResult<()> {
         let buffers = self.buffers.read();
-        let record = buffers.get(&src).ok_or_else(|| {
-            RullurError::Backend(format!("Unknown ROCm buffer {:?}", src))
-        })?;
+        let record = buffers
+            .get(&src)
+            .ok_or_else(|| RullurError::Backend(format!("Unknown ROCm buffer {:?}", src)))?;
 
         if dst.len() < record.shape.size_bytes() {
             return Err(RullurError::Backend(format!(
@@ -1043,7 +1045,8 @@ impl Backend for RocmBackend {
     }
 
     fn free_memory(&self) -> usize {
-        self.total_memory_bytes.saturating_sub(self.allocated_bytes())
+        self.total_memory_bytes
+            .saturating_sub(self.allocated_bytes())
     }
 
     fn init_kv_cache(

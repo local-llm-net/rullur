@@ -65,9 +65,7 @@ impl IntoResponse for ApiError {
                 (StatusCode::SERVICE_UNAVAILABLE, "service_unavailable")
             }
             ApiError::RateLimitExceeded => (StatusCode::TOO_MANY_REQUESTS, "rate_limit_exceeded"),
-            ApiError::TokenizationError(_) => {
-                (StatusCode::BAD_REQUEST, "tokenization_error")
-            }
+            ApiError::TokenizationError(_) => (StatusCode::BAD_REQUEST, "tokenization_error"),
         };
 
         let error_response = ErrorResponse {

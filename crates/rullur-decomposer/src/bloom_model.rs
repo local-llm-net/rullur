@@ -37,7 +37,10 @@ impl BloomModel {
     /// Create a new BLOOM model decomposer
     pub fn new(metadata: ModelMetadata) -> Self {
         let decomposer = BloomDecomposer::new(metadata.clone());
-        Self { metadata, decomposer }
+        Self {
+            metadata,
+            decomposer,
+        }
     }
 
     /// Create a BLOOM 560M model decomposer

@@ -56,14 +56,20 @@ impl BaichuanWeightNames {
             layers.push(BaichuanLayerWeightNames {
                 attn_norm: format!("model.layers.{}.input_layernorm.weight", layer_idx),
                 w_pack: None,
-                q_proj: Some(format!("model.layers.{}.self_attn.q_proj.weight", layer_idx)),
-                k_proj: Some(format!("model.layers.{}.self_attn.k_proj.weight", layer_idx)),
-                v_proj: Some(format!("model.layers.{}.self_attn.v_proj.weight", layer_idx)),
-                o_proj: format!("model.layers.{}.self_attn.o_proj.weight", layer_idx),
-                mlp_norm: format!(
-                    "model.layers.{}.post_attention_layernorm.weight",
+                q_proj: Some(format!(
+                    "model.layers.{}.self_attn.q_proj.weight",
                     layer_idx
-                ),
+                )),
+                k_proj: Some(format!(
+                    "model.layers.{}.self_attn.k_proj.weight",
+                    layer_idx
+                )),
+                v_proj: Some(format!(
+                    "model.layers.{}.self_attn.v_proj.weight",
+                    layer_idx
+                )),
+                o_proj: format!("model.layers.{}.self_attn.o_proj.weight", layer_idx),
+                mlp_norm: format!("model.layers.{}.post_attention_layernorm.weight", layer_idx),
                 gate_proj: format!("model.layers.{}.mlp.gate_proj.weight", layer_idx),
                 up_proj: format!("model.layers.{}.mlp.up_proj.weight", layer_idx),
                 down_proj: format!("model.layers.{}.mlp.down_proj.weight", layer_idx),
@@ -87,15 +93,15 @@ impl BaichuanWeightNames {
         for layer_idx in 0..num_layers {
             layers.push(BaichuanLayerWeightNames {
                 attn_norm: format!("model.layers.{}.input_layernorm.weight", layer_idx),
-                w_pack: Some(format!("model.layers.{}.self_attn.W_pack.weight", layer_idx)),
+                w_pack: Some(format!(
+                    "model.layers.{}.self_attn.W_pack.weight",
+                    layer_idx
+                )),
                 q_proj: None,
                 k_proj: None,
                 v_proj: None,
                 o_proj: format!("model.layers.{}.self_attn.o_proj.weight", layer_idx),
-                mlp_norm: format!(
-                    "model.layers.{}.post_attention_layernorm.weight",
-                    layer_idx
-                ),
+                mlp_norm: format!("model.layers.{}.post_attention_layernorm.weight", layer_idx),
                 gate_proj: format!("model.layers.{}.mlp.gate_proj.weight", layer_idx),
                 up_proj: format!("model.layers.{}.mlp.up_proj.weight", layer_idx),
                 down_proj: format!("model.layers.{}.mlp.down_proj.weight", layer_idx),

@@ -107,19 +107,12 @@ pub trait KvTransferConnector: Send + Sync {
     /// # Arguments
     /// * `transfer` - Serialized block table + KV data
     /// * `target_rank` - Rank/address of the target decode node
-    fn send_blocks(
-        &self,
-        transfer: BlockTableTransfer,
-        target_rank: usize,
-    ) -> Result<()>;
+    fn send_blocks(&self, transfer: BlockTableTransfer, target_rank: usize) -> Result<()>;
 
     /// Receive KV cache blocks from a prefill node.
     ///
     /// Blocks until data is available.
-    fn receive_blocks(
-        &self,
-        source_rank: usize,
-    ) -> Result<BlockTableTransfer>;
+    fn receive_blocks(&self, source_rank: usize) -> Result<BlockTableTransfer>;
 
     /// Check if the connector is healthy.
     fn is_healthy(&self) -> bool;
@@ -161,26 +154,22 @@ impl MemoryKvTransfer {
 
     /// Create a connector with a specific rank sharing the given inbox.
     #[cfg(test)]
-    pub fn with_rank(inbox: Arc<Mutex<HashMap<usize, Vec<BlockTableTransfer>>>>, my_rank: usize) -> Self {
+    pub fn with_rank(
+        inbox: Arc<Mutex<HashMap<usize, Vec<BlockTableTransfer>>>>,
+        my_rank: usize,
+    ) -> Self {
         Self { inbox, my_rank }
     }
 }
 
 impl KvTransferConnector for MemoryKvTransfer {
-    fn send_blocks(
-        &self,
-        transfer: BlockTableTransfer,
-        target_rank: usize,
-    ) -> Result<()> {
+    fn send_blocks(&self, transfer: BlockTableTransfer, target_rank: usize) -> Result<()> {
         let mut inbox = self.inbox.lock();
         inbox.entry(target_rank).or_default().push(transfer);
         Ok(())
     }
 
-    fn receive_blocks(
-        &self,
-        _source_rank: usize,
-    ) -> Result<BlockTableTransfer> {
+    fn receive_blocks(&self, _source_rank: usize) -> Result<BlockTableTransfer> {
         let mut inbox = self.inbox.lock();
         let queue = inbox
             .get_mut(&self.my_rank)
@@ -208,13 +197,11 @@ pub fn serialize_kv_blocks(
     block_allocator: &crate::paged_attention::BlockAllocator,
     num_layers: usize,
 ) -> Result<BlockTableTransfer> {
-    let block_table = block_allocator
-        .get_block_table(request_id)
-        .ok_or_else(|| RullurError::Backend(format!("Request {:?} has no block table", request_id)))?;
+    let block_table = block_allocator.get_block_table(request_id).ok_or_else(|| {
+        RullurError::Backend(format!("Request {:?} has no block table", request_id))
+    })?;
 
-    let num_tokens = kv_cache
-        .num_tokens(request_id)
-        .unwrap_or(0);
+    let num_tokens = kv_cache.num_tokens(request_id).unwrap_or(0);
 
     let block_ids: Vec<usize> = block_table.iter().map(|b| b.0).collect();
 
@@ -248,11 +235,15 @@ pub fn deserialize_kv_blocks(
     let total_tokens = transfer.num_tokens;
     block_allocator
         .allocate(transfer.request_id, total_tokens)
-        .map_err(|e| RullurError::Backend(format!("Failed to allocate blocks for transfer: {}", e)))?;
+        .map_err(|e| {
+            RullurError::Backend(format!("Failed to allocate blocks for transfer: {}", e))
+        })?;
 
     kv_cache
         .allocate(transfer.request_id, total_tokens)
-        .map_err(|e| RullurError::Backend(format!("Failed to allocate KV cache for transfer: {}", e)))?;
+        .map_err(|e| {
+            RullurError::Backend(format!("Failed to allocate KV cache for transfer: {}", e))
+        })?;
 
     // Append KV data layer by layer
     for layer in &transfer.kv_data {
@@ -328,9 +319,7 @@ mod tests {
 
         // Deserialize into a fresh cache
         let (target_cache, target_allocator) = create_test_cache();
-        deserialize_kv_blocks(&transfer, &target_cache, &target_allocator,
-        )
-        .unwrap();
+        deserialize_kv_blocks(&transfer, &target_cache, &target_allocator).unwrap();
 
         // Verify data was copied
         let (key_out, value_out) = target_cache.get(request_id, 0).unwrap();

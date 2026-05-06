@@ -7,12 +7,11 @@ use ndarray::Array2;
 use std::sync::Arc;
 use tokio;
 
+use rullur_core::DataType;
 use rullur_distributed::{
     BackendConfig, CollectiveOp, ColumnParallelLinear, Device, DistributedBackend,
-    DistributedTensor, NngBackend, ParallelEmbedding, ProcessGroup, RowParallelLinear,
-    TensorShape,
+    DistributedTensor, NngBackend, ParallelEmbedding, ProcessGroup, RowParallelLinear, TensorShape,
 };
-use rullur_core::DataType;
 
 /// Helper to create test backend
 async fn create_test_backend(rank: usize, world_size: usize) -> NngBackend {
@@ -59,8 +58,7 @@ async fn test_column_parallel_all_gather() {
     let backend = Arc::new(create_test_backend(0, 1).await);
     let group = ProcessGroup::world();
 
-    let layer = ColumnParallelLinear::new(64, 128, false, backend.clone(), group)
-        .unwrap();
+    let layer = ColumnParallelLinear::new(64, 128, false, backend.clone(), group).unwrap();
 
     let input_data = vec![0.5f32; 4 * 64];
     let input_shape = TensorShape::new(vec![4, 64], DataType::F32);
@@ -108,8 +106,7 @@ async fn test_row_parallel_all_reduce() {
     let backend = Arc::new(create_test_backend(0, 1).await);
     let group = ProcessGroup::world();
 
-    let layer = RowParallelLinear::new(128, 64, false, backend.clone(), group)
-        .unwrap();
+    let layer = RowParallelLinear::new(128, 64, false, backend.clone(), group).unwrap();
 
     let input_data = vec![2.0f32; 3 * 128];
     let input_shape = TensorShape::new(vec![3, 128], DataType::F32);
@@ -156,8 +153,8 @@ async fn test_column_row_pipeline() {
 
     // First layer: column-parallel (expand)
     let col_layer = ColumnParallelLinear::new(
-        64,   // in
-        256,  // out (expand)
+        64,  // in
+        256, // out (expand)
         true,
         backend.clone(),
         group.clone(),
@@ -192,8 +189,7 @@ async fn test_different_batch_sizes() {
     let backend = Arc::new(create_test_backend(0, 1).await);
     let group = ProcessGroup::world();
 
-    let layer = ColumnParallelLinear::new(32, 64, false, backend.clone(), group)
-        .unwrap();
+    let layer = ColumnParallelLinear::new(32, 64, false, backend.clone(), group).unwrap();
 
     // Test with different batch sizes
     for batch_size in [1, 4, 8, 16] {
@@ -212,13 +208,13 @@ async fn test_layer_dimension_validation() {
     let backend = Arc::new(create_test_backend(0, 1).await);
     let group = ProcessGroup::world();
 
-    let layer = ColumnParallelLinear::new(128, 256, false, backend.clone(), group)
-        .unwrap();
+    let layer = ColumnParallelLinear::new(128, 256, false, backend.clone(), group).unwrap();
 
     // Test with incorrect input dimensions (should fail)
     let wrong_input_data = vec![1.0f32; 2 * 64]; // Wrong feature size
     let wrong_input_shape = TensorShape::new(vec![2, 64], DataType::F32);
-    let wrong_input = DistributedTensor::from_f32(&wrong_input_data, wrong_input_shape, Device::Cpu);
+    let wrong_input =
+        DistributedTensor::from_f32(&wrong_input_data, wrong_input_shape, Device::Cpu);
 
     let result = layer.forward(&wrong_input).await;
     assert!(result.is_err());
@@ -229,8 +225,7 @@ async fn test_embedding_lookup_range() {
     let backend = Arc::new(create_test_backend(0, 1).await);
     let group = ProcessGroup::world();
 
-    let embedding = ParallelEmbedding::new(100, 32, backend.clone(), group)
-        .unwrap();
+    let embedding = ParallelEmbedding::new(100, 32, backend.clone(), group).unwrap();
 
     // Test with token IDs at boundaries
     let input_ids = vec![0.0, 50.0, 99.0]; // Min, mid, max token IDs
@@ -286,8 +281,7 @@ async fn test_process_group_world() {
     // Test using world group
     let world_group = ProcessGroup::world();
 
-    let layer = ColumnParallelLinear::new(16, 32, false, backend.clone(), world_group)
-        .unwrap();
+    let layer = ColumnParallelLinear::new(16, 32, false, backend.clone(), world_group).unwrap();
 
     let input_data = vec![1.0f32; 16];
     let input_shape = TensorShape::new(vec![1, 16], DataType::F32);
@@ -303,8 +297,7 @@ async fn test_zero_initialization() {
     let backend = Arc::new(create_test_backend(0, 1).await);
     let group = ProcessGroup::world();
 
-    let layer = ColumnParallelLinear::new(8, 16, true, backend.clone(), group)
-        .unwrap();
+    let layer = ColumnParallelLinear::new(8, 16, true, backend.clone(), group).unwrap();
 
     // Input of ones
     let input_data = vec![1.0f32; 1 * 8];

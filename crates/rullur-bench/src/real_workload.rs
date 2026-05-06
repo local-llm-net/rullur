@@ -4,7 +4,7 @@
 //! rather than mocked sleep-based simulations.
 
 use crate::metrics::Statistics;
-use crate::profiling::{Profiler, MemoryProfiler};
+use crate::profiling::{MemoryProfiler, Profiler};
 use crate::{BenchmarkConfig, BenchmarkResult};
 use ndarray::{Array1, Array2};
 use rullur_core::{DataType, RullurError, TensorLayout, TensorShape};
@@ -49,20 +49,33 @@ impl RealWorkloadBench {
 
         // Warmup
         for _ in 0..config.warmup_iterations {
-            let _ = self.run_gemm_iteration(context.as_ref(), config, &mut profiler, &mut memory_profiler);
+            let _ = self.run_gemm_iteration(
+                context.as_ref(),
+                config,
+                &mut profiler,
+                &mut memory_profiler,
+            );
         }
 
         // Measured runs
         for _ in 0..config.iterations {
             let start = Instant::now();
-            let _ = self.run_gemm_iteration(context.as_ref(), config, &mut profiler, &mut memory_profiler)?;
+            let _ = self.run_gemm_iteration(
+                context.as_ref(),
+                config,
+                &mut profiler,
+                &mut memory_profiler,
+            )?;
             latencies.push(start.elapsed().as_secs_f64() * 1000.0);
         }
 
         let stats = Statistics::new(latencies);
 
         Ok(BenchmarkResult {
-            name: format!("gemm_{}x{}_batch{}", config.input_length, config.output_length, config.batch_size),
+            name: format!(
+                "gemm_{}x{}_batch{}",
+                config.input_length, config.output_length, config.batch_size
+            ),
             config: config.clone(),
             time_to_first_token_ms: stats.mean(),
             time_per_output_token_ms: 0.0,
@@ -74,7 +87,10 @@ impl RealWorkloadBench {
     }
 
     /// Benchmark RMSNorm operation
-    pub fn benchmark_rmsnorm(&self, config: &BenchmarkConfig) -> Result<BenchmarkResult, RullurError> {
+    pub fn benchmark_rmsnorm(
+        &self,
+        config: &BenchmarkConfig,
+    ) -> Result<BenchmarkResult, RullurError> {
         println!("  Benchmarking RMSNorm...");
 
         let mut profiler = Profiler::new();
@@ -85,20 +101,33 @@ impl RealWorkloadBench {
 
         // Warmup
         for _ in 0..config.warmup_iterations {
-            let _ = self.run_rmsnorm_iteration(context.as_ref(), config, &mut profiler, &mut memory_profiler);
+            let _ = self.run_rmsnorm_iteration(
+                context.as_ref(),
+                config,
+                &mut profiler,
+                &mut memory_profiler,
+            );
         }
 
         // Measured runs
         for _ in 0..config.iterations {
             let start = Instant::now();
-            let _ = self.run_rmsnorm_iteration(context.as_ref(), config, &mut profiler, &mut memory_profiler)?;
+            let _ = self.run_rmsnorm_iteration(
+                context.as_ref(),
+                config,
+                &mut profiler,
+                &mut memory_profiler,
+            )?;
             latencies.push(start.elapsed().as_secs_f64() * 1000.0);
         }
 
         let stats = Statistics::new(latencies);
 
         Ok(BenchmarkResult {
-            name: format!("rmsnorm_{}x{}_batch{}", config.batch_size, config.input_length, config.output_length),
+            name: format!(
+                "rmsnorm_{}x{}_batch{}",
+                config.batch_size, config.input_length, config.output_length
+            ),
             config: config.clone(),
             time_to_first_token_ms: stats.mean(),
             time_per_output_token_ms: 0.0,
@@ -110,7 +139,10 @@ impl RealWorkloadBench {
     }
 
     /// Benchmark memory pool allocation/deallocation
-    pub fn benchmark_memory_pool(&self, config: &BenchmarkConfig) -> Result<BenchmarkResult, RullurError> {
+    pub fn benchmark_memory_pool(
+        &self,
+        config: &BenchmarkConfig,
+    ) -> Result<BenchmarkResult, RullurError> {
         println!("  Benchmarking memory pool...");
 
         let mut latencies = Vec::new();
@@ -214,7 +246,11 @@ impl RealWorkloadBench {
             let _normalized: Array1<f32> = row.map(|x| x / rms);
         }
 
-        memory_profiler.snapshot("activations", batch_size * hidden_size * 4, batch_size * hidden_size * 4);
+        memory_profiler.snapshot(
+            "activations",
+            batch_size * hidden_size * 4,
+            batch_size * hidden_size * 4,
+        );
 
         Ok(())
     }

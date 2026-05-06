@@ -78,8 +78,18 @@ impl Fp8FlashAttentionCuda {
         stream: ffi::CudaStreamT,
     ) {
         ffi::launch_fp8_flash_attention(
-            q, k, v, o, batch_size, q_seq_len, kv_seq_len,
-            num_q_heads, num_kv_heads, head_dim, causal, stream,
+            q,
+            k,
+            v,
+            o,
+            batch_size,
+            q_seq_len,
+            kv_seq_len,
+            num_q_heads,
+            num_kv_heads,
+            head_dim,
+            causal,
+            stream,
         );
     }
 }

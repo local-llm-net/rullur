@@ -2,7 +2,7 @@
 //!
 //! Defines various fusion patterns that can be applied to improve performance.
 
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 /// Types of fusion patterns supported
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

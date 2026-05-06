@@ -2,7 +2,7 @@
 //!
 //! Orchestrates all benchmarks and generates reports
 
-use crate::comparison::{BaselineRegistry, print_comparison_report};
+use crate::comparison::{print_comparison_report, BaselineRegistry};
 use crate::profiling::BottleneckAnalyzer;
 use crate::real_workload::RealWorkloadBench;
 use crate::reporting::{export_all_formats, print_summary_table, ReportFormat};
@@ -108,7 +108,10 @@ impl BenchmarkRunner {
                 if !result_comparisons.is_empty() {
                     println!("  {} vs baselines:", result.name);
                     for comp in &result_comparisons {
-                        println!("    - {}: {:.2}x throughput", comp.baseline_name, comp.throughput_improvement);
+                        println!(
+                            "    - {}: {:.2}x throughput",
+                            comp.baseline_name, comp.throughput_improvement
+                        );
                     }
                     comparisons.extend(result_comparisons);
                 }
@@ -156,7 +159,8 @@ impl BenchmarkRunner {
         // This would run a specific benchmark
         // For now, just run all and filter
         let report = self.run_all()?;
-        report.results
+        report
+            .results
             .into_iter()
             .find(|r| r.name.contains(name))
             .ok_or_else(|| RullurError::Backend(format!("Benchmark '{}' not found", name)))
@@ -187,25 +191,37 @@ impl BenchmarkReport {
             return AggregateMetrics::default();
         }
 
-        let avg_ttft = self.results.iter()
+        let avg_ttft = self
+            .results
+            .iter()
             .map(|r| r.time_to_first_token_ms)
             .filter(|&v| v > 0.0)
-            .sum::<f64>() / self.results.len() as f64;
+            .sum::<f64>()
+            / self.results.len() as f64;
 
-        let avg_tpot = self.results.iter()
+        let avg_tpot = self
+            .results
+            .iter()
             .map(|r| r.time_per_output_token_ms)
             .filter(|&v| v > 0.0)
-            .sum::<f64>() / self.results.len() as f64;
+            .sum::<f64>()
+            / self.results.len() as f64;
 
-        let avg_throughput = self.results.iter()
+        let avg_throughput = self
+            .results
+            .iter()
             .map(|r| r.throughput_tokens_per_sec)
             .filter(|&v| v > 0.0)
-            .sum::<f64>() / self.results.len() as f64;
+            .sum::<f64>()
+            / self.results.len() as f64;
 
-        let avg_memory = self.results.iter()
+        let avg_memory = self
+            .results
+            .iter()
             .map(|r| r.memory_usage_mb)
             .filter(|&v| v > 0.0)
-            .sum::<f64>() / self.results.len() as f64;
+            .sum::<f64>()
+            / self.results.len() as f64;
 
         AggregateMetrics {
             avg_ttft_ms: avg_ttft,
@@ -225,7 +241,10 @@ impl BenchmarkReport {
         println!("  Benchmarks Run: {}", metrics.num_benchmarks);
         println!("  Average TTFT: {:.2} ms", metrics.avg_ttft_ms);
         println!("  Average TPOT: {:.2} ms", metrics.avg_tpot_ms);
-        println!("  Average Throughput: {:.2} tokens/sec", metrics.avg_throughput_tok_s);
+        println!(
+            "  Average Throughput: {:.2} tokens/sec",
+            metrics.avg_throughput_tok_s
+        );
         println!("  Average Memory: {:.2} MB", metrics.avg_memory_mb);
         println!();
     }

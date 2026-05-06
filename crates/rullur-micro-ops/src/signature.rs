@@ -175,7 +175,13 @@ mod tests {
             DataType::F16,
         );
 
-        assert!(sig1.is_compatible(&sig2), "Same GEMM type should be compatible");
-        assert!(!sig1.is_compatible(&sig3), "Different types should not be compatible");
+        assert!(
+            sig1.is_compatible(&sig2),
+            "Same GEMM type should be compatible"
+        );
+        assert!(
+            !sig1.is_compatible(&sig3),
+            "Different types should not be compatible"
+        );
     }
 }

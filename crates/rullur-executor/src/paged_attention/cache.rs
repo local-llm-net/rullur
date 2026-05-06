@@ -6,8 +6,8 @@
 use super::block_manager::{BlockAllocator, BlockId, BlockTable, RequestId};
 use ndarray::{Array2, Array3};
 use parking_lot::Mutex;
-use rullur_core::{DataType, Result, RullurError, TurboQuantCache, TurboQuantConfig};
 use rullur_core::fp8_ops::{f32_to_fp8_e4m3_bits, fp8_e4m3_bits_to_f32};
+use rullur_core::{DataType, Result, RullurError, TurboQuantCache, TurboQuantConfig};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -126,16 +126,10 @@ impl PagedKVCache {
                     config.block_size,
                     config.num_heads * config.head_dim,
                 ));
-                let ks = Array3::<f32>::zeros((
-                    config.num_blocks,
-                    config.block_size,
-                    config.num_heads,
-                ));
-                let vs = Array3::<f32>::zeros((
-                    config.num_blocks,
-                    config.block_size,
-                    config.num_heads,
-                ));
+                let ks =
+                    Array3::<f32>::zeros((config.num_blocks, config.block_size, config.num_heads));
+                let vs =
+                    Array3::<f32>::zeros((config.num_blocks, config.block_size, config.num_heads));
                 key_cache_fp8.push(k);
                 value_cache_fp8.push(v);
                 key_scales.push(ks);
@@ -273,7 +267,9 @@ impl PagedKVCache {
             metadata = self.request_metadata.lock();
             self.block_allocator
                 .get_block_table(request_id)
-                .ok_or_else(|| RullurError::Backend(format!("Request {:?} not found", request_id)))?
+                .ok_or_else(|| {
+                    RullurError::Backend(format!("Request {:?} not found", request_id))
+                })?
         } else {
             block_table
         };
@@ -451,17 +447,29 @@ impl PagedKVCache {
                         let dim = self.config.num_heads * self.config.head_dim;
 
                         // Dequantize key
-                        let key_dequant = tq_key.dequantize(&tq_key.indices, &tq_key.norms, num_tokens)?;
-                        let value_dequant = tq_value.dequantize(&tq_value.indices, &tq_value.norms, num_tokens)?;
+                        let key_dequant =
+                            tq_key.dequantize(&tq_key.indices, &tq_key.norms, num_tokens)?;
+                        let value_dequant =
+                            tq_value.dequantize(&tq_value.indices, &tq_value.norms, num_tokens)?;
 
-                        let mut key_out = Array3::zeros((num_tokens, self.config.num_heads, self.config.head_dim));
-                        let mut value_out = Array3::zeros((num_tokens, self.config.num_heads, self.config.head_dim));
+                        let mut key_out = Array3::zeros((
+                            num_tokens,
+                            self.config.num_heads,
+                            self.config.head_dim,
+                        ));
+                        let mut value_out = Array3::zeros((
+                            num_tokens,
+                            self.config.num_heads,
+                            self.config.head_dim,
+                        ));
 
                         for t in 0..num_tokens {
                             for h in 0..self.config.num_heads {
                                 for d in 0..self.config.head_dim {
-                                    key_out[[t, h, d]] = key_dequant[t * dim + h * self.config.head_dim + d];
-                                    value_out[[t, h, d]] = value_dequant[t * dim + h * self.config.head_dim + d];
+                                    key_out[[t, h, d]] =
+                                        key_dequant[t * dim + h * self.config.head_dim + d];
+                                    value_out[[t, h, d]] =
+                                        value_dequant[t * dim + h * self.config.head_dim + d];
                                 }
                             }
                         }
@@ -473,8 +481,10 @@ impl PagedKVCache {
         }
 
         if self.config.fp8_kv_cache {
-            let mut key_out = Array3::zeros((num_tokens, self.config.num_heads, self.config.head_dim));
-            let mut value_out = Array3::zeros((num_tokens, self.config.num_heads, self.config.head_dim));
+            let mut key_out =
+                Array3::zeros((num_tokens, self.config.num_heads, self.config.head_dim));
+            let mut value_out =
+                Array3::zeros((num_tokens, self.config.num_heads, self.config.head_dim));
 
             let key_cache_fp8 = self.key_cache_fp8.lock();
             let value_cache_fp8 = self.value_cache_fp8.lock();
@@ -607,7 +617,8 @@ impl PagedKVCache {
                         let v = &value_layers[layer_idx];
 
                         // Raw size: num_tokens * dim * 4 bytes (f32)
-                        let raw_size = k.num_tokens * self.config.num_heads * self.config.head_dim * 4;
+                        let raw_size =
+                            k.num_tokens * self.config.num_heads * self.config.head_dim * 4;
                         raw_bytes += raw_size * 2; // key + value
 
                         // Include fixed overhead: codebook + rotation matrix
@@ -617,17 +628,24 @@ impl PagedKVCache {
 
                         // Compressed size: indices (num_tokens * dim * bits / 8) + norms (num_tokens * 4)
                         let bits = k.config.bits.bits();
-                        let indices_size = (k.num_tokens * self.config.num_heads * self.config.head_dim * bits + 7) / 8;
+                        let indices_size =
+                            (k.num_tokens * self.config.num_heads * self.config.head_dim * bits
+                                + 7)
+                                / 8;
                         let norms_size = k.num_tokens * 4;
                         let residual_size = k.residual.len() * 2; // F16Compat = u16
 
                         compressed_bytes += indices_size + norms_size + residual_size + overhead;
-                        let v_indices_size = (v.num_tokens * self.config.num_heads * self.config.head_dim * bits + 7) / 8;
+                        let v_indices_size =
+                            (v.num_tokens * self.config.num_heads * self.config.head_dim * bits
+                                + 7)
+                                / 8;
                         let v_norms_size = v.num_tokens * 4;
                         let v_residual_size = v.residual.len() * 2;
                         let v_overhead = v.codebook.levels.len() * 4 + v.rotation.matrix.len() * 4;
 
-                        compressed_bytes += v_indices_size + v_norms_size + v_residual_size + v_overhead;
+                        compressed_bytes +=
+                            v_indices_size + v_norms_size + v_residual_size + v_overhead;
                     }
                 }
             }
@@ -887,12 +905,20 @@ mod tests {
                     assert!(
                         key_diff < 0.5,
                         "Key difference too large at [{}, {}, {}]: got {}, expected {}",
-                        t, h, d, key_out[[t, h, d]], key[[t, h, d]]
+                        t,
+                        h,
+                        d,
+                        key_out[[t, h, d]],
+                        key[[t, h, d]]
                     );
                     assert!(
                         value_diff < 0.5,
                         "Value difference too large at [{}, {}, {}]: got {}, expected {}",
-                        t, h, d, value_out[[t, h, d]], value[[t, h, d]]
+                        t,
+                        h,
+                        d,
+                        value_out[[t, h, d]],
+                        value[[t, h, d]]
                     );
                 }
             }
@@ -931,12 +957,17 @@ mod tests {
         cache.append(request_id, 0, &key, &value).unwrap();
 
         let stats = cache.stats();
-        let tq_stats = stats.turboquant_stats.expect("TurboQuant stats should exist");
+        let tq_stats = stats
+            .turboquant_stats
+            .expect("TurboQuant stats should exist");
 
         // Raw should be larger than compressed at this token count
-        assert!(tq_stats.raw_bytes > tq_stats.compressed_bytes,
+        assert!(
+            tq_stats.raw_bytes > tq_stats.compressed_bytes,
             "Raw bytes {} should exceed compressed bytes {} when amortized over {} tokens",
-            tq_stats.raw_bytes, tq_stats.compressed_bytes, num_tokens
+            tq_stats.raw_bytes,
+            tq_stats.compressed_bytes,
+            num_tokens
         );
 
         // For 4-bit quantization with enough tokens, expect meaningful compression
@@ -983,12 +1014,20 @@ mod tests {
                     assert!(
                         key_diff < 0.15,
                         "Key difference too large at [{}, {}, {}]: got {}, expected {}",
-                        t, h, d, key_out[[t, h, d]], key[[t, h, d]]
+                        t,
+                        h,
+                        d,
+                        key_out[[t, h, d]],
+                        key[[t, h, d]]
                     );
                     assert!(
                         value_diff < 0.15,
                         "Value difference too large at [{}, {}, {}]: got {}, expected {}",
-                        t, h, d, value_out[[t, h, d]], value[[t, h, d]]
+                        t,
+                        h,
+                        d,
+                        value_out[[t, h, d]],
+                        value[[t, h, d]]
                     );
                 }
             }

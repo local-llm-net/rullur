@@ -25,19 +25,17 @@
 
 #![cfg(target_os = "macos")]
 
-pub mod context;
-pub mod buffer;
-pub mod ops;
-pub mod gemm;
 pub mod attention;
+pub mod buffer;
+pub mod context;
+pub mod gemm;
+pub mod ops;
 
-pub use context::{MetalContext, MetalDevice, MetalQueue};
-pub use buffer::MetalBuffer;
-pub use ops::{
-    TensorCoreGemmMetal, RmsNormMetal, AwqDequantizeMetal, AwqGemmMetal,
-};
-pub use gemm::GemmMetal;
 pub use attention::FlashAttentionMetal;
+pub use buffer::MetalBuffer;
+pub use context::{MetalContext, MetalDevice, MetalQueue};
+pub use gemm::GemmMetal;
+pub use ops::{AwqDequantizeMetal, AwqGemmMetal, RmsNormMetal, TensorCoreGemmMetal};
 
 use thiserror::Error;
 
@@ -72,7 +70,10 @@ pub fn init_metal() -> MetalResult<()> {
     println!("✅ Metal Backend initialized");
     println!("   Device: {}", ctx.device_name());
     println!("   Unified Memory: Yes");
-    println!("   Max Buffer Size: {} GB", ctx.max_buffer_size() / (1024 * 1024 * 1024));
+    println!(
+        "   Max Buffer Size: {} GB",
+        ctx.max_buffer_size() / (1024 * 1024 * 1024)
+    );
 
     Ok(())
 }

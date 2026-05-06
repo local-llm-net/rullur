@@ -5,9 +5,7 @@
 //! will be added in a future update.
 
 use crate::graph::GraphBuilder;
-use crate::whisper::{
-    WhisperDecomposer, WhisperDecoderLayerWeights, WhisperEncoderLayerWeights,
-};
+use crate::whisper::{WhisperDecoderLayerWeights, WhisperDecomposer, WhisperEncoderLayerWeights};
 use rullur_core::{DataType, Result, TensorId, TensorShape};
 use rullur_model_loader::ModelMetadata;
 

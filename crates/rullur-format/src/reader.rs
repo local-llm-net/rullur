@@ -1,11 +1,11 @@
 //! Standard reader for .rullur files with validation
 
+use crate::format::*;
+use crate::{Error, Result};
+use rkyv::Deserialize;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use rkyv::Deserialize;
-use crate::format::*;
-use crate::{Result, Error};
 
 /// Standard reader for .rullur files
 pub struct RullurReader {
@@ -71,7 +71,10 @@ impl RullurReader {
     /// Get tensor metadata by name
     pub fn get_tensor_metadata(&self, name: &str) -> Result<&TensorMetadata> {
         let hash = hash_name(name);
-        let idx = self.archive.tensor_index.get(&hash)
+        let idx = self
+            .archive
+            .tensor_index
+            .get(&hash)
             .ok_or_else(|| Error::TensorNotFound(name.to_string()))?;
         Ok(&self.archive.tensors[*idx])
     }
@@ -111,7 +114,11 @@ impl RullurReader {
 
     /// List all tensor names
     pub fn tensor_names(&self) -> Vec<&str> {
-        self.archive.tensors.iter().map(|t| t.name.as_str()).collect()
+        self.archive
+            .tensors
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect()
     }
 }
 
@@ -143,7 +150,9 @@ mod tests {
             };
             writer.set_metadata(metadata).unwrap();
             let data = vec![1u8; 40];
-            writer.add_tensor("test", &data, &[10], DataType::F32).unwrap();
+            writer
+                .add_tensor("test", &data, &[10], DataType::F32)
+                .unwrap();
             writer.finalize().unwrap();
         }
 

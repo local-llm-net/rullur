@@ -71,7 +71,7 @@ fn detect_x86_cpu_capabilities() -> BackendCapabilities {
         has_tensor_cores: false,
         has_fp16,
         has_int8: has_avx512_vnni || has_avx2, // INT8 with VNNI or AVX2
-        has_int4: has_avx512_vnni,            // INT4 with VNNI
+        has_int4: has_avx512_vnni,             // INT4 with VNNI
         max_compute_units: num_cpus::get(),
         peak_tflops_fp32: tflops,
         peak_tflops_fp16_tensor: if has_fp16 {
@@ -118,11 +118,7 @@ fn detect_arm_cpu_capabilities() -> BackendCapabilities {
         has_int4: has_sve, // INT4 with SVE
         max_compute_units: num_cpus::get(),
         peak_tflops_fp32: tflops,
-        peak_tflops_fp16_tensor: if has_fp16 {
-            Some(tflops * 2.0)
-        } else {
-            None
-        },
+        peak_tflops_fp16_tensor: if has_fp16 { Some(tflops * 2.0) } else { None },
         memory_bandwidth_gbs: estimate_memory_bandwidth(),
     }
 }
@@ -140,9 +136,7 @@ pub fn detect_cuda_capabilities() -> Result<BackendCapabilities> {
         "sm_80" | "sm80" | "cuda-ampere" | "ampere" | "a100" | "a30" | "a40" => {
             BackendType::CudaAmpere
         }
-        "sm_90" | "sm90" | "cuda-hopper" | "hopper" | "h100" | "h200" => {
-            BackendType::CudaHopper
-        }
+        "sm_90" | "sm90" | "cuda-hopper" | "hopper" | "h100" | "h200" => BackendType::CudaHopper,
         "sm_100" | "sm100" | "cuda-blackwell" | "blackwell" | "b100" | "b200" => {
             BackendType::CudaBlackwell
         }
@@ -189,29 +183,39 @@ pub fn detect_cuda_capabilities() -> Result<BackendCapabilities> {
 
 #[cfg(not(feature = "cuda"))]
 pub fn detect_cuda_capabilities() -> Result<BackendCapabilities> {
-    Err(RullurError::Backend("CUDA support not compiled".to_string()))
+    Err(RullurError::Backend(
+        "CUDA support not compiled".to_string(),
+    ))
 }
 
 /// Detect ROCm capabilities (if available)
 #[cfg(feature = "rocm")]
 pub fn detect_rocm_capabilities() -> Result<BackendCapabilities> {
-    Err(RullurError::Backend("ROCm detection not yet implemented".to_string()))
+    Err(RullurError::Backend(
+        "ROCm detection not yet implemented".to_string(),
+    ))
 }
 
 #[cfg(not(feature = "rocm"))]
 pub fn detect_rocm_capabilities() -> Result<BackendCapabilities> {
-    Err(RullurError::Backend("ROCm support not compiled".to_string()))
+    Err(RullurError::Backend(
+        "ROCm support not compiled".to_string(),
+    ))
 }
 
 /// Detect Metal capabilities (macOS)
 #[cfg(all(target_os = "macos", feature = "metal"))]
 pub fn detect_metal_capabilities() -> Result<BackendCapabilities> {
-    Err(RullurError::Backend("Metal detection not yet implemented".to_string()))
+    Err(RullurError::Backend(
+        "Metal detection not yet implemented".to_string(),
+    ))
 }
 
 #[cfg(not(all(target_os = "macos", feature = "metal")))]
 pub fn detect_metal_capabilities() -> Result<BackendCapabilities> {
-    Err(RullurError::Backend("Metal support not available on this platform".to_string()))
+    Err(RullurError::Backend(
+        "Metal support not available on this platform".to_string(),
+    ))
 }
 
 /// Detect all available backends
@@ -262,10 +266,7 @@ fn estimate_system_memory() -> usize {
         // Use sysctl on macOS
         use std::process::Command;
 
-        if let Ok(output) = Command::new("sysctl")
-            .arg("hw.memsize")
-            .output()
-        {
+        if let Ok(output) = Command::new("sysctl").arg("hw.memsize").output() {
             if let Ok(output_str) = String::from_utf8(output.stdout) {
                 if let Some(bytes_str) = output_str.split(':').nth(1) {
                     if let Ok(bytes) = bytes_str.trim().parse::<usize>() {
@@ -354,7 +355,10 @@ mod tests {
 
         println!("Detected {} backend(s):", backends.len());
         for caps in backends {
-            println!("  - {:?}: {:.2} TFLOPS", caps.backend_type, caps.peak_tflops_fp32);
+            println!(
+                "  - {:?}: {:.2} TFLOPS",
+                caps.backend_type, caps.peak_tflops_fp32
+            );
         }
     }
 }

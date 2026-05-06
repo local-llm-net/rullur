@@ -323,10 +323,7 @@ pub unsafe fn silu_f32_neon(x: ArrayView2<f32>) -> ndarray::Array2<f32> {
 
 /// NEON SwiGLU: swish(gate) * up
 #[cfg(target_arch = "aarch64")]
-pub unsafe fn swiglu_f32_neon(
-    gate: ArrayView2<f32>,
-    up: ArrayView2<f32>,
-) -> ndarray::Array2<f32> {
+pub unsafe fn swiglu_f32_neon(gate: ArrayView2<f32>, up: ArrayView2<f32>) -> ndarray::Array2<f32> {
     let (rows, cols) = gate.dim();
     let mut output = ndarray::Array2::zeros((rows, cols));
 
@@ -445,10 +442,7 @@ pub unsafe fn silu_f32_neon(x: ArrayView2<f32>) -> ndarray::Array2<f32> {
 }
 
 #[cfg(not(target_arch = "aarch64"))]
-pub unsafe fn swiglu_f32_neon(
-    gate: ArrayView2<f32>,
-    up: ArrayView2<f32>,
-) -> ndarray::Array2<f32> {
+pub unsafe fn swiglu_f32_neon(gate: ArrayView2<f32>, up: ArrayView2<f32>) -> ndarray::Array2<f32> {
     super::fallback::swiglu_f32_scalar(gate, up)
 }
 
@@ -478,8 +472,7 @@ mod tests {
     fn test_gemm_neon() {
         #[cfg(target_arch = "aarch64")]
         unsafe {
-            let a = Array2::from_shape_vec((16, 16), (0..256).map(|i| i as f32).collect())
-                .unwrap();
+            let a = Array2::from_shape_vec((16, 16), (0..256).map(|i| i as f32).collect()).unwrap();
             let b = Array2::from_shape_vec((16, 16), (0..256).map(|i| (i + 1) as f32).collect())
                 .unwrap();
             let mut c = Array2::zeros((16, 16));
@@ -544,7 +537,8 @@ mod tests {
     fn test_gelu_neon() {
         #[cfg(target_arch = "aarch64")]
         unsafe {
-            let x = Array2::from_shape_vec((2, 4), vec![0.0, 1.0, -1.0, 2.0, -2.0, 0.5, -0.5, 3.0]).unwrap();
+            let x = Array2::from_shape_vec((2, 4), vec![0.0, 1.0, -1.0, 2.0, -2.0, 0.5, -0.5, 3.0])
+                .unwrap();
             let result = gelu_f32_neon(x.view());
             assert_eq!(result.dim(), (2, 4));
             // GELU(0) ≈ 0
@@ -562,7 +556,8 @@ mod tests {
     fn test_silu_neon() {
         #[cfg(target_arch = "aarch64")]
         unsafe {
-            let x = Array2::from_shape_vec((2, 4), vec![0.0, 1.0, -1.0, 2.0, -2.0, 0.5, -0.5, 3.0]).unwrap();
+            let x = Array2::from_shape_vec((2, 4), vec![0.0, 1.0, -1.0, 2.0, -2.0, 0.5, -0.5, 3.0])
+                .unwrap();
             let result = silu_f32_neon(x.view());
             assert_eq!(result.dim(), (2, 4));
             // SiLU(0) = 0
@@ -580,7 +575,9 @@ mod tests {
     fn test_swiglu_neon() {
         #[cfg(target_arch = "aarch64")]
         unsafe {
-            let gate = Array2::from_shape_vec((2, 4), vec![0.0, 1.0, -1.0, 2.0, -2.0, 0.5, -0.5, 3.0]).unwrap();
+            let gate =
+                Array2::from_shape_vec((2, 4), vec![0.0, 1.0, -1.0, 2.0, -2.0, 0.5, -0.5, 3.0])
+                    .unwrap();
             let up = Array2::ones((2, 4));
             let result = swiglu_f32_neon(gate.view(), up.view());
             assert_eq!(result.dim(), (2, 4));
@@ -597,8 +594,14 @@ mod tests {
     fn test_layer_norm_neon() {
         #[cfg(target_arch = "aarch64")]
         unsafe {
-            let x = Array2::from_shape_vec((2, 8), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0,
-                                                         2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0]).unwrap();
+            let x = Array2::from_shape_vec(
+                (2, 8),
+                vec![
+                    1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0,
+                    16.0,
+                ],
+            )
+            .unwrap();
             let result = layer_norm_f32_neon(x.view(), 1e-6);
             assert_eq!(result.dim(), (2, 8));
             // Mean of first row should be ~0

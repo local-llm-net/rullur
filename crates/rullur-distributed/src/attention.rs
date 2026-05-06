@@ -130,7 +130,8 @@ impl TensorParallelAttention {
         };
 
         // Output projection: [hidden_size_per_gpu, hidden_size]
-        let out_weight_shape = TensorShape::new(vec![hidden_size, hidden_size_per_gpu], DataType::F32);
+        let out_weight_shape =
+            TensorShape::new(vec![hidden_size, hidden_size_per_gpu], DataType::F32);
         let out_weight = DistributedTensor::zeros(out_weight_shape, device);
 
         let out_bias = if bias {
@@ -208,10 +209,8 @@ impl TensorParallelAttention {
 
         // 4. Reshape back to 2D [batch*seq_len, hidden_size_per_gpu]
         let hidden_size_per_gpu = self.num_heads_per_gpu * self.head_dim;
-        let attention_output_2d = DistributedTensor::from_array2_f32(
-            &attention_output,
-            hidden_states.device(),
-        );
+        let attention_output_2d =
+            DistributedTensor::from_array2_f32(&attention_output, hidden_states.device());
 
         // 5. Output projection (row parallel) + all-reduce
         let mut output = self.out_projection(&attention_output_2d)?;
@@ -283,8 +282,14 @@ impl TensorParallelAttention {
 
         // Split into Q, K, V along feature dimension
         let query_slice = qkv_array.slice(ndarray::s![.., 0..hidden_size_per_gpu]);
-        let key_slice = qkv_array.slice(ndarray::s![.., hidden_size_per_gpu..2*hidden_size_per_gpu]);
-        let value_slice = qkv_array.slice(ndarray::s![.., 2*hidden_size_per_gpu..3*hidden_size_per_gpu]);
+        let key_slice = qkv_array.slice(ndarray::s![
+            ..,
+            hidden_size_per_gpu..2 * hidden_size_per_gpu
+        ]);
+        let value_slice = qkv_array.slice(ndarray::s![
+            ..,
+            2 * hidden_size_per_gpu..3 * hidden_size_per_gpu
+        ]);
 
         // For simplicity, reshape to [batch*seq_len*num_heads_per_gpu, head_dim]
         // In practice, we'd want to properly handle the batch/head dimensions
@@ -366,7 +371,10 @@ impl TensorParallelAttention {
             }
         }
 
-        Ok(DistributedTensor::from_array2_f32(&output_array, output.device()))
+        Ok(DistributedTensor::from_array2_f32(
+            &output_array,
+            output.device(),
+        ))
     }
 }
 
@@ -387,8 +395,7 @@ mod tests {
             12,   // num_heads
             true, // bias
             true, // causal
-            backend,
-            group,
+            backend, group,
         )
         .unwrap();
 
@@ -404,15 +411,8 @@ mod tests {
         let backend = Arc::new(NngBackend::new(config).await.unwrap());
         let group = ProcessGroup::world();
 
-        let attention = TensorParallelAttention::new(
-            768,
-            12,
-            false,
-            false,
-            backend,
-            group,
-        )
-        .unwrap();
+        let attention =
+            TensorParallelAttention::new(768, 12, false, false, backend, group).unwrap();
 
         // QKV weight should be [3*768, 768] in single GPU mode
         assert_eq!(attention.qkv_weight.shape().dims, vec![2304, 768]);

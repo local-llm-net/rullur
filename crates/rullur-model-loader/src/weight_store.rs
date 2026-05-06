@@ -44,10 +44,7 @@ impl WeightStore {
 
     /// Get total size in bytes
     pub fn total_size_bytes(&self) -> usize {
-        self.tensors
-            .values()
-            .map(|t| t.shape.size_bytes())
-            .sum()
+        self.tensors.values().map(|t| t.shape.size_bytes()).sum()
     }
 }
 

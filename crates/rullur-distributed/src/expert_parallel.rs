@@ -198,27 +198,17 @@ impl ExpertParallelMoELayer {
         let dispatched = all_to_all_tokens(hidden_states, &self.backend, &self.tp_group).await?;
 
         // Step 2: each rank processes tokens destined for its local experts.
-        let local_output = self.run_local_experts(&dispatched[self.backend.rank()],
-            routing,
-        )?;
+        let local_output = self.run_local_experts(&dispatched[self.backend.rank()], routing)?;
 
         // Step 3: all-to-all combine results back to token rank.
-        let combined = all_to_all_tokens(&local_output, &self.backend, &self.tp_group
-        ).await?;
+        let combined = all_to_all_tokens(&local_output, &self.backend, &self.tp_group).await?;
 
         // Step 4: weighted sum.
-        let mut output = self.combine_expert_outputs(&combined,
-            routing,
-            num_tokens,
-            device,
-        )?;
+        let mut output = self.combine_expert_outputs(&combined, routing, num_tokens, device)?;
 
         // Step 5: all-reduce across TP group.
         self.backend
-            .all_reduce_group(&mut output,
-                CollectiveOp::Sum,
-                &self.tp_group,
-            )
+            .all_reduce_group(&mut output, CollectiveOp::Sum, &self.tp_group)
             .await?;
 
         Ok(output)
@@ -265,10 +255,7 @@ impl ExpertParallelMoELayer {
             }
 
             // Run MLP: down(gate(x) * up(x))
-            let mlp_out = self.run_mlp(&expert_tokens,
-                num_expert_tokens,
-                expert,
-            )?;
+            let mlp_out = self.run_mlp(&expert_tokens, num_expert_tokens, expert)?;
 
             // Scatter back to output, applying gate weights.
             let mut expert_token_idx = 0;
@@ -282,16 +269,15 @@ impl ExpertParallelMoELayer {
                         .unwrap_or(1.0);
 
                     for d in 0..self.hidden_size {
-                        output[[token_idx, d]] += mlp_out[expert_token_idx * self.hidden_size + d] * weight;
+                        output[[token_idx, d]] +=
+                            mlp_out[expert_token_idx * self.hidden_size + d] * weight;
                     }
                     expert_token_idx += 1;
                 }
             }
         }
 
-        Ok(DistributedTensor::from_array2_f32(&output,
-            tokens.device(),
-        ))
+        Ok(DistributedTensor::from_array2_f32(&output, tokens.device()))
     }
 
     /// Run a single expert MLP on a flat token buffer.
@@ -306,7 +292,16 @@ impl ExpertParallelMoELayer {
 
         // Gate projection
         let mut gate = vec![0.0f32; num_tokens * i];
-        Self::matmul(tokens, &expert.gate, &mut gate, num_tokens, i, h, false, false)?;
+        Self::matmul(
+            tokens,
+            &expert.gate,
+            &mut gate,
+            num_tokens,
+            i,
+            h,
+            false,
+            false,
+        )?;
 
         // Up projection
         let mut up = vec![0.0f32; num_tokens * i];
@@ -321,7 +316,15 @@ impl ExpertParallelMoELayer {
 
         // Down projection
         let mut down = vec![0.0f32; num_tokens * h];
-        Self::matmul(&gate, &expert.down, &mut down, num_tokens, h, i, false, false,
+        Self::matmul(
+            &gate,
+            &expert.down,
+            &mut down,
+            num_tokens,
+            h,
+            i,
+            false,
+            false,
         )?;
 
         Ok(down)
@@ -378,9 +381,7 @@ impl ExpertParallelMoELayer {
             }
         }
 
-        Ok(DistributedTensor::from_array2_f32(&output,
-            device,
-        ))
+        Ok(DistributedTensor::from_array2_f32(&output, device))
     }
 }
 
@@ -401,8 +402,7 @@ mod tests {
             64,  // hidden_size
             128, // intermediate_size
             2,   // top_k
-            backend,
-            group,
+            backend, group,
         )
         .unwrap();
 
@@ -412,14 +412,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_token_routing() {
-        let indices = vec![
-            vec![0, 1],
-            vec![2, 3],
-        ];
-        let weights = vec![
-            vec![0.6, 0.4],
-            vec![0.5, 0.5],
-        ];
+        let indices = vec![vec![0, 1], vec![2, 3]];
+        let weights = vec![vec![0.6, 0.4], vec![0.5, 0.5]];
         let routing = TokenRouting::from_arrays(indices, weights).unwrap();
         assert_eq!(routing.num_tokens(), 2);
         assert_eq!(routing.top_k, 2);

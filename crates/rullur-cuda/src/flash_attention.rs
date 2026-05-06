@@ -1,8 +1,6 @@
 //! Safe Rust wrapper for Flash Attention CUDA kernels
 
-use crate::ffi::{
-    launch_flash_attention_fp16, launch_flash_attention_fp32, CudaStreamT,
-};
+use crate::ffi::{launch_flash_attention_fp16, launch_flash_attention_fp32, CudaStreamT};
 use crate::{CudaError, CudaResult};
 use rullur_core::{DataType, Result};
 use std::ptr;

@@ -34,7 +34,10 @@ impl StableLMModel {
     /// `rotary_pct`: Fraction of head dimensions to apply RoPE to (e.g., 0.25 for 25%)
     pub fn new(metadata: ModelMetadata, rotary_pct: f32) -> Self {
         let decomposer = StableLMDecomposer::new(metadata.clone(), rotary_pct);
-        Self { metadata, decomposer }
+        Self {
+            metadata,
+            decomposer,
+        }
     }
 
     /// Create a StableLM model with default 25% rotary
@@ -80,13 +83,21 @@ impl StableLMModel {
         let mut x = embeddings;
         for layer_weights in &weights.layers {
             x = self.decomposer.decompose_transformer_layer(
-                builder, x, layer_weights, batch_size, seq_len,
+                builder,
+                x,
+                layer_weights,
+                batch_size,
+                seq_len,
             )?;
         }
 
         // 3. Final RMS normalization
         x = self.decomposer.decompose_rms_norm(
-            builder, x, weights.final_norm, batch_size, seq_len,
+            builder,
+            x,
+            weights.final_norm,
+            batch_size,
+            seq_len,
         )?;
 
         // 4. LM head projection
@@ -108,7 +119,8 @@ impl StableLMModel {
             },
             vec![x, weights.lm_head],
             vec![logits],
-            (2 * batch_size * seq_len * self.metadata.hidden_size * self.metadata.vocab_size) as u64,
+            (2 * batch_size * seq_len * self.metadata.hidden_size * self.metadata.vocab_size)
+                as u64,
         )?;
 
         Ok(logits)
@@ -162,15 +174,11 @@ impl StableLMModel {
         let v_weight_shape = k_weight_shape.clone();
         let o_weight_shape = q_weight_shape.clone();
         let mlp_norm_shape = attn_norm_shape.clone();
-        let gate_weight_shape = TensorShape::new(
-            vec![hidden, self.metadata.intermediate_size],
-            DataType::F32,
-        );
+        let gate_weight_shape =
+            TensorShape::new(vec![hidden, self.metadata.intermediate_size], DataType::F32);
         let up_weight_shape = gate_weight_shape.clone();
-        let down_weight_shape = TensorShape::new(
-            vec![self.metadata.intermediate_size, hidden],
-            DataType::F32,
-        );
+        let down_weight_shape =
+            TensorShape::new(vec![self.metadata.intermediate_size, hidden], DataType::F32);
 
         StableLMLayerWeights {
             attn_norm_weight: builder.alloc_tensor(attn_norm_shape),
@@ -235,8 +243,9 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-tie_word_embeddings: false,
-eos_token_id: None,        }
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        }
     }
 
     #[test]
@@ -276,8 +285,9 @@ eos_token_id: None,        }
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-tie_word_embeddings: false,
-eos_token_id: None,        };
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        };
 
         let model = StableLMModel::with_default_rotary(metadata);
         let mut builder = GraphBuilder::new();

@@ -4,12 +4,12 @@ use crate::engine::InferenceEngine;
 use crate::errors::{ApiError, ApiResult};
 use crate::function_calling::{FunctionCallMode, FunctionPromptBuilder};
 use crate::models::{
-    CompletionRequest, CompletionResponse, CompletionChoice, ChatCompletionRequest,
-    ChatCompletionResponse, ChatCompletionChoice, ChatMessage, EmbeddingRequest, EmbeddingResponse,
-    EmbeddingData, EmbeddingUsage, EmbeddingInput, PromptInput, GenerateRequest, GenerateResponse,
-    GenerateOutput, SamplingParams, StreamOptions, HealthResponse, MetricsResponse, ModelInfo,
-    Usage, LoRALoadRequest, LoRALoadResponse, LoRAUnloadRequest, LoRAUnloadResponse,
-    LoRAActivateRequest, LoRAActivateResponse, LoRAListResponse,
+    ChatCompletionChoice, ChatCompletionRequest, ChatCompletionResponse, ChatMessage,
+    CompletionChoice, CompletionRequest, CompletionResponse, EmbeddingData, EmbeddingInput,
+    EmbeddingRequest, EmbeddingResponse, EmbeddingUsage, GenerateOutput, GenerateRequest,
+    GenerateResponse, HealthResponse, LoRAActivateRequest, LoRAActivateResponse, LoRAListResponse,
+    LoRALoadRequest, LoRALoadResponse, LoRAUnloadRequest, LoRAUnloadResponse, MetricsResponse,
+    ModelInfo, PromptInput, SamplingParams, StreamOptions, Usage,
 };
 use axum::{
     extract::State,
@@ -50,33 +50,34 @@ pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
 /// Readiness check handler - distinguishes "server up" from "model loaded and ready"
 pub async fn health_ready(State(state): State<AppState>) -> Json<HealthResponse> {
     Json(HealthResponse {
-        status: if state.engine.has_model() { "ready".to_string() } else { "not_ready".to_string() },
+        status: if state.engine.has_model() {
+            "ready".to_string()
+        } else {
+            "not_ready".to_string()
+        },
         version: crate::API_VERSION.to_string(),
         model_loaded: state.engine.has_model(),
     })
 }
 
 /// Metrics handler (Prometheus / OpenMetrics text format)
-pub async fn prometheus_metrics(State(state): State<AppState>) -> (axum::http::StatusCode, axum::http::HeaderMap, String) {
+pub async fn prometheus_metrics(
+    State(state): State<AppState>,
+) -> (axum::http::StatusCode, axum::http::HeaderMap, String) {
     let stats = state.engine.get_stats();
     let serving_stats = state.engine.serving_stats();
     let gpu_cache = state.engine.gpu_cache_usage();
 
     state
         .metrics
-        .update_from_stats(&stats,
-            serving_stats.as_ref(),
-            gpu_cache,
-        );
+        .update_from_stats(&stats, serving_stats.as_ref(), gpu_cache);
 
     let output = state.metrics.encode();
 
     let mut headers = axum::http::HeaderMap::new();
     headers.insert(
         axum::http::header::CONTENT_TYPE,
-        "text/plain; version=0.0.4; charset=utf-8"
-            .parse()
-            .unwrap(),
+        "text/plain; version=0.0.4; charset=utf-8".parse().unwrap(),
     );
 
     (axum::http::StatusCode::OK, headers, output)
@@ -121,9 +122,10 @@ pub async fn create_embedding(
 
     // Run embedding inference (synchronous for now — embedding models are fast)
     let texts_ref: Vec<&str> = input_texts.iter().map(|s| s.as_str()).collect();
-    let embeddings = state.engine.embed(&texts_ref).map_err(|e| {
-        ApiError::Internal(format!("Embedding inference failed: {}", e))
-    })?;
+    let embeddings = state
+        .engine
+        .embed(&texts_ref)
+        .map_err(|e| ApiError::Internal(format!("Embedding inference failed: {}", e)))?;
 
     let mut total_tokens = 0usize;
     let mut data = Vec::with_capacity(embeddings.len());
@@ -186,7 +188,9 @@ pub async fn create_completion(
     Json(request): Json<CompletionRequest>,
 ) -> ApiResult<Json<CompletionResponse>> {
     // Validate request
-    request.validate().map_err(|e| ApiError::InvalidRequest(e.to_string()))?;
+    request
+        .validate()
+        .map_err(|e| ApiError::InvalidRequest(e.to_string()))?;
 
     // Build constraint from request fields
     let vocab = state.engine.vocabulary();
@@ -197,9 +201,7 @@ pub async fn create_completion(
         PromptInput::Single(p) => p,
         PromptInput::Multiple(prompts) => {
             if prompts.is_empty() {
-                return Err(ApiError::InvalidRequest(
-                    "Empty prompt list".to_string(),
-                ));
+                return Err(ApiError::InvalidRequest("Empty prompt list".to_string()));
             }
             prompts[0].clone()
         }
@@ -268,7 +270,9 @@ pub async fn create_chat_completion(
     Json(request): Json<ChatCompletionRequest>,
 ) -> ApiResult<Json<ChatCompletionResponse>> {
     // Validate request (includes empty messages check)
-    request.validate().map_err(|e| ApiError::InvalidRequest(e.to_string()))?;
+    request
+        .validate()
+        .map_err(|e| ApiError::InvalidRequest(e.to_string()))?;
 
     // Build constraint from request fields
     let vocab = state.engine.vocabulary();
@@ -278,109 +282,108 @@ pub async fn create_chat_completion(
     let use_functions = request.functions.as_ref().map_or(false, |f| !f.is_empty())
         && !matches!(request.function_call, Some(FunctionCallMode::None));
 
-    let (
-        completion_text,
-        prompt_tokens,
-        completion_tokens,
-        function_call,
-        finish_reason,
-        logprobs,
-    ) = if use_functions {
-        let functions = request.functions.clone().unwrap();
-        let mode = request.function_call.clone().unwrap_or_default();
-        let builder = FunctionPromptBuilder::new(functions).with_mode(mode.clone());
+    let (completion_text, prompt_tokens, completion_tokens, function_call, finish_reason, logprobs) =
+        if use_functions {
+            let functions = request.functions.clone().unwrap();
+            let mode = request.function_call.clone().unwrap_or_default();
+            let builder = FunctionPromptBuilder::new(functions).with_mode(mode.clone());
 
-        // Build function-aware prompt
-        let prompt = builder.build_prompt(&request.messages);
+            // Build function-aware prompt
+            let prompt = builder.build_prompt(&request.messages);
 
-        // For Specific mode, force JSON schema constraint to ensure valid function call output
-        if matches!(mode, FunctionCallMode::Specific { .. }) {
-            let schema = builder.build_function_call_schema();
-            constraint = Some(rullur_executor::ConstraintType::JsonSchema(schema));
-        }
+            // For Specific mode, force JSON schema constraint to ensure valid function call output
+            if matches!(mode, FunctionCallMode::Specific { .. }) {
+                let schema = builder.build_function_call_schema();
+                constraint = Some(rullur_executor::ConstraintType::JsonSchema(schema));
+            }
 
-        let sampling_params = SamplingParams {
-            max_tokens: request.max_tokens,
-            temperature: request.temperature,
-            top_p: request.top_p,
-            top_k: request.top_k,
-            n: request.n,
-            best_of: None,
-            use_beam_search: false,
-            stop: request.stop.clone(),
-            ignore_eos: false,
-            logprobs: request.logprobs,
-            constraint,
-            lora_adapter: request.lora_adapter.clone(),
-        };
+            let sampling_params = SamplingParams {
+                max_tokens: request.max_tokens,
+                temperature: request.temperature,
+                top_p: request.top_p,
+                top_k: request.top_k,
+                n: request.n,
+                best_of: None,
+                use_beam_search: false,
+                stop: request.stop.clone(),
+                ignore_eos: false,
+                logprobs: request.logprobs,
+                constraint,
+                lora_adapter: request.lora_adapter.clone(),
+            };
 
-        let (outputs, prompt_tokens, generation_time) = state
-            .engine
-            .generate(prompt, sampling_params)
-            .await?;
-        state
-            .metrics
-            .request_latency_seconds
-            .observe(generation_time);
-        let output = outputs.into_iter().next().unwrap_or_default();
-        let raw_text = output.text.clone();
-        let completion_tokens = output.tokens.len();
-        let logprobs = output.logprobs.unwrap_or_default();
+            let (outputs, prompt_tokens, generation_time) =
+                state.engine.generate(prompt, sampling_params).await?;
+            state
+                .metrics
+                .request_latency_seconds
+                .observe(generation_time);
+            let output = outputs.into_iter().next().unwrap_or_default();
+            let raw_text = output.text.clone();
+            let completion_tokens = output.tokens.len();
+            let logprobs = output.logprobs.unwrap_or_default();
 
-        // Parse function call from model output
-        let function_call = builder
-            .parse_function_call(&raw_text)
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+            // Parse function call from model output
+            let function_call = builder
+                .parse_function_call(&raw_text)
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-        let finish_reason = if function_call.is_some() {
-            "function_call".to_string()
+            let finish_reason = if function_call.is_some() {
+                "function_call".to_string()
+            } else {
+                output.finish_reason.unwrap_or_else(|| "stop".to_string())
+            };
+
+            // OpenAI behavior: content is empty when a function call is present
+            let content = if function_call.is_some() {
+                String::new()
+            } else {
+                raw_text
+            };
+
+            (
+                content,
+                prompt_tokens,
+                completion_tokens,
+                function_call,
+                finish_reason,
+                logprobs,
+            )
         } else {
-            output.finish_reason.unwrap_or_else(|| "stop".to_string())
+            let sampling_params = SamplingParams {
+                max_tokens: request.max_tokens,
+                temperature: request.temperature,
+                top_p: request.top_p,
+                top_k: request.top_k,
+                n: request.n,
+                best_of: None,
+                use_beam_search: false,
+                stop: request.stop.clone(),
+                ignore_eos: false,
+                logprobs: request.logprobs,
+                constraint,
+                lora_adapter: request.lora_adapter.clone(),
+            };
+
+            let start = std::time::Instant::now();
+            let (completion_text, prompt_tokens, completion_tokens, logprobs) = state
+                .engine
+                .chat_completion(request.messages.clone(), sampling_params)
+                .await?;
+            state
+                .metrics
+                .request_latency_seconds
+                .observe(start.elapsed().as_secs_f64());
+
+            (
+                completion_text,
+                prompt_tokens,
+                completion_tokens,
+                None,
+                "stop".to_string(),
+                logprobs,
+            )
         };
-
-        // OpenAI behavior: content is empty when a function call is present
-        let content = if function_call.is_some() {
-            String::new()
-        } else {
-            raw_text
-        };
-
-        (content, prompt_tokens, completion_tokens, function_call, finish_reason, logprobs)
-    } else {
-        let sampling_params = SamplingParams {
-            max_tokens: request.max_tokens,
-            temperature: request.temperature,
-            top_p: request.top_p,
-            top_k: request.top_k,
-            n: request.n,
-            best_of: None,
-            use_beam_search: false,
-            stop: request.stop.clone(),
-            ignore_eos: false,
-            logprobs: request.logprobs,
-            constraint,
-            lora_adapter: request.lora_adapter.clone(),
-        };
-
-        let start = std::time::Instant::now();
-        let (completion_text, prompt_tokens, completion_tokens, logprobs) = state
-            .engine
-            .chat_completion(request.messages.clone(), sampling_params)
-            .await?;
-        state
-            .metrics
-            .request_latency_seconds
-            .observe(start.elapsed().as_secs_f64());
-
-        (
-            completion_text,
-            prompt_tokens,
-            completion_tokens,
-            None,
-            "stop".to_string(),
-            logprobs,
-        )
-    };
 
     // Build response
     let logprobs = if logprobs.is_empty() {
@@ -434,7 +437,9 @@ pub async fn generate(
 
     // Build response
     let response = GenerateResponse {
-        request_id: request.request_id.unwrap_or_else(|| Uuid::new_v4().to_string()),
+        request_id: request
+            .request_id
+            .unwrap_or_else(|| Uuid::new_v4().to_string()),
         outputs,
         prompt_tokens,
         generation_time,
@@ -479,8 +484,16 @@ pub async fn create_completion_stream(
     };
 
     // Tokenize prompt to get token count for usage stats
-    let prompt_tokens = state.engine.tokenize(&prompt).ok().map(|t| t.len()).unwrap_or(0);
-    let include_usage = request.stream_options.as_ref().map_or(false, |o| o.include_usage);
+    let prompt_tokens = state
+        .engine
+        .tokenize(&prompt)
+        .ok()
+        .map(|t| t.len())
+        .unwrap_or(0);
+    let include_usage = request
+        .stream_options
+        .as_ref()
+        .map_or(false, |o| o.include_usage);
 
     match state.engine.generate_stream(prompt, sampling).await {
         Ok(rx) => {
@@ -568,7 +581,9 @@ pub async fn create_chat_completion_stream(
     } else {
         match crate::chat_template::ChatTemplate::from_model(&model) {
             Ok(template) => template.apply(&request.messages).unwrap_or_default(),
-            Err(_) => request.messages.iter()
+            Err(_) => request
+                .messages
+                .iter()
                 .map(|m| m.content.clone())
                 .collect::<Vec<_>>()
                 .join("\n"),
@@ -591,8 +606,16 @@ pub async fn create_chat_completion_stream(
     };
 
     // Tokenize prompt to get token count for usage stats
-    let prompt_tokens = state.engine.tokenize(&chat_prompt).ok().map(|t| t.len()).unwrap_or(0);
-    let include_usage = request.stream_options.as_ref().map_or(false, |o| o.include_usage);
+    let prompt_tokens = state
+        .engine
+        .tokenize(&chat_prompt)
+        .ok()
+        .map(|t| t.len())
+        .unwrap_or(0);
+    let include_usage = request
+        .stream_options
+        .as_ref()
+        .map_or(false, |o| o.include_usage);
 
     match state.engine.generate_stream(chat_prompt, sampling).await {
         Ok(rx) => {

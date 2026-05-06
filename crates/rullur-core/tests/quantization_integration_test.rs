@@ -61,10 +61,7 @@ fn test_awq_bit_widths() {
     println!("✅ AWQ bit width comparison test passed");
     println!("   4-bit MAE: {:.6}", error_4bit);
     println!("   8-bit MAE: {:.6}", error_8bit);
-    println!(
-        "   Improvement: {:.2}x",
-        error_4bit / error_8bit
-    );
+    println!("   Improvement: {:.2}x", error_4bit / error_8bit);
 }
 
 /// Test AWQ with different group sizes
@@ -91,17 +88,15 @@ fn test_awq_group_sizes() {
         assert_eq!(quantized.group_size, group_size);
 
         let dequantized = quantized.dequantize();
-        let error = (&weight - &dequantized)
-            .mapv(|x| x.abs())
-            .mean()
-            .unwrap();
+        let error = (&weight - &dequantized).mapv(|x| x.abs()).mean().unwrap();
 
-        println!(
-            "   Group size {}: MAE = {:.6}",
-            group_size, error
+        println!("   Group size {}: MAE = {:.6}", group_size, error);
+
+        assert!(
+            error < 1.0,
+            "Error should be reasonable for group_size {}",
+            group_size
         );
-
-        assert!(error < 1.0, "Error should be reasonable for group_size {}", group_size);
     }
 
     println!("✅ AWQ group size test passed");
@@ -167,14 +162,8 @@ fn test_awq_salient_detection() {
     offdiagonal_error /= offdiagonal_count as f32;
 
     println!("✅ AWQ salient weight detection test passed");
-    println!(
-        "   Diagonal (salient) error: {:.6}",
-        diagonal_error
-    );
-    println!(
-        "   Off-diagonal error: {:.6}",
-        offdiagonal_error
-    );
+    println!("   Diagonal (salient) error: {:.6}", diagonal_error);
+    println!("   Off-diagonal error: {:.6}", offdiagonal_error);
 
     // Note: AWQ should protect salient weights, but the exact relationship
     // depends on the quantization strategy
@@ -286,10 +275,7 @@ fn test_awq_realistic_weights() {
 
     let dequantized = quantized.dequantize();
 
-    let error = (&weight - &dequantized)
-        .mapv(|x| x.abs())
-        .mean()
-        .unwrap();
+    let error = (&weight - &dequantized).mapv(|x| x.abs()).mean().unwrap();
 
     let max_error = (&weight - &dequantized)
         .mapv(|x| x.abs())
@@ -303,10 +289,7 @@ fn test_awq_realistic_weights() {
     println!("   Max absolute error: {:.6}", max_error);
     println!("   Relative error: {:.4}%", relative_error * 100.0);
 
-    assert!(
-        relative_error < 0.1,
-        "Relative error should be < 10%"
-    );
+    assert!(relative_error < 0.1, "Relative error should be < 10%");
 }
 
 /// Test AWQ memory efficiency
@@ -370,15 +353,9 @@ fn test_awq_calibration_samples() {
         let quantized = quantizer.quantize(&weight, calibration).unwrap();
 
         let dequantized = quantized.dequantize();
-        let error = (&weight - &dequantized)
-            .mapv(|x| x.abs())
-            .mean()
-            .unwrap();
+        let error = (&weight - &dequantized).mapv(|x| x.abs()).mean().unwrap();
 
-        println!(
-            "   {} calibration samples: MAE = {:.6}",
-            num_samples, error
-        );
+        println!("   {} calibration samples: MAE = {:.6}", num_samples, error);
     }
 
     println!("✅ AWQ calibration sample count test passed");
@@ -426,20 +403,32 @@ fn test_awq_weight_distributions() {
         .collect();
 
     let distributions = vec![
-        ("Uniform", Array2::from_shape_fn((size, size), |(i, j)| {
-            ((i * 1664525 + j * 1013904223) % 1000) as f32 / 100.0
-        })),
-        ("Normal-like", Array2::from_shape_fn((size, size), |(i, j)| {
-            let x = (i + j) as f32 / size as f32;
-            ((-x * x).exp() - 0.5) * 10.0
-        })),
-        ("Sparse", Array2::from_shape_fn((size, size), |(i, j)| {
-            if (i * j) % 17 == 0 {
-                10.0
-            } else {
-                0.1
-            }
-        })),
+        (
+            "Uniform",
+            Array2::from_shape_fn((size, size), |(i, j)| {
+                ((i * 1664525 + j * 1013904223) % 1000) as f32 / 100.0
+            }),
+        ),
+        (
+            "Normal-like",
+            Array2::from_shape_fn((size, size), |(i, j)| {
+                let x = (i + j) as f32 / size as f32;
+                ((-x * x).exp() - 0.5) * 10.0
+            }),
+        ),
+        (
+            "Sparse",
+            Array2::from_shape_fn(
+                (size, size),
+                |(i, j)| {
+                    if (i * j) % 17 == 0 {
+                        10.0
+                    } else {
+                        0.1
+                    }
+                },
+            ),
+        ),
     ];
 
     let config = AwqConfig {
@@ -453,10 +442,7 @@ fn test_awq_weight_distributions() {
         let quantized = quantizer.quantize(&weight, &calibration).unwrap();
 
         let dequantized = quantized.dequantize();
-        let error = (&weight - &dequantized)
-            .mapv(|x| x.abs())
-            .mean()
-            .unwrap();
+        let error = (&weight - &dequantized).mapv(|x| x.abs()).mean().unwrap();
 
         println!("   {}: MAE = {:.6}", name, error);
     }

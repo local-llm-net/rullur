@@ -69,7 +69,11 @@ impl DeadCodeEliminationPass {
     }
 
     /// Check if an operation is live (produces at least one live tensor)
-    fn is_live_operation(&self, op: &rullur_micro_ops::MicroOp, live_tensors: &HashSet<TensorId>) -> bool {
+    fn is_live_operation(
+        &self,
+        op: &rullur_micro_ops::MicroOp,
+        live_tensors: &HashSet<TensorId>,
+    ) -> bool {
         op.outputs.iter().any(|id| live_tensors.contains(id))
     }
 }
@@ -85,7 +89,9 @@ impl OptimizationPass for DeadCodeEliminationPass {
 
         // Filter operations: keep only those that produce live tensors
         let mut removed_count = 0;
-        let new_ops: Vec<_> = graph.ops.into_iter()
+        let new_ops: Vec<_> = graph
+            .ops
+            .into_iter()
             .filter(|op| {
                 let is_live = self.is_live_operation(op, &live_tensors);
                 if !is_live {
@@ -122,7 +128,7 @@ impl Default for DeadCodeEliminationPass {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rullur_micro_ops::{MicroOp, MicroOpType, BinaryOp};
+    use rullur_micro_ops::{BinaryOp, MicroOp, MicroOpType};
 
     #[test]
     fn test_dead_code_elimination() {
@@ -176,8 +182,14 @@ mod tests {
         assert_eq!(result.ops.len(), 2);
 
         // Verify the remaining operations are the Add and Sub
-        assert!(matches!(result.ops[0].op_type, MicroOpType::ElementwiseBinary { op: BinaryOp::Add }));
-        assert!(matches!(result.ops[1].op_type, MicroOpType::ElementwiseBinary { op: BinaryOp::Sub }));
+        assert!(matches!(
+            result.ops[0].op_type,
+            MicroOpType::ElementwiseBinary { op: BinaryOp::Add }
+        ));
+        assert!(matches!(
+            result.ops[1].op_type,
+            MicroOpType::ElementwiseBinary { op: BinaryOp::Sub }
+        ));
     }
 
     #[test]

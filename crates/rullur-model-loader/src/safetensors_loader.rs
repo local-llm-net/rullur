@@ -1,11 +1,11 @@
 //! SafeTensors format loader
 
+use half::{bf16, f16};
+use memmap2::Mmap;
 use rullur_core::{DataType, Result, RullurError};
 use safetensors::SafeTensors;
 use std::fs::File;
 use std::path::Path;
-use memmap2::Mmap;
-use half::{f16, bf16};
 
 /// SafeTensors format loader with memory-mapped access
 pub struct SafeTensorsLoader {
@@ -18,14 +18,12 @@ pub struct SafeTensorsLoader {
 impl SafeTensorsLoader {
     /// Load from a SafeTensors file
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
-        let file = File::open(path.as_ref()).map_err(|e| {
-            RullurError::ModelLoadError(format!("Failed to open file: {}", e))
-        })?;
+        let file = File::open(path.as_ref())
+            .map_err(|e| RullurError::ModelLoadError(format!("Failed to open file: {}", e)))?;
 
         // Memory-map the file for efficient access
-        let mmap = unsafe { Mmap::map(&file) }.map_err(|e| {
-            RullurError::ModelLoadError(format!("Failed to mmap file: {}", e))
-        })?;
+        let mmap = unsafe { Mmap::map(&file) }
+            .map_err(|e| RullurError::ModelLoadError(format!("Failed to mmap file: {}", e)))?;
 
         // Parse SafeTensors - we need to extend lifetime
         // Safety: mmap is stored alongside tensors, so data remains valid
@@ -77,15 +75,22 @@ impl SafeTensorsLoader {
             safetensors::Dtype::F16 => {
                 // Convert F16 to F32
                 let f16s: &[u16] = bytemuck::cast_slice(data);
-                Ok(f16s.iter().map(|&bits| f16::from_bits(bits).to_f32()).collect())
+                Ok(f16s
+                    .iter()
+                    .map(|&bits| f16::from_bits(bits).to_f32())
+                    .collect())
             }
             safetensors::Dtype::BF16 => {
                 // Convert BF16 to F32
                 let bf16s: &[u16] = bytemuck::cast_slice(data);
-                Ok(bf16s.iter().map(|&bits| bf16::from_bits(bits).to_f32()).collect())
+                Ok(bf16s
+                    .iter()
+                    .map(|&bits| bf16::from_bits(bits).to_f32())
+                    .collect())
             }
             dtype => Err(RullurError::ModelLoadError(format!(
-                "Cannot convert {:?} to f32", dtype
+                "Cannot convert {:?} to f32",
+                dtype
             ))),
         }
     }
@@ -117,7 +122,8 @@ fn parse_dtype_safetensors(dtype: safetensors::Dtype) -> Result<DataType> {
         safetensors::Dtype::BF16 => Ok(DataType::BF16),
         safetensors::Dtype::I8 => Ok(DataType::INT8),
         dtype => Err(RullurError::ModelLoadError(format!(
-            "Unsupported dtype: {:?}", dtype
+            "Unsupported dtype: {:?}",
+            dtype
         ))),
     }
 }

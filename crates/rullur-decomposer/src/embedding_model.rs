@@ -148,7 +148,10 @@ impl EmbeddingDecomposer {
             }
             PoolingStrategy::Mean => {
                 builder.add_op(
-                    MicroOpType::MeanPooling { seq_len, hidden_dim },
+                    MicroOpType::MeanPooling {
+                        seq_len,
+                        hidden_dim,
+                    },
                     vec![hidden_states],
                     vec![pooled],
                     (batch_size * seq_len * hidden_dim) as u64,

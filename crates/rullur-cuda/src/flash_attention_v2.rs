@@ -8,7 +8,7 @@
 //! Performance: ~2x faster than Flash Attention 1
 
 #[cfg(feature = "cuda")]
-use crate::{CudaBuffer, CudaResult, check_cuda_error};
+use crate::{check_cuda_error, CudaBuffer, CudaResult};
 use rullur_core::DataType;
 #[cfg(feature = "cuda")]
 use std::ptr;
@@ -252,16 +252,7 @@ mod tests {
         let fa2 = FlashAttentionV2::new(config);
 
         fa2.forward(
-            &q_dev,
-            &k_dev,
-            &v_dev,
-            &mut o_dev,
-            None,
-            None,
-            batch,
-            num_heads,
-            seq_len,
-            head_dim,
+            &q_dev, &k_dev, &v_dev, &mut o_dev, None, None, batch, num_heads, seq_len, head_dim,
         )
         .unwrap();
 

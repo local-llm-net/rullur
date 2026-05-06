@@ -9,15 +9,15 @@
 //! - Track performance regressions in CI
 //! - Compare against competitive solutions
 
-pub mod metrics;
-pub mod single_model;
-pub mod multi_model;
 pub mod comparison;
-pub mod reporting;
+pub mod metrics;
+pub mod multi_model;
+pub mod output_schema;
 pub mod profiling;
 pub mod real_workload;
+pub mod reporting;
 pub mod runner;
-pub mod output_schema;
+pub mod single_model;
 
 use serde::{Deserialize, Serialize};
 
@@ -89,10 +89,10 @@ pub struct BenchmarkResult {
 pub struct BenchmarkComparison {
     pub baseline_name: String,
     pub candidate_name: String,
-    pub ttft_speedup: f64,  // > 1.0 means candidate is faster
+    pub ttft_speedup: f64, // > 1.0 means candidate is faster
     pub tpot_speedup: f64,
     pub throughput_improvement: f64,
-    pub memory_ratio: f64,  // < 1.0 means candidate uses less memory
+    pub memory_ratio: f64, // < 1.0 means candidate uses less memory
     /// Whether the baseline data is estimated (not measured).
     /// Estimated baselines are directional references only and NOT suitable
     /// for production performance claims.
@@ -106,20 +106,26 @@ impl BenchmarkComparison {
             candidate_name: candidate.name.clone(),
             ttft_speedup: baseline.time_to_first_token_ms / candidate.time_to_first_token_ms,
             tpot_speedup: baseline.time_per_output_token_ms / candidate.time_per_output_token_ms,
-            throughput_improvement: candidate.throughput_tokens_per_sec / baseline.throughput_tokens_per_sec,
+            throughput_improvement: candidate.throughput_tokens_per_sec
+                / baseline.throughput_tokens_per_sec,
             memory_ratio: candidate.memory_usage_mb / baseline.memory_usage_mb,
             baseline_estimated: false,
         }
     }
 
     /// Create a comparison with explicit baseline source tracking.
-    pub fn with_baseline_source(baseline: &BenchmarkResult, candidate: &BenchmarkResult, estimated: bool) -> Self {
+    pub fn with_baseline_source(
+        baseline: &BenchmarkResult,
+        candidate: &BenchmarkResult,
+        estimated: bool,
+    ) -> Self {
         Self {
             baseline_name: baseline.name.clone(),
             candidate_name: candidate.name.clone(),
             ttft_speedup: baseline.time_to_first_token_ms / candidate.time_to_first_token_ms,
             tpot_speedup: baseline.time_per_output_token_ms / candidate.time_per_output_token_ms,
-            throughput_improvement: candidate.throughput_tokens_per_sec / baseline.throughput_tokens_per_sec,
+            throughput_improvement: candidate.throughput_tokens_per_sec
+                / baseline.throughput_tokens_per_sec,
             memory_ratio: candidate.memory_usage_mb / baseline.memory_usage_mb,
             baseline_estimated: estimated,
         }
@@ -137,9 +143,15 @@ impl BenchmarkComparison {
         println!("Memory Usage: {:.2}x", self.memory_ratio);
 
         if self.tpot_speedup > 1.05 {
-            println!("\n✅ Candidate is {:.1}% faster!", (self.tpot_speedup - 1.0) * 100.0);
+            println!(
+                "\n✅ Candidate is {:.1}% faster!",
+                (self.tpot_speedup - 1.0) * 100.0
+            );
         } else if self.tpot_speedup < 0.95 {
-            println!("\n❌ Candidate is {:.1}% slower", (1.0 - self.tpot_speedup) * 100.0);
+            println!(
+                "\n❌ Candidate is {:.1}% slower",
+                (1.0 - self.tpot_speedup) * 100.0
+            );
         } else {
             println!("\n➡️  Performance is similar (within 5%)");
         }
@@ -212,9 +224,9 @@ mod tests {
 
         let comparison = BenchmarkComparison::new(&baseline, &candidate);
 
-        assert_eq!(comparison.ttft_speedup, 1.25);  // 25% faster
+        assert_eq!(comparison.ttft_speedup, 1.25); // 25% faster
         assert_eq!(comparison.tpot_speedup, 1.25);
         assert_eq!(comparison.throughput_improvement, 1.25);
-        assert_eq!(comparison.memory_ratio, 0.8);  // 20% less memory
+        assert_eq!(comparison.memory_ratio, 0.8); // 20% less memory
     }
 }

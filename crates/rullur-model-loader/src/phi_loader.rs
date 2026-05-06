@@ -60,10 +60,7 @@ impl PhiWeightNames {
                 attn_norm: format!("model.layers.{}.input_layernorm.weight", layer_idx),
                 qkv_proj: format!("model.layers.{}.self_attn.qkv_proj.weight", layer_idx),
                 o_proj: format!("model.layers.{}.self_attn.o_proj.weight", layer_idx),
-                mlp_norm: format!(
-                    "model.layers.{}.post_attention_layernorm.weight",
-                    layer_idx
-                ),
+                mlp_norm: format!("model.layers.{}.post_attention_layernorm.weight", layer_idx),
                 gate_up_proj: format!("model.layers.{}.mlp.gate_up_proj.weight", layer_idx),
                 down_proj: format!("model.layers.{}.mlp.down_proj.weight", layer_idx),
             });

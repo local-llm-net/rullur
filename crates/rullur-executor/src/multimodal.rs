@@ -159,9 +159,10 @@ impl VisionEncoder {
     ///
     /// Returns: [num_patches, hidden_dim]
     pub fn encode(&self, image: &Array3<f32>) -> Result<Array2<f32>> {
-        let weights = self.weights.as_ref().ok_or_else(|| {
-            RullurError::Backend("VisionEncoder weights not loaded".to_string())
-        })?;
+        let weights = self
+            .weights
+            .as_ref()
+            .ok_or_else(|| RullurError::Backend("VisionEncoder weights not loaded".to_string()))?;
 
         let (channels, height, width) = image.dim();
 
@@ -247,8 +248,7 @@ impl VisionEncoder {
         let mut norm_x = Array2::zeros((seq_len, hidden_dim));
         for (i, mut row) in norm_x.axis_iter_mut(Axis(0)).enumerate() {
             let mean = x.row(i).sum() / hidden_dim as f32;
-            let var = x.row(i).iter().map(|&v| (v - mean).powi(2)).sum::<f32>()
-                / hidden_dim as f32;
+            let var = x.row(i).iter().map(|&v| (v - mean).powi(2)).sum::<f32>() / hidden_dim as f32;
             let std = (var + 1e-6).sqrt();
             for j in 0..hidden_dim {
                 row[j] = (x[[i, j]] - mean) / std * w.norm1_weight[j];
@@ -332,8 +332,7 @@ impl VisionEncoder {
         let mut norm_x2 = Array2::zeros((seq_len, hidden_dim));
         for (i, mut row) in norm_x2.axis_iter_mut(Axis(0)).enumerate() {
             let mean = x.row(i).sum() / hidden_dim as f32;
-            let var = x.row(i).iter().map(|&v| (v - mean).powi(2)).sum::<f32>()
-                / hidden_dim as f32;
+            let var = x.row(i).iter().map(|&v| (v - mean).powi(2)).sum::<f32>() / hidden_dim as f32;
             let std = (var + 1e-6).sqrt();
             for j in 0..hidden_dim {
                 row[j] = (x[[i, j]] - mean) / std * w.norm2_weight[j];
@@ -465,9 +464,10 @@ impl AudioEncoder {
     ///
     /// Returns: [num_frames, hidden_dim]
     pub fn encode(&self, audio: &Array2<f32>) -> Result<Array2<f32>> {
-        let weights = self.weights.as_ref().ok_or_else(|| {
-            RullurError::Backend("AudioEncoder weights not loaded".to_string())
-        })?;
+        let weights = self
+            .weights
+            .as_ref()
+            .ok_or_else(|| RullurError::Backend("AudioEncoder weights not loaded".to_string()))?;
 
         let (_channels, samples) = audio.dim();
         let num_frames = samples / self.frame_size;
@@ -525,12 +525,8 @@ impl AudioEncoder {
         // Transformer blocks
         let head_dim = self.config.hidden_dim / 8; // Assume 8 heads for audio
         for layer_weights in &weights.layers {
-            frame_features = VisionEncoder::vit_block_forward(
-                &frame_features,
-                layer_weights,
-                8,
-                head_dim,
-            )?;
+            frame_features =
+                VisionEncoder::vit_block_forward(&frame_features, layer_weights, 8, head_dim)?;
         }
 
         // Final layer norm
@@ -781,11 +777,8 @@ impl MultiModalLLM {
         projection_type: ProjectionType,
     ) -> Self {
         let encoder = VisionEncoder::new(encoder_config.clone());
-        let projector = MultiModalProjector::new(
-            encoder_config.hidden_dim,
-            self.llm_dim,
-            projection_type,
-        );
+        let projector =
+            MultiModalProjector::new(encoder_config.hidden_dim, self.llm_dim, projection_type);
 
         self.vision_encoder = Some(encoder);
         self.vision_projector = Some(projector);
@@ -799,11 +792,8 @@ impl MultiModalLLM {
         projection_type: ProjectionType,
     ) -> Self {
         let encoder = AudioEncoder::new(encoder_config.clone());
-        let projector = MultiModalProjector::new(
-            encoder_config.hidden_dim,
-            self.llm_dim,
-            projection_type,
-        );
+        let projector =
+            MultiModalProjector::new(encoder_config.hidden_dim, self.llm_dim, projection_type);
 
         self.audio_encoder = Some(encoder);
         self.audio_projector = Some(projector);
@@ -842,11 +832,13 @@ impl MultiModalLLM {
             }
 
             MultiModalInput::Image(image) => {
-                let encoder = self.vision_encoder.as_ref()
-                    .ok_or_else(|| RullurError::Backend("Vision encoder not configured".to_string()))?;
+                let encoder = self.vision_encoder.as_ref().ok_or_else(|| {
+                    RullurError::Backend("Vision encoder not configured".to_string())
+                })?;
 
-                let projector = self.vision_projector.as_ref()
-                    .ok_or_else(|| RullurError::Backend("Vision projector not configured".to_string()))?;
+                let projector = self.vision_projector.as_ref().ok_or_else(|| {
+                    RullurError::Backend("Vision projector not configured".to_string())
+                })?;
 
                 let features = encoder.encode(image)?;
                 let embeddings = projector.project(&features)?;
@@ -854,11 +846,13 @@ impl MultiModalLLM {
             }
 
             MultiModalInput::Audio(audio) => {
-                let encoder = self.audio_encoder.as_ref()
-                    .ok_or_else(|| RullurError::Backend("Audio encoder not configured".to_string()))?;
+                let encoder = self.audio_encoder.as_ref().ok_or_else(|| {
+                    RullurError::Backend("Audio encoder not configured".to_string())
+                })?;
 
-                let projector = self.audio_projector.as_ref()
-                    .ok_or_else(|| RullurError::Backend("Audio projector not configured".to_string()))?;
+                let projector = self.audio_projector.as_ref().ok_or_else(|| {
+                    RullurError::Backend("Audio projector not configured".to_string())
+                })?;
 
                 let features = encoder.encode(audio)?;
                 let embeddings = projector.project(&features)?;
@@ -874,9 +868,14 @@ impl MultiModalLLM {
                         let mut all_features = Vec::new();
                         for f in 0.._frames {
                             let frame = video.slice_axis(Axis(0), ndarray::Slice::from(f..f + 1));
-                            let frame_3d = frame.into_shape((channels, height, width)).map_err(|_| {
-                                RullurError::Backend("Failed to reshape video frame".to_string())
-                            })?.to_owned();
+                            let frame_3d = frame
+                                .into_shape((channels, height, width))
+                                .map_err(|_| {
+                                    RullurError::Backend(
+                                        "Failed to reshape video frame".to_string(),
+                                    )
+                                })?
+                                .to_owned();
                             let features = encoder.encode(&frame_3d)?;
                             let projected = projector.project(&features)?;
                             all_features.push(projected);
@@ -894,10 +893,14 @@ impl MultiModalLLM {
                             Err(RullurError::Backend("Empty video".to_string()))
                         }
                     } else {
-                        Err(RullurError::Backend("Vision projector not configured".to_string()))
+                        Err(RullurError::Backend(
+                            "Vision projector not configured".to_string(),
+                        ))
                     }
                 } else {
-                    Err(RullurError::Backend("Vision encoder not configured".to_string()))
+                    Err(RullurError::Backend(
+                        "Vision encoder not configured".to_string(),
+                    ))
                 }
             }
 
@@ -1044,7 +1047,10 @@ mod tests {
 
         let vision_config = VisionEncoderConfig::default();
         let vision_weights = create_test_vision_weights(&vision_config);
-        llm.vision_encoder_mut().unwrap().load_weights(vision_weights).unwrap();
+        llm.vision_encoder_mut()
+            .unwrap()
+            .load_weights(vision_weights)
+            .unwrap();
 
         let projector_weights = MultiModalProjectorWeights {
             weight1: Array2::zeros((4096, vision_config.hidden_dim)),
@@ -1052,7 +1058,10 @@ mod tests {
             weight2: None,
             bias2: None,
         };
-        llm.vision_projector_mut().unwrap().load_weights(projector_weights).unwrap();
+        llm.vision_projector_mut()
+            .unwrap()
+            .load_weights(projector_weights)
+            .unwrap();
 
         let image = Array3::zeros((3, 224, 224));
         let input = MultiModalInput::Image(image);
@@ -1068,7 +1077,10 @@ mod tests {
 
         let vision_config = VisionEncoderConfig::default();
         let vision_weights = create_test_vision_weights(&vision_config);
-        llm.vision_encoder_mut().unwrap().load_weights(vision_weights).unwrap();
+        llm.vision_encoder_mut()
+            .unwrap()
+            .load_weights(vision_weights)
+            .unwrap();
 
         let projector_weights = MultiModalProjectorWeights {
             weight1: Array2::zeros((4096, vision_config.hidden_dim)),
@@ -1076,7 +1088,10 @@ mod tests {
             weight2: None,
             bias2: None,
         };
-        llm.vision_projector_mut().unwrap().load_weights(projector_weights).unwrap();
+        llm.vision_projector_mut()
+            .unwrap()
+            .load_weights(projector_weights)
+            .unwrap();
 
         let combined = MultiModalInput::Combined(vec![
             MultiModalInput::Text(vec![1, 2, 3]),
@@ -1105,7 +1120,10 @@ mod tests {
 
         let vision_config = VisionEncoderConfig::default();
         let vision_weights = create_test_vision_weights(&vision_config);
-        llm.vision_encoder_mut().unwrap().load_weights(vision_weights).unwrap();
+        llm.vision_encoder_mut()
+            .unwrap()
+            .load_weights(vision_weights)
+            .unwrap();
 
         let projector_weights = MultiModalProjectorWeights {
             weight1: Array2::zeros((4096, vision_config.hidden_dim)),
@@ -1113,7 +1131,10 @@ mod tests {
             weight2: None,
             bias2: None,
         };
-        llm.vision_projector_mut().unwrap().load_weights(projector_weights).unwrap();
+        llm.vision_projector_mut()
+            .unwrap()
+            .load_weights(projector_weights)
+            .unwrap();
 
         let video = Array4::zeros((2, 3, 224, 224));
         let input = MultiModalInput::Video(video);

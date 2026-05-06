@@ -44,7 +44,9 @@ impl ConstantFoldingPass {
 
     /// Check if all inputs to an operation are constants
     fn all_inputs_constant(&self, op: &MicroOp) -> bool {
-        op.inputs.iter().all(|id| self.constant_values.contains_key(id))
+        op.inputs
+            .iter()
+            .all(|id| self.constant_values.contains_key(id))
     }
 
     /// Try to evaluate an operation with constant inputs

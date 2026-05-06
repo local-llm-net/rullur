@@ -102,14 +102,16 @@ impl FusionStatistics {
     pub fn record_detection(&mut self, pattern: impl Into<String>) {
         self.opportunities_detected += 1;
         let pattern = pattern.into();
-        self.patterns
-            .entry(pattern)
-            .or_default()
-            .detected += 1;
+        self.patterns.entry(pattern).or_default().detected += 1;
     }
 
     /// Record a pattern application
-    pub fn record_application(&mut self, pattern: impl Into<String>, speedup: f64, bandwidth_saved: u64) {
+    pub fn record_application(
+        &mut self,
+        pattern: impl Into<String>,
+        speedup: f64,
+        bandwidth_saved: u64,
+    ) {
         self.opportunities_applied += 1;
         let pattern = pattern.into();
         let stats = self.patterns.entry(pattern).or_default();
@@ -263,33 +265,42 @@ impl CompilerStatistics {
         println!("═══════════════════════════════════════════════════════");
 
         println!("\n📊 Graph Transformation:");
-        println!("   Operations: {} → {} ({:.1}% reduction)",
+        println!(
+            "   Operations: {} → {} ({:.1}% reduction)",
             self.graph_before.num_ops,
             self.graph_after.num_ops,
             self.overall_reduction() * 100.0
         );
-        println!("   Tensors: {} → {}",
-            self.graph_before.num_tensors,
-            self.graph_after.num_tensors
+        println!(
+            "   Tensors: {} → {}",
+            self.graph_before.num_tensors, self.graph_after.num_tensors
         );
 
         println!("\n⏱️  Timing Breakdown:");
         println!("   Total: {:.2} ms", self.total_time.as_secs_f64() * 1000.0);
         for (phase, duration) in &self.phase_times {
             let pct = duration.as_secs_f64() / self.total_time.as_secs_f64() * 100.0;
-            println!("   {} {}: {:.2} ms ({:.1}%)", "├─", phase, duration.as_secs_f64() * 1000.0, pct);
+            println!(
+                "   {} {}: {:.2} ms ({:.1}%)",
+                "├─",
+                phase,
+                duration.as_secs_f64() * 1000.0,
+                pct
+            );
         }
 
         println!("\n🔗 Fusion Statistics:");
         println!("   Detected: {}", self.fusion_stats.opportunities_detected);
-        println!("   Applied: {} ({:.1}% success rate)",
+        println!(
+            "   Applied: {} ({:.1}% success rate)",
             self.fusion_stats.opportunities_applied,
             self.fusion_stats.success_rate() * 100.0
         );
         if !self.fusion_stats.patterns.is_empty() {
             println!("   Patterns:");
             for (pattern, stats) in &self.fusion_stats.patterns {
-                println!("     {}: {} detected, {} applied",
+                println!(
+                    "     {}: {} detected, {} applied",
                     pattern, stats.detected, stats.applied
                 );
             }
@@ -297,14 +308,21 @@ impl CompilerStatistics {
 
         println!("\n💻 Performance Characteristics:");
         println!("   Total FLOPs: {:.2}G", self.total_flops as f64 / 1e9);
-        println!("   Memory: {:.2} MB", self.graph_after.memory_bytes as f64 / 1024.0 / 1024.0);
-        println!("   Arithmetic Intensity: {:.2} FLOP/byte", self.arithmetic_intensity);
+        println!(
+            "   Memory: {:.2} MB",
+            self.graph_after.memory_bytes as f64 / 1024.0 / 1024.0
+        );
+        println!(
+            "   Arithmetic Intensity: {:.2} FLOP/byte",
+            self.arithmetic_intensity
+        );
         println!("   Bottleneck: {:?}", self.bottleneck);
 
         if !self.pass_stats.is_empty() {
             println!("\n📋 Per-Pass Details:");
             for stats in &self.pass_stats {
-                println!("   {} {}: {} → {} ops ({:.2} ms)",
+                println!(
+                    "   {} {}: {} → {} ops ({:.2} ms)",
                     "├─",
                     stats.name,
                     stats.ops_before,

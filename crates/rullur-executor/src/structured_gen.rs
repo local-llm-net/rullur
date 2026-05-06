@@ -66,7 +66,8 @@ impl TokenMask {
     }
 
     pub fn intersect(&self, other: &TokenMask) -> TokenMask {
-        let allowed: HashSet<u32> = self.allowed_tokens
+        let allowed: HashSet<u32> = self
+            .allowed_tokens
             .intersection(&other.allowed_tokens)
             .copied()
             .collect();
@@ -113,21 +114,13 @@ impl StructuredGenerator {
         match &self.constraint {
             None => Ok(TokenMask::new_allow_all(self.vocab_size)),
 
-            Some(Constraint::JsonSchema(schema)) => {
-                self.json_schema_mask(current_text, schema)
-            }
+            Some(Constraint::JsonSchema(schema)) => self.json_schema_mask(current_text, schema),
 
-            Some(Constraint::Regex(pattern)) => {
-                self.regex_mask(current_text, pattern)
-            }
+            Some(Constraint::Regex(pattern)) => self.regex_mask(current_text, pattern),
 
-            Some(Constraint::Choice(choices)) => {
-                self.choice_mask(current_text, choices)
-            }
+            Some(Constraint::Choice(choices)) => self.choice_mask(current_text, choices),
 
-            Some(Constraint::Grammar(grammar)) => {
-                self.grammar_mask(current_text, grammar)
-            }
+            Some(Constraint::Grammar(grammar)) => self.grammar_mask(current_text, grammar),
 
             Some(Constraint::Custom(_)) => {
                 // Custom validators would be registered externally
@@ -259,11 +252,7 @@ impl JsonGenerator {
         Self { generator }
     }
 
-    pub fn generate_step(
-        &self,
-        current_text: &str,
-        logits: &mut [f32],
-    ) -> Result<()> {
+    pub fn generate_step(&self, current_text: &str, logits: &mut [f32]) -> Result<()> {
         let mask = self.generator.get_token_mask(current_text, &[])?;
         self.generator.apply_mask_to_logits(logits, &mask);
         Ok(())

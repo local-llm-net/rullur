@@ -1397,7 +1397,7 @@ impl Backend for CpuBackend {
             MicroOpType::MarlinGemm { .. } => {
                 // Marlin is CUDA-only; CPU fallback would require dequantizing first
                 Err(RullurError::UnsupportedOp(
-                    "Marlin GEMM requires CUDA backend".to_string()
+                    "Marlin GEMM requires CUDA backend".to_string(),
                 ))
             }
             _ => Err(RullurError::UnsupportedOp(format!(

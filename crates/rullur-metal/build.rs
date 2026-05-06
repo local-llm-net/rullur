@@ -45,12 +45,16 @@ fn compile_metal_shaders() {
         Ok(_) => {
             println!("cargo:warning=Metal shader compilation failed (Metal Toolchain may not be installed)");
             println!("cargo:warning=Install with: xcodebuild -downloadComponent MetalToolchain");
-            println!("cargo:warning=Skipping shader compilation - runtime shader loading will be used");
+            println!(
+                "cargo:warning=Skipping shader compilation - runtime shader loading will be used"
+            );
             return;
         }
         Err(e) => {
             println!("cargo:warning=Could not run xcrun metal: {}", e);
-            println!("cargo:warning=Skipping shader compilation - runtime shader loading will be used");
+            println!(
+                "cargo:warning=Skipping shader compilation - runtime shader loading will be used"
+            );
             return;
         }
     }
@@ -70,10 +74,7 @@ fn compile_metal_shaders() {
     match status {
         Ok(s) if s.success() => {
             println!("cargo:warning=Metal shaders compiled successfully");
-            println!(
-                "cargo:warning=Library at: {}",
-                metallib_file.display()
-            );
+            println!("cargo:warning=Library at: {}", metallib_file.display());
         }
         _ => {
             println!("cargo:warning=Metal library linking failed, skipping");

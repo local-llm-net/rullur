@@ -5,10 +5,10 @@
 //! waiting for complete sequence generation.
 
 use crate::{InferenceSession, KVCache, SamplingStrategy};
+use parking_lot::Mutex;
 use rullur_core::{Result, RullurError};
 use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
-use parking_lot::Mutex;
 
 /// Token generated during streaming
 #[derive(Debug, Clone)]
@@ -164,14 +164,9 @@ impl StreamingGenerator {
         // Spawn async generation task
         tokio::spawn(async move {
             let result = Self::generate_tokens_async(
-                session,
-                kv_cache,
-                prompt,
-                config,
-                tokenizer,
-                tx,
-                cancel_rx,
-            ).await;
+                session, kv_cache, prompt, config, tokenizer, tx, cancel_rx,
+            )
+            .await;
 
             // Update status based on result
             let mut status_guard = status.lock();
@@ -257,8 +252,7 @@ impl StreamingGenerator {
 
             // Create stream token with optional text detokenization
             let text = if let Some(ref tok) = tokenizer {
-                tok.decode(&[token_id as u32], false)
-                    .ok()
+                tok.decode(&[token_id as u32], false).ok()
             } else {
                 None
             };
@@ -404,9 +398,9 @@ impl StreamingGeneratorBuilder {
 
     /// Build the streaming generator
     pub fn build(self) -> Result<StreamingGenerator> {
-        let session = self.session.ok_or_else(|| {
-            RullurError::InvalidRequest("Session must be provided".to_string())
-        })?;
+        let session = self
+            .session
+            .ok_or_else(|| RullurError::InvalidRequest("Session must be provided".to_string()))?;
 
         let generator = StreamingGenerator::new(session, self.config);
         if let Some(tokenizer) = self.tokenizer {

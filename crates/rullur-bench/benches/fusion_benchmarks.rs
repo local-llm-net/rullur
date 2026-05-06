@@ -8,10 +8,10 @@
 //!
 //! Run with: cargo bench --package rullur-bench --bench fusion_benchmarks
 
-use criterion::{black_box, criterion_group, criterion_main, Criterion, BenchmarkId};
-use rullur_cpu::ops;
+use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use ndarray::{Array2, ArrayViewMut2};
 use rand::Rng;
+use rullur_cpu::ops;
 
 /// Simple matmul wrapper around GEMM
 fn matmul_f32(a: &Array2<f32>, b: &Array2<f32>) -> Array2<f32> {
@@ -39,14 +39,8 @@ fn benchmark_rmsnorm_gemm_fusion(c: &mut Criterion) {
             &size,
             |bencher, _| {
                 bencher.iter(|| {
-                    let normalized = ops::rms_norm_f32(
-                        black_box(input.view()),
-                        black_box(eps),
-                    );
-                    let output = matmul_f32(
-                        black_box(&normalized),
-                        black_box(&weight),
-                    );
+                    let normalized = ops::rms_norm_f32(black_box(input.view()), black_box(eps));
+                    let output = matmul_f32(black_box(&normalized), black_box(&weight));
                     black_box(output)
                 });
             },
@@ -135,12 +129,14 @@ fn benchmark_elementwise_fusion(c: &mut Criterion) {
                 black_box(a_arr.view()),
                 black_box(b_arr.view()),
                 black_box(BinaryOp::Add),
-            ).unwrap();
+            )
+            .unwrap();
             let output = ops::elementwise_binary_f32(
                 black_box(temp.view()),
                 black_box(c_arr.view()),
                 black_box(BinaryOp::Mul),
-            ).unwrap();
+            )
+            .unwrap();
             black_box(output)
         });
     });

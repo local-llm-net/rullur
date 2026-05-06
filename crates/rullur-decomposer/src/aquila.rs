@@ -40,8 +40,7 @@ impl AquilaDecomposer {
         seq_len: usize,
     ) -> Result<TensorId> {
         self.inner.decompose_attention(
-            builder, input, q_weight, k_weight, v_weight, o_weight,
-            batch_size, seq_len,
+            builder, input, q_weight, k_weight, v_weight, o_weight, batch_size, seq_len,
         )
     }
 
@@ -57,8 +56,13 @@ impl AquilaDecomposer {
         seq_len: usize,
     ) -> Result<TensorId> {
         self.inner.decompose_mlp(
-            builder, input, gate_weight, up_weight, down_weight,
-            batch_size, seq_len,
+            builder,
+            input,
+            gate_weight,
+            up_weight,
+            down_weight,
+            batch_size,
+            seq_len,
         )
     }
 
@@ -71,7 +75,8 @@ impl AquilaDecomposer {
         batch_size: usize,
         seq_len: usize,
     ) -> Result<TensorId> {
-        self.inner.decompose_rms_norm(builder, input, weight, batch_size, seq_len)
+        self.inner
+            .decompose_rms_norm(builder, input, weight, batch_size, seq_len)
     }
 
     /// Decompose a full transformer layer
@@ -83,7 +88,8 @@ impl AquilaDecomposer {
         batch_size: usize,
         seq_len: usize,
     ) -> Result<TensorId> {
-        self.inner.decompose_transformer_layer(builder, input, weights, batch_size, seq_len)
+        self.inner
+            .decompose_transformer_layer(builder, input, weights, batch_size, seq_len)
     }
 }
 
@@ -114,8 +120,9 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-tie_word_embeddings: false,
-eos_token_id: None,        }
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        }
     }
 
     #[test]
@@ -141,8 +148,13 @@ eos_token_id: None,        }
         let _output = decomposer
             .decompose_attention(
                 &mut builder,
-                input, q_weight, k_weight, v_weight, o_weight,
-                batch_size, seq_len,
+                input,
+                q_weight,
+                k_weight,
+                v_weight,
+                o_weight,
+                batch_size,
+                seq_len,
             )
             .unwrap();
 

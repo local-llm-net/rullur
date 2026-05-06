@@ -19,7 +19,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("  Layers: {}", metadata.num_layers);
     println!("  Hidden size: {}", metadata.hidden_size);
     println!("  Intermediate size: {}", metadata.intermediate_size);
-    println!("  Heads: {} (KV heads: {})", metadata.num_heads, metadata.num_kv_heads);
+    println!(
+        "  Heads: {} (KV heads: {})",
+        metadata.num_heads, metadata.num_kv_heads
+    );
     println!("  Vocab size: {}", metadata.vocab_size);
     println!("  Sliding window: {:?}", metadata.sliding_window);
     println!();
@@ -37,13 +40,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let weights = ModelWeights::from_safetensors_dir(weights_dir, metadata.clone())?;
 
-    println!("Loaded {} tensors in {:.2?}\n", weights.len(), start.elapsed());
+    println!(
+        "Loaded {} tensors in {:.2?}\n",
+        weights.len(),
+        start.elapsed()
+    );
 
     // Check expected weight names (using fused format)
     let weight_names = PhiWeightNames::new(metadata.num_layers);
     let all_names = weight_names.all_names();
 
-    println!("Expected {} weights (fused format), got {} weights", all_names.len(), weights.len());
+    println!(
+        "Expected {} weights (fused format), got {} weights",
+        all_names.len(),
+        weights.len()
+    );
 
     // Verify each expected weight exists
     let mut found = 0;
@@ -72,12 +83,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Check Phi-3 specific weights (fused QKV and gate_up)
     println!("\nSample weight sizes (F32 after conversion):");
     let samples = [
-        ("model.embed_tokens.weight", metadata.vocab_size * metadata.hidden_size),
-        ("model.layers.0.self_attn.qkv_proj.weight", 3 * metadata.hidden_size * metadata.hidden_size),
-        ("model.layers.0.self_attn.o_proj.weight", metadata.hidden_size * metadata.hidden_size),
-        ("model.layers.0.mlp.gate_up_proj.weight", 2 * metadata.intermediate_size * metadata.hidden_size),
-        ("model.layers.0.mlp.down_proj.weight", metadata.hidden_size * metadata.intermediate_size),
-        ("model.layers.0.input_layernorm.weight", metadata.hidden_size),
+        (
+            "model.embed_tokens.weight",
+            metadata.vocab_size * metadata.hidden_size,
+        ),
+        (
+            "model.layers.0.self_attn.qkv_proj.weight",
+            3 * metadata.hidden_size * metadata.hidden_size,
+        ),
+        (
+            "model.layers.0.self_attn.o_proj.weight",
+            metadata.hidden_size * metadata.hidden_size,
+        ),
+        (
+            "model.layers.0.mlp.gate_up_proj.weight",
+            2 * metadata.intermediate_size * metadata.hidden_size,
+        ),
+        (
+            "model.layers.0.mlp.down_proj.weight",
+            metadata.hidden_size * metadata.intermediate_size,
+        ),
+        (
+            "model.layers.0.input_layernorm.weight",
+            metadata.hidden_size,
+        ),
         ("model.norm.weight", metadata.hidden_size),
         ("lm_head.weight", metadata.vocab_size * metadata.hidden_size),
     ];
@@ -86,7 +115,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (name, expected_elements) in samples {
         if let Some(data) = weights.get(name) {
             let num_elements = data.len() / 4; // F32 = 4 bytes
-            let status = if num_elements == expected_elements { "OK" } else { "MISMATCH" };
+            let status = if num_elements == expected_elements {
+                "OK"
+            } else {
+                "MISMATCH"
+            };
             if num_elements != expected_elements {
                 all_shapes_match = false;
             }
@@ -106,8 +139,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let actual_elements = embed_data.len() / 4;
 
         println!("\nEmbed tokens validation:");
-        println!("  Expected: {} elements ({} f32 bytes)", expected_elements, expected_elements * 4);
-        println!("  Actual:   {} elements ({} bytes)", actual_elements, embed_data.len());
+        println!(
+            "  Expected: {} elements ({} f32 bytes)",
+            expected_elements,
+            expected_elements * 4
+        );
+        println!(
+            "  Actual:   {} elements ({} bytes)",
+            actual_elements,
+            embed_data.len()
+        );
 
         if actual_elements == expected_elements {
             println!("  BF16 -> F32 conversion successful!");

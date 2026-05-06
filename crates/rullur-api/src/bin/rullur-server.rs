@@ -13,8 +13,8 @@ static GLOBAL: jemallocator::Jemalloc = jemallocator::Jemalloc;
 
 use clap::Parser;
 use rullur_api::{
-    ApiServer, BackendSelection, ModelConfig, ModelLoader,
     server::{ApiServerConfig, SecurityConfig},
+    ApiServer, BackendSelection, ModelConfig, ModelLoader,
 };
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 

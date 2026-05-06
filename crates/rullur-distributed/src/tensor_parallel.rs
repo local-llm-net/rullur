@@ -63,7 +63,7 @@ fn dispatch_gemm_f32(
 }
 
 #[cfg(feature = "cuda")]
-use cudarc::cublas::{CudaBlas, GemmConfig, Gemm};
+use cudarc::cublas::{CudaBlas, Gemm, GemmConfig};
 #[cfg(feature = "cuda")]
 use cudarc::driver::CudaDevice;
 
@@ -74,15 +74,17 @@ static CUDA_DEVICES: OnceLock<std::sync::Mutex<std::collections::HashMap<usize, 
 
 #[cfg(feature = "cuda")]
 fn get_cuda_device(ordinal: usize) -> Result<Arc<CudaDevice>> {
-    let cache = CUDA_DEVICES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let cache =
+        CUDA_DEVICES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
     let mut devices = cache.lock().unwrap();
 
     if let Some(dev) = devices.get(&ordinal) {
         return Ok(dev.clone());
     }
 
-    let dev = CudaDevice::new(ordinal)
-        .map_err(|e| RullurError::Backend(format!("Failed to create CUDA device {}: {:?}", ordinal, e)))?;
+    let dev = CudaDevice::new(ordinal).map_err(|e| {
+        RullurError::Backend(format!("Failed to create CUDA device {}: {:?}", ordinal, e))
+    })?;
     devices.insert(ordinal, dev.clone());
     Ok(dev)
 }
@@ -109,8 +111,16 @@ fn cuda_gemm_f32_fast(
 
     // cublas uses column-major, so we swap the roles of A and B compared to row-major
     let cfg = GemmConfig {
-        transa: if trans_b { cudarc::cublas::sys::cublasOperation_t::CUBLAS_OP_T } else { cudarc::cublas::sys::cublasOperation_t::CUBLAS_OP_N },
-        transb: if trans_a { cudarc::cublas::sys::cublasOperation_t::CUBLAS_OP_T } else { cudarc::cublas::sys::cublasOperation_t::CUBLAS_OP_N },
+        transa: if trans_b {
+            cudarc::cublas::sys::cublasOperation_t::CUBLAS_OP_T
+        } else {
+            cudarc::cublas::sys::cublasOperation_t::CUBLAS_OP_N
+        },
+        transb: if trans_a {
+            cudarc::cublas::sys::cublasOperation_t::CUBLAS_OP_T
+        } else {
+            cudarc::cublas::sys::cublasOperation_t::CUBLAS_OP_N
+        },
         m: n as i32,
         n: m as i32,
         k: k as i32,
@@ -140,7 +150,7 @@ fn cuda_gemm_f32(
     trans_b: bool,
 ) -> Result<()> {
     use rullur_cuda::ffi;
-    use rullur_cuda::{CudaBuffer, CudaStream, cuda_context::CublasHandle};
+    use rullur_cuda::{cuda_context::CublasHandle, CudaBuffer, CudaStream};
 
     let (m, k_a) = if trans_a {
         (a.ncols(), a.nrows())
@@ -178,9 +188,12 @@ fn cuda_gemm_f32(
         .set_stream(&stream)
         .map_err(|e| RullurError::Backend(format!("{:?}", e)))?;
 
-    let mut d_a = CudaBuffer::new(a_flat.len()).map_err(|e| RullurError::Backend(format!("{:?}", e)))?;
-    let mut d_b = CudaBuffer::new(b_flat.len()).map_err(|e| RullurError::Backend(format!("{:?}", e)))?;
-    let mut d_c = CudaBuffer::new(c_flat.len()).map_err(|e| RullurError::Backend(format!("{:?}", e)))?;
+    let mut d_a =
+        CudaBuffer::new(a_flat.len()).map_err(|e| RullurError::Backend(format!("{:?}", e)))?;
+    let mut d_b =
+        CudaBuffer::new(b_flat.len()).map_err(|e| RullurError::Backend(format!("{:?}", e)))?;
+    let mut d_c =
+        CudaBuffer::new(c_flat.len()).map_err(|e| RullurError::Backend(format!("{:?}", e)))?;
 
     d_a.copy_from_host(&a_flat)
         .map_err(|e| RullurError::Backend(format!("{:?}", e)))?;
@@ -191,8 +204,16 @@ fn cuda_gemm_f32(
             .map_err(|e| RullurError::Backend(format!("{:?}", e)))?;
     }
 
-    let cublas_trans_a = if trans_b { ffi::CUBLAS_OP_T } else { ffi::CUBLAS_OP_N };
-    let cublas_trans_b = if trans_a { ffi::CUBLAS_OP_T } else { ffi::CUBLAS_OP_N };
+    let cublas_trans_a = if trans_b {
+        ffi::CUBLAS_OP_T
+    } else {
+        ffi::CUBLAS_OP_N
+    };
+    let cublas_trans_b = if trans_a {
+        ffi::CUBLAS_OP_T
+    } else {
+        ffi::CUBLAS_OP_N
+    };
     let lda = if trans_b { k } else { n } as i32;
     let ldb = if trans_a { m } else { k } as i32;
     let ldc = n as i32;
@@ -398,7 +419,10 @@ impl ColumnParallelLinear {
         &self,
         sharded_output: &DistributedTensor,
     ) -> Result<DistributedTensor> {
-        let gathered = self.backend.all_gather_group(sharded_output, &self.group).await?;
+        let gathered = self
+            .backend
+            .all_gather_group(sharded_output, &self.group)
+            .await?;
 
         // Concatenate along feature dimension
         self.concat_tensors(&gathered, 1)
@@ -412,8 +436,12 @@ impl ColumnParallelLinear {
     fn matmul(&self, input: &DistributedTensor) -> Result<DistributedTensor> {
         #[cfg(feature = "cuda")]
         {
-            if let (Some(input_slice), Some(weight_slice)) = (input.cuda_slice(), self.weight.cuda_slice()) {
-                if let (Device::Cuda(device_id), Device::Cuda(_)) = (input.device(), self.weight.device()) {
+            if let (Some(input_slice), Some(weight_slice)) =
+                (input.cuda_slice(), self.weight.cuda_slice())
+            {
+                if let (Device::Cuda(device_id), Device::Cuda(_)) =
+                    (input.device(), self.weight.device())
+                {
                     let batch_size = input.shape().dims[0];
                     let in_features = input.shape().dims[1];
                     let out_features = self.weight.shape().dims[0];
@@ -423,13 +451,22 @@ impl ColumnParallelLinear {
                     let k = in_features;
 
                     let dev = get_cuda_device(device_id)?;
-                    let mut output_slice = dev.alloc_zeros::<f32>(m * n)
-                        .map_err(|e| RullurError::Backend(format!("Failed to allocate CUDA output: {:?}", e)))?;
+                    let mut output_slice = dev.alloc_zeros::<f32>(m * n).map_err(|e| {
+                        RullurError::Backend(format!("Failed to allocate CUDA output: {:?}", e))
+                    })?;
 
                     cuda_gemm_f32_fast(
-                        input_slice, weight_slice, &mut output_slice,
-                        1.0, 0.0, false, true,
-                        m, n, k, device_id,
+                        input_slice,
+                        weight_slice,
+                        &mut output_slice,
+                        1.0,
+                        0.0,
+                        false,
+                        true,
+                        m,
+                        n,
+                        k,
+                        device_id,
                     )?;
 
                     let mut output = DistributedTensor::zeros(
@@ -484,13 +521,22 @@ impl ColumnParallelLinear {
             }
         }
 
-        Ok(DistributedTensor::from_array2_f32(&output_array, output.device()))
+        Ok(DistributedTensor::from_array2_f32(
+            &output_array,
+            output.device(),
+        ))
     }
 
     // Helper: Concatenate tensors along dimension
-    fn concat_tensors(&self, tensors: &[DistributedTensor], dim: usize) -> Result<DistributedTensor> {
+    fn concat_tensors(
+        &self,
+        tensors: &[DistributedTensor],
+        dim: usize,
+    ) -> Result<DistributedTensor> {
         if tensors.is_empty() {
-            return Err(RullurError::Backend("Cannot concat empty tensor list".to_string()));
+            return Err(RullurError::Backend(
+                "Cannot concat empty tensor list".to_string(),
+            ));
         }
 
         if dim > 1 {
@@ -510,7 +556,10 @@ impl ColumnParallelLinear {
         let concatenated = ndarray::concatenate(axis, &views)
             .map_err(|e| RullurError::Backend(format!("Concatenation failed: {}", e)))?;
 
-        Ok(DistributedTensor::from_array2_f32(&concatenated, tensors[0].device()))
+        Ok(DistributedTensor::from_array2_f32(
+            &concatenated,
+            tensors[0].device(),
+        ))
     }
 }
 
@@ -625,8 +674,12 @@ impl RowParallelLinear {
     fn matmul(&self, input: &DistributedTensor) -> Result<DistributedTensor> {
         #[cfg(feature = "cuda")]
         {
-            if let (Some(input_slice), Some(weight_slice)) = (input.cuda_slice(), self.weight.cuda_slice()) {
-                if let (Device::Cuda(device_id), Device::Cuda(_)) = (input.device(), self.weight.device()) {
+            if let (Some(input_slice), Some(weight_slice)) =
+                (input.cuda_slice(), self.weight.cuda_slice())
+            {
+                if let (Device::Cuda(device_id), Device::Cuda(_)) =
+                    (input.device(), self.weight.device())
+                {
                     let batch_size = input.shape().dims[0];
                     let in_features = input.shape().dims[1];
                     let out_features = self.weight.shape().dims[0];
@@ -636,13 +689,22 @@ impl RowParallelLinear {
                     let k = in_features;
 
                     let dev = get_cuda_device(device_id)?;
-                    let mut output_slice = dev.alloc_zeros::<f32>(m * n)
-                        .map_err(|e| RullurError::Backend(format!("Failed to allocate CUDA output: {:?}", e)))?;
+                    let mut output_slice = dev.alloc_zeros::<f32>(m * n).map_err(|e| {
+                        RullurError::Backend(format!("Failed to allocate CUDA output: {:?}", e))
+                    })?;
 
                     cuda_gemm_f32_fast(
-                        input_slice, weight_slice, &mut output_slice,
-                        1.0, 0.0, false, true,
-                        m, n, k, device_id,
+                        input_slice,
+                        weight_slice,
+                        &mut output_slice,
+                        1.0,
+                        0.0,
+                        false,
+                        true,
+                        m,
+                        n,
+                        k,
+                        device_id,
                     )?;
 
                     let mut output = DistributedTensor::zeros(
@@ -697,7 +759,10 @@ impl RowParallelLinear {
             }
         }
 
-        Ok(DistributedTensor::from_array2_f32(&output_array, output.device()))
+        Ok(DistributedTensor::from_array2_f32(
+            &output_array,
+            output.device(),
+        ))
     }
 }
 
@@ -841,10 +906,8 @@ impl ParallelEmbedding {
         let output_tensor = DistributedTensor::from_array2_f32(&output, input_ids.device());
 
         // Reshape to 3D shape
-        let output_shape = TensorShape::new(
-            vec![batch_size, seq_len, self.hidden_size],
-            DataType::F32,
-        );
+        let output_shape =
+            TensorShape::new(vec![batch_size, seq_len, self.hidden_size], DataType::F32);
         output_tensor.reshape(output_shape)
     }
 }
@@ -865,8 +928,7 @@ mod tests {
             128,  // in_features
             256,  // out_features
             true, // bias
-            backend,
-            group,
+            backend, group,
         )
         .unwrap();
 
@@ -885,8 +947,7 @@ mod tests {
             256,  // in_features
             128,  // out_features
             true, // bias
-            backend,
-            group,
+            backend, group,
         )
         .unwrap();
 
@@ -904,8 +965,7 @@ mod tests {
         let layer = ParallelEmbedding::new(
             50000, // vocab_size
             768,   // hidden_size
-            backend,
-            group,
+            backend, group,
         )
         .unwrap();
 

@@ -17,7 +17,13 @@ fn setup_flash_attention(
     num_heads: usize,
     seq_len: usize,
     head_dim: usize,
-) -> (HipContext, HipDeviceMemory, HipDeviceMemory, HipDeviceMemory, HipDeviceMemory) {
+) -> (
+    HipContext,
+    HipDeviceMemory,
+    HipDeviceMemory,
+    HipDeviceMemory,
+    HipDeviceMemory,
+) {
     let ctx = HipContext::new(1).expect("Failed to create HIP context");
 
     let size = batch_size * num_heads * seq_len * head_dim * 4; // 4 bytes per f32
@@ -43,7 +49,8 @@ fn bench_flash_attention_fp32(c: &mut Criterion) {
     let head_dim = 64;
 
     for seq_len in [128, 256, 512, 1024, 2048].iter() {
-        let (ctx, d_q, d_k, d_v, d_o) = setup_flash_attention(batch_size, num_heads, *seq_len, head_dim);
+        let (ctx, d_q, d_k, d_v, d_o) =
+            setup_flash_attention(batch_size, num_heads, *seq_len, head_dim);
         let stream = ctx.get_stream();
 
         // Calculate throughput: ops per iteration
@@ -51,33 +58,29 @@ fn bench_flash_attention_fp32(c: &mut Criterion) {
         let ops = batch_size * num_heads * seq_len * seq_len * head_dim * 2; // 2 for multiply-add
         group.throughput(Throughput::Elements(ops as u64));
 
-        group.bench_with_input(
-            BenchmarkId::from_parameter(seq_len),
-            seq_len,
-            |b, _| {
-                b.iter(|| {
-                    let scale = 1.0 / (head_dim as f32).sqrt();
+        group.bench_with_input(BenchmarkId::from_parameter(seq_len), seq_len, |b, _| {
+            b.iter(|| {
+                let scale = 1.0 / (head_dim as f32).sqrt();
 
-                    unsafe {
-                        ffi::launch_flash_attention_fp32(
-                            d_q.as_ptr() as *const f32,
-                            d_k.as_ptr() as *const f32,
-                            d_v.as_ptr() as *const f32,
-                            d_o.as_ptr() as *mut f32,
-                            black_box(batch_size as i32),
-                            black_box(num_heads as i32),
-                            black_box(*seq_len as i32),
-                            black_box(head_dim as i32),
-                            black_box(scale),
-                            true, // causal
-                            stream.as_ptr(),
-                        );
-                    }
+                unsafe {
+                    ffi::launch_flash_attention_fp32(
+                        d_q.as_ptr() as *const f32,
+                        d_k.as_ptr() as *const f32,
+                        d_v.as_ptr() as *const f32,
+                        d_o.as_ptr() as *mut f32,
+                        black_box(batch_size as i32),
+                        black_box(num_heads as i32),
+                        black_box(*seq_len as i32),
+                        black_box(head_dim as i32),
+                        black_box(scale),
+                        true, // causal
+                        stream.as_ptr(),
+                    );
+                }
 
-                    stream.synchronize().unwrap();
-                });
-            },
-        );
+                stream.synchronize().unwrap();
+            });
+        });
     }
 
     group.finish();
@@ -92,39 +95,36 @@ fn bench_flash_attention_fp16(c: &mut Criterion) {
     let head_dim = 64;
 
     for seq_len in [128, 256, 512, 1024, 2048].iter() {
-        let (ctx, d_q, d_k, d_v, d_o) = setup_flash_attention(batch_size, num_heads, *seq_len, head_dim);
+        let (ctx, d_q, d_k, d_v, d_o) =
+            setup_flash_attention(batch_size, num_heads, *seq_len, head_dim);
         let stream = ctx.get_stream();
 
         let ops = batch_size * num_heads * seq_len * seq_len * head_dim * 2;
         group.throughput(Throughput::Elements(ops as u64));
 
-        group.bench_with_input(
-            BenchmarkId::from_parameter(seq_len),
-            seq_len,
-            |b, _| {
-                b.iter(|| {
-                    let scale = 1.0 / (head_dim as f32).sqrt();
+        group.bench_with_input(BenchmarkId::from_parameter(seq_len), seq_len, |b, _| {
+            b.iter(|| {
+                let scale = 1.0 / (head_dim as f32).sqrt();
 
-                    unsafe {
-                        ffi::launch_flash_attention_fp16(
-                            d_q.as_ptr(),
-                            d_k.as_ptr(),
-                            d_v.as_ptr(),
-                            d_o.as_ptr(),
-                            black_box(batch_size as i32),
-                            black_box(num_heads as i32),
-                            black_box(*seq_len as i32),
-                            black_box(head_dim as i32),
-                            black_box(scale),
-                            true,
-                            stream.as_ptr(),
-                        );
-                    }
+                unsafe {
+                    ffi::launch_flash_attention_fp16(
+                        d_q.as_ptr(),
+                        d_k.as_ptr(),
+                        d_v.as_ptr(),
+                        d_o.as_ptr(),
+                        black_box(batch_size as i32),
+                        black_box(num_heads as i32),
+                        black_box(*seq_len as i32),
+                        black_box(head_dim as i32),
+                        black_box(scale),
+                        true,
+                        stream.as_ptr(),
+                    );
+                }
 
-                    stream.synchronize().unwrap();
-                });
-            },
-        );
+                stream.synchronize().unwrap();
+            });
+        });
     }
 
     group.finish();
@@ -205,29 +205,25 @@ fn bench_rope_fp32(c: &mut Criterion) {
 
         group.throughput(Throughput::Elements(total as u64));
 
-        group.bench_with_input(
-            BenchmarkId::from_parameter(seq_len),
-            seq_len,
-            |b, _| {
-                b.iter(|| {
-                    unsafe {
-                        ffi::launch_rope_forward_fp32(
-                            d_input.as_ptr() as *const f32,
-                            d_output.as_ptr() as *mut f32,
-                            d_cos.as_ptr() as *const f32,
-                            d_sin.as_ptr() as *const f32,
-                            black_box(batch_size as i32),
-                            black_box(*seq_len as i32),
-                            black_box(num_heads as i32),
-                            black_box(head_dim as i32),
-                            stream.as_ptr(),
-                        );
-                    }
+        group.bench_with_input(BenchmarkId::from_parameter(seq_len), seq_len, |b, _| {
+            b.iter(|| {
+                unsafe {
+                    ffi::launch_rope_forward_fp32(
+                        d_input.as_ptr() as *const f32,
+                        d_output.as_ptr() as *mut f32,
+                        d_cos.as_ptr() as *const f32,
+                        d_sin.as_ptr() as *const f32,
+                        black_box(batch_size as i32),
+                        black_box(*seq_len as i32),
+                        black_box(num_heads as i32),
+                        black_box(head_dim as i32),
+                        stream.as_ptr(),
+                    );
+                }
 
-                    stream.synchronize().unwrap();
-                });
-            },
-        );
+                stream.synchronize().unwrap();
+            });
+        });
     }
 
     group.finish();
@@ -259,32 +255,28 @@ fn bench_int8_gemm(c: &mut Criterion) {
         let ops = 2 * m * n * k;
         group.throughput(Throughput::Elements(ops as u64));
 
-        group.bench_with_input(
-            BenchmarkId::from_parameter(size),
-            size,
-            |b, _| {
-                b.iter(|| {
-                    unsafe {
-                        ffi::launch_int8_gemm_fp32(
-                            d_a.as_ptr() as *const f32,
-                            d_w.as_ptr() as *const i8,
-                            d_scales.as_ptr() as *const f32,
-                            std::ptr::null(), // no zeros
-                            std::ptr::null(), // no bias
-                            d_c.as_ptr() as *mut f32,
-                            black_box(m as i32),
-                            black_box(n as i32),
-                            black_box(k as i32),
-                            black_box(group_size as i32),
-                            true, // use vectorized
-                            stream.as_ptr(),
-                        );
-                    }
+        group.bench_with_input(BenchmarkId::from_parameter(size), size, |b, _| {
+            b.iter(|| {
+                unsafe {
+                    ffi::launch_int8_gemm_fp32(
+                        d_a.as_ptr() as *const f32,
+                        d_w.as_ptr() as *const i8,
+                        d_scales.as_ptr() as *const f32,
+                        std::ptr::null(), // no zeros
+                        std::ptr::null(), // no bias
+                        d_c.as_ptr() as *mut f32,
+                        black_box(m as i32),
+                        black_box(n as i32),
+                        black_box(k as i32),
+                        black_box(group_size as i32),
+                        true, // use vectorized
+                        stream.as_ptr(),
+                    );
+                }
 
-                    stream.synchronize().unwrap();
-                });
-            },
-        );
+                stream.synchronize().unwrap();
+            });
+        });
     }
 
     group.finish();

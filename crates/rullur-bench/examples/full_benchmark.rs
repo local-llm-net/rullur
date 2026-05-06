@@ -10,8 +10,8 @@
 //! Run with: cargo run --package rullur-bench --example full_benchmark
 
 use rullur_bench::{
-    BenchmarkConfig,
     runner::{BenchmarkRunner, RunnerConfig},
+    BenchmarkConfig,
 };
 
 fn main() {
@@ -54,21 +54,41 @@ fn main() {
     println!("║         KEY FINDINGS                                       ║");
     println!("╚═══════════════════════════════════════════════════════════╝\n");
 
-    if let Some(prefill) = report.results.iter().find(|r| r.name.starts_with("prefill")) {
+    if let Some(prefill) = report
+        .results
+        .iter()
+        .find(|r| r.name.starts_with("prefill"))
+    {
         println!("Prefill Performance:");
-        println!("  Throughput: {:.2} tokens/sec", prefill.throughput_tokens_per_sec);
+        println!(
+            "  Throughput: {:.2} tokens/sec",
+            prefill.throughput_tokens_per_sec
+        );
         println!("  Latency: {:.2} ms", prefill.total_latency_ms);
     }
 
     if let Some(decode) = report.results.iter().find(|r| r.name.starts_with("decode")) {
         println!("\nDecode Performance:");
-        println!("  Time per token: {:.2} ms", decode.time_per_output_token_ms);
-        println!("  Throughput: {:.2} tokens/sec", decode.throughput_tokens_per_sec);
+        println!(
+            "  Time per token: {:.2} ms",
+            decode.time_per_output_token_ms
+        );
+        println!(
+            "  Throughput: {:.2} tokens/sec",
+            decode.throughput_tokens_per_sec
+        );
     }
 
-    if let Some(multi) = report.results.iter().find(|r| r.name.starts_with("multi_model")) {
+    if let Some(multi) = report
+        .results
+        .iter()
+        .find(|r| r.name.starts_with("multi_model"))
+    {
         println!("\nMulti-Model Performance:");
-        println!("  Aggregate throughput: {:.2} tokens/sec", multi.throughput_tokens_per_sec);
+        println!(
+            "  Aggregate throughput: {:.2} tokens/sec",
+            multi.throughput_tokens_per_sec
+        );
         println!("  Memory usage: {:.2} MB", multi.memory_usage_mb);
     }
 
@@ -76,7 +96,10 @@ fn main() {
     if let Some(gemm) = report.results.iter().find(|r| r.name.starts_with("gemm")) {
         println!("\nGEMM Performance (Real Workload):");
         println!("  Latency: {:.2} ms", gemm.total_latency_ms);
-        println!("  Throughput: {:.2} ops/sec", gemm.throughput_tokens_per_sec);
+        println!(
+            "  Throughput: {:.2} ops/sec",
+            gemm.throughput_tokens_per_sec
+        );
     }
 
     // Calculate performance vs targets
@@ -85,7 +108,9 @@ fn main() {
     println!("╚═══════════════════════════════════════════════════════════╝\n");
 
     if !report.comparisons.is_empty() {
-        let max_comparison = report.comparisons.iter()
+        let max_comparison = report
+            .comparisons
+            .iter()
             .find(|c| c.baseline_name.contains("max"))
             .or_else(|| report.comparisons.first());
 

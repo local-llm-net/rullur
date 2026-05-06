@@ -1,7 +1,7 @@
 //! Metal Context and Device Management
 
 use crate::{MetalError, MetalResult};
-use metal::{Device, MTLResourceOptions, CommandQueue, Library, CompileOptions};
+use metal::{CommandQueue, CompileOptions, Device, Library, MTLResourceOptions};
 use std::sync::Arc;
 
 /// Metal device wrapper
@@ -13,8 +13,7 @@ pub struct MetalDevice {
 impl MetalDevice {
     /// Get the default Metal device (Apple Silicon GPU)
     pub fn new() -> MetalResult<Self> {
-        let device = Device::system_default()
-            .ok_or(MetalError::NotAvailable)?;
+        let device = Device::system_default().ok_or(MetalError::NotAvailable)?;
 
         Ok(Self { device })
     }
@@ -225,12 +224,12 @@ impl ChipGeneration {
     /// Get peak TFLOPS for FP16
     pub fn peak_tflops_fp16(&self) -> f32 {
         match self {
-            ChipGeneration::M4 => 28.0,      // M4 Max estimate
-            ChipGeneration::M3 => 24.0,      // M3 Max
-            ChipGeneration::M2 => 15.0,      // M2 Max
-            ChipGeneration::M1 => 11.0,      // M1 Max
-            ChipGeneration::A17 => 3.5,      // A17 Pro
-            ChipGeneration::A16 => 2.5,      // A16
+            ChipGeneration::M4 => 28.0, // M4 Max estimate
+            ChipGeneration::M3 => 24.0, // M3 Max
+            ChipGeneration::M2 => 15.0, // M2 Max
+            ChipGeneration::M1 => 11.0, // M1 Max
+            ChipGeneration::A17 => 3.5, // A17 Pro
+            ChipGeneration::A16 => 2.5, // A16
             ChipGeneration::Unknown => 1.0,
         }
     }
@@ -238,12 +237,12 @@ impl ChipGeneration {
     /// Get GPU core count (max variant)
     pub fn gpu_cores(&self) -> usize {
         match self {
-            ChipGeneration::M4 => 40,  // M4 Max
-            ChipGeneration::M3 => 40,  // M3 Max
-            ChipGeneration::M2 => 38,  // M2 Max
-            ChipGeneration::M1 => 32,  // M1 Max
-            ChipGeneration::A17 => 6,  // A17 Pro
-            ChipGeneration::A16 => 5,  // A16
+            ChipGeneration::M4 => 40, // M4 Max
+            ChipGeneration::M3 => 40, // M3 Max
+            ChipGeneration::M2 => 38, // M2 Max
+            ChipGeneration::M1 => 32, // M1 Max
+            ChipGeneration::A17 => 6, // A17 Pro
+            ChipGeneration::A16 => 5, // A16
             ChipGeneration::Unknown => 0,
         }
     }
@@ -252,10 +251,10 @@ impl ChipGeneration {
 /// Performance tier for Metal devices
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PerformanceTier {
-    UltraHigh,  // M4 series
-    High,       // M3 series
-    Medium,     // M1/M2, A17
-    Low,        // A16 and below
+    UltraHigh, // M4 series
+    High,      // M3 series
+    Medium,    // M1/M2, A17
+    Low,       // A16 and below
     Unknown,
 }
 

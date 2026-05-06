@@ -1,6 +1,9 @@
 //! Fused CUDA kernels wrapper
 
-use crate::ffi::{gemm_bias_gelu_fp16, gemm_bias_gelu_fp32, launch_layernorm_fp32, launch_rmsnorm_fp32, CublasHandleT, CudaStreamT};
+use crate::ffi::{
+    gemm_bias_gelu_fp16, gemm_bias_gelu_fp32, launch_layernorm_fp32, launch_rmsnorm_fp32,
+    CublasHandleT, CudaStreamT,
+};
 use crate::{CudaError, CudaResult};
 use rullur_core::DataType;
 use std::ptr;

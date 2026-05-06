@@ -41,7 +41,9 @@ impl RateLimitConfig {
     }
 
     /// Create a rate limiter from this config
-    pub fn create_limiter(&self) -> Option<Arc<RateLimiter<NotKeyed, InMemoryState, DefaultClock, NoOpMiddleware>>> {
+    pub fn create_limiter(
+        &self,
+    ) -> Option<Arc<RateLimiter<NotKeyed, InMemoryState, DefaultClock, NoOpMiddleware>>> {
         if !self.enabled {
             return None;
         }

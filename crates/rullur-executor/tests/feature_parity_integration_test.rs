@@ -13,10 +13,12 @@ use rullur_core::{
     quantization_awq::{AwqConfig, AwqQuantizer},
     DataType, Result,
 };
+use rullur_distributed::pipeline_parallel::{Activation, PipelineConfig, PipelineScheduler};
 use rullur_executor::{
     multimodal::{
-        AudioEncoderConfig, MultiModalInput, MultiModalLLM, ProjectionType, VisionEncoderConfig,
-        VisionEncoderWeights, ViTLayerWeights, MultiModalProjectorWeights, AudioEncoderWeights,
+        AudioEncoderConfig, AudioEncoderWeights, MultiModalInput, MultiModalLLM,
+        MultiModalProjectorWeights, ProjectionType, ViTLayerWeights, VisionEncoderConfig,
+        VisionEncoderWeights,
     },
     paged_attention::{
         chunked_prefill::{ChunkConfig, ChunkedPrefillScheduler},
@@ -25,7 +27,6 @@ use rullur_executor::{
     },
     structured_gen::{Constraint, StructuredGenerator, TokenMask},
 };
-use rullur_distributed::pipeline_parallel::{Activation, PipelineConfig, PipelineScheduler};
 use std::sync::Arc;
 
 /// Test 1: RadixAttention with prefix reuse
@@ -41,9 +42,7 @@ fn test_radix_cache_integration() {
 
     // Request 1: System + User Message 1
     let req1_tokens = [system_prompt.clone(), user_msg_1.clone()].concat();
-    let (matched_len, _blocks) = cache
-        .insert_request(RequestId(1), &req1_tokens)
-        .unwrap();
+    let (matched_len, _blocks) = cache.insert_request(RequestId(1), &req1_tokens).unwrap();
     assert_eq!(matched_len, 0, "First request should have no cache hits");
 
     // Simulate computing and extending cache
@@ -54,13 +53,8 @@ fn test_radix_cache_integration() {
 
     // Request 2: System + User Message 2 (should reuse system prompt)
     let req2_tokens = [system_prompt.clone(), user_msg_2.clone()].concat();
-    let (matched_len, _blocks) = cache
-        .insert_request(RequestId(2), &req2_tokens)
-        .unwrap();
-    assert_eq!(
-        matched_len, 5,
-        "Should match system prompt (5 tokens)"
-    );
+    let (matched_len, _blocks) = cache.insert_request(RequestId(2), &req2_tokens).unwrap();
+    assert_eq!(matched_len, 5, "Should match system prompt (5 tokens)");
 
     // Verify cache statistics
     let stats = cache.stats();
@@ -69,7 +63,10 @@ fn test_radix_cache_integration() {
     assert_eq!(stats.tokens_reused, 5, "Should reuse 5 tokens");
 
     println!("RadixAttention integration test passed!");
-    println!("   Cache hit rate: {:.1}%", 100.0 * stats.cache_hits as f64 / (stats.cache_hits + stats.cache_misses) as f64);
+    println!(
+        "   Cache hit rate: {:.1}%",
+        100.0 * stats.cache_hits as f64 / (stats.cache_hits + stats.cache_misses) as f64
+    );
 }
 
 /// Test 2: Chunked Prefill with long context
@@ -100,24 +97,12 @@ fn test_chunked_prefill_integration() {
     let scheduler = ChunkedPrefillScheduler::new(config, 4096, block_allocator.clone(), kv_cache);
 
     // Add long context request (2K tokens - fits in our block budget)
-    let long_request = Request::new(
-        RequestId(1),
-        vec![0u32; 2000],
-        100,
-        0.7,
-        0.9,
-    );
+    let long_request = Request::new(RequestId(1), vec![0u32; 2000], 100, 0.7, 0.9);
 
     scheduler.add_request(long_request).unwrap();
 
     // Add decode request (should be prioritized)
-    let decode_request = Request::new(
-        RequestId(2),
-        vec![1u32; 10],
-        100,
-        0.7,
-        0.9,
-    );
+    let decode_request = Request::new(RequestId(2), vec![1u32; 10], 100, 0.7, 0.9);
 
     scheduler.add_request(decode_request).unwrap();
 
@@ -185,10 +170,7 @@ fn test_awq_quantization_integration() {
     let dequantized = quantized.dequantize();
     assert_eq!(dequantized.shape(), weight.shape());
 
-    let error = (&weight - &dequantized)
-        .mapv(|x| x.abs())
-        .mean()
-        .unwrap();
+    let error = (&weight - &dequantized).mapv(|x| x.abs()).mean().unwrap();
 
     println!("AWQ Quantization integration test passed!");
     println!("   Mean absolute error: {:.4}", error);
@@ -211,19 +193,23 @@ async fn test_pipeline_parallelism_integration() {
     let hidden_dim = 64;
     let intermediate_dim = 128;
     let num_heads = 4;
-    let scheduler = PipelineScheduler::with_model_config(config, hidden_dim, intermediate_dim, num_heads).unwrap();
+    let scheduler =
+        PipelineScheduler::with_model_config(config, hidden_dim, intermediate_dim, num_heads)
+            .unwrap();
 
     // Create test batch: data must be batch_size * seq_len * hidden_dim elements
     let batch_size = 1;
     let seq_len = 1;
     let batch: Vec<Activation> = (0..2)
-        .map(|i| Activation::new(
-            i,
-            vec![1.0f32; batch_size * seq_len * hidden_dim],
-            batch_size,
-            seq_len,
-            hidden_dim,
-        ))
+        .map(|i| {
+            Activation::new(
+                i,
+                vec![1.0f32; batch_size * seq_len * hidden_dim],
+                batch_size,
+                seq_len,
+                hidden_dim,
+            )
+        })
         .collect();
 
     // Execute through pipeline
@@ -237,7 +223,10 @@ async fn test_pipeline_parallelism_integration() {
     }
 
     println!("Pipeline Parallelism integration test passed!");
-    println!("   Processed {} microbatches through 2-stage pipeline", results.len());
+    println!(
+        "   Processed {} microbatches through 2-stage pipeline",
+        results.len()
+    );
 }
 
 /// Test 5: Structured Generation with constraints
@@ -284,10 +273,7 @@ fn test_structured_generation_integration() {
     );
 
     println!("Structured Generation integration test passed!");
-    println!(
-        "   JSON constraint: {} tokens allowed",
-        finite_count
-    );
+    println!("   JSON constraint: {} tokens allowed", finite_count);
 }
 
 fn create_test_vision_weights(config: &VisionEncoderConfig) -> VisionEncoderWeights {
@@ -364,7 +350,10 @@ fn test_multimodal_integration() {
     // Load vision weights
     let vision_config = VisionEncoderConfig::default();
     let vision_weights = create_test_vision_weights(&vision_config);
-    llm.vision_encoder_mut().unwrap().load_weights(vision_weights).unwrap();
+    llm.vision_encoder_mut()
+        .unwrap()
+        .load_weights(vision_weights)
+        .unwrap();
 
     let vision_projector_weights = MultiModalProjectorWeights {
         weight1: Array2::zeros((llm_dim, vision_config.hidden_dim)),
@@ -372,12 +361,18 @@ fn test_multimodal_integration() {
         weight2: None,
         bias2: None,
     };
-    llm.vision_projector_mut().unwrap().load_weights(vision_projector_weights).unwrap();
+    llm.vision_projector_mut()
+        .unwrap()
+        .load_weights(vision_projector_weights)
+        .unwrap();
 
     // Load audio weights
     let audio_config = AudioEncoderConfig::default();
     let audio_weights = create_test_audio_weights(&audio_config);
-    llm.audio_encoder_mut().unwrap().load_weights(audio_weights).unwrap();
+    llm.audio_encoder_mut()
+        .unwrap()
+        .load_weights(audio_weights)
+        .unwrap();
 
     let audio_projector_weights = MultiModalProjectorWeights {
         weight1: Array2::zeros((llm_dim, audio_config.hidden_dim)),
@@ -385,13 +380,14 @@ fn test_multimodal_integration() {
         weight2: Some(Array2::zeros((llm_dim, llm_dim))),
         bias2: Some(Array1::zeros(llm_dim)),
     };
-    llm.audio_projector_mut().unwrap().load_weights(audio_projector_weights).unwrap();
+    llm.audio_projector_mut()
+        .unwrap()
+        .load_weights(audio_projector_weights)
+        .unwrap();
 
     // Test image processing
     let image = Array3::zeros((3, 224, 224)); // RGB image 224x224
-    let image_embeddings = llm
-        .process_input(&MultiModalInput::Image(image))
-        .unwrap();
+    let image_embeddings = llm.process_input(&MultiModalInput::Image(image)).unwrap();
 
     assert_eq!(
         image_embeddings.shape()[1],
@@ -409,9 +405,7 @@ fn test_multimodal_integration() {
     // Test audio processing
     let sample_rate = 16000;
     let audio = Array2::zeros((1, sample_rate)); // 1 second mono audio
-    let audio_embeddings = llm
-        .process_input(&MultiModalInput::Audio(audio))
-        .unwrap();
+    let audio_embeddings = llm.process_input(&MultiModalInput::Audio(audio)).unwrap();
 
     assert_eq!(
         audio_embeddings.shape()[1],
@@ -453,10 +447,11 @@ async fn test_e2e_multifeature_integration() {
     let cache = RadixCache::new(block_allocator.clone());
 
     let system_prompt = vec![1u32; 100]; // System prompt tokens
-    let (matched_len, _) = cache
-        .insert_request(RequestId(1), &system_prompt)
-        .unwrap();
-    println!("   RadixAttention: Cached system prompt ({} tokens)", system_prompt.len());
+    let (matched_len, _) = cache.insert_request(RequestId(1), &system_prompt).unwrap();
+    println!(
+        "   RadixAttention: Cached system prompt ({} tokens)",
+        system_prompt.len()
+    );
 
     // 2. Setup multi-modal processing
     let mut llm = MultiModalLLM::new(4096)
@@ -464,7 +459,10 @@ async fn test_e2e_multifeature_integration() {
 
     let vision_config = VisionEncoderConfig::default();
     let vision_weights = create_test_vision_weights(&vision_config);
-    llm.vision_encoder_mut().unwrap().load_weights(vision_weights).unwrap();
+    llm.vision_encoder_mut()
+        .unwrap()
+        .load_weights(vision_weights)
+        .unwrap();
 
     let projector_weights = MultiModalProjectorWeights {
         weight1: Array2::zeros((4096, vision_config.hidden_dim)),
@@ -472,12 +470,13 @@ async fn test_e2e_multifeature_integration() {
         weight2: None,
         bias2: None,
     };
-    llm.vision_projector_mut().unwrap().load_weights(projector_weights).unwrap();
+    llm.vision_projector_mut()
+        .unwrap()
+        .load_weights(projector_weights)
+        .unwrap();
 
     let image = Array3::zeros((3, 224, 224));
-    let image_embeddings = llm
-        .process_input(&MultiModalInput::Image(image))
-        .unwrap();
+    let image_embeddings = llm.process_input(&MultiModalInput::Image(image)).unwrap();
     println!(
         "   Multi-modal: Processed image ({} patches)",
         image_embeddings.shape()[0]
@@ -563,7 +562,9 @@ fn test_feature_performance_characteristics() {
             assert_eq!(matched_len, 5, "Should hit cache after first request");
         }
         // Extend cache with BlockId-typed blocks
-        let new_blocks: Vec<BlockId> = (0..(tokens.len())).map(|b| BlockId(i as usize * 10 + b)).collect();
+        let new_blocks: Vec<BlockId> = (0..(tokens.len()))
+            .map(|b| BlockId(i as usize * 10 + b))
+            .collect();
         cache
             .extend_cache(RequestId(i as u64), &tokens, &new_blocks)
             .unwrap();
@@ -595,7 +596,10 @@ fn test_feature_performance_characteristics() {
         "   Chunked Prefill efficiency threshold: {:.1}%",
         efficiency * 100.0
     );
-    assert!(efficiency >= 0.25, "Min chunk should be at least 25% of max");
+    assert!(
+        efficiency >= 0.25,
+        "Min chunk should be at least 25% of max"
+    );
 
     // Multi-modal: Token expansion
     let vision_config = VisionEncoderConfig::default();

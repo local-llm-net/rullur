@@ -64,7 +64,10 @@ impl SingleModelBench {
     }
 
     /// Benchmark prefill phase (prompt processing)
-    pub fn benchmark_prefill(&self, config: &BenchmarkConfig) -> Result<BenchmarkResult, RullurError> {
+    pub fn benchmark_prefill(
+        &self,
+        config: &BenchmarkConfig,
+    ) -> Result<BenchmarkResult, RullurError> {
         println!("  Benchmarking prefill phase...");
 
         let mut latencies = Vec::new();
@@ -89,7 +92,10 @@ impl SingleModelBench {
         let memory_stats = Statistics::new(memory_usages);
 
         Ok(BenchmarkResult {
-            name: format!("prefill_seq{}_batch{}", config.input_length, config.batch_size),
+            name: format!(
+                "prefill_seq{}_batch{}",
+                config.input_length, config.batch_size
+            ),
             config: config.clone(),
             time_to_first_token_ms: latency_stats.mean(),
             time_per_output_token_ms: 0.0,
@@ -101,7 +107,10 @@ impl SingleModelBench {
     }
 
     /// Benchmark decode phase (token generation)
-    pub fn benchmark_decode(&self, config: &BenchmarkConfig) -> Result<BenchmarkResult, RullurError> {
+    pub fn benchmark_decode(
+        &self,
+        config: &BenchmarkConfig,
+    ) -> Result<BenchmarkResult, RullurError> {
         println!("  Benchmarking decode phase...");
 
         let mut latencies = Vec::new();
@@ -126,7 +135,10 @@ impl SingleModelBench {
         let memory_stats = Statistics::new(memory_usages);
 
         Ok(BenchmarkResult {
-            name: format!("decode_seq{}_batch{}", config.input_length, config.batch_size),
+            name: format!(
+                "decode_seq{}_batch{}",
+                config.input_length, config.batch_size
+            ),
             config: config.clone(),
             time_to_first_token_ms: 0.0,
             time_per_output_token_ms: latency_stats.mean(),
@@ -146,8 +158,13 @@ impl SingleModelBench {
         since = "0.2.0",
         note = "Uses synthetic sleep-based timing. Use RealBenchmarkRunner for real measurements."
     )]
-    pub fn benchmark_end_to_end(&self, config: &BenchmarkConfig) -> Result<BenchmarkResult, RullurError> {
-        println!("  Benchmarking end-to-end (SYNTHETIC - use RealBenchmarkRunner for production)...");
+    pub fn benchmark_end_to_end(
+        &self,
+        config: &BenchmarkConfig,
+    ) -> Result<BenchmarkResult, RullurError> {
+        println!(
+            "  Benchmarking end-to-end (SYNTHETIC - use RealBenchmarkRunner for production)..."
+        );
 
         let mut ttft_values = Vec::new();
         let mut tpot_values = Vec::new();
@@ -196,7 +213,8 @@ impl SingleModelBench {
             time_to_first_token_ms: ttft_stats.mean(),
             time_per_output_token_ms: tpot_stats.mean(),
             total_latency_ms: latency_stats.mean(),
-            throughput_tokens_per_sec: (config.output_length as f64 * 1000.0) / latency_stats.mean(),
+            throughput_tokens_per_sec: (config.output_length as f64 * 1000.0)
+                / latency_stats.mean(),
             memory_usage_mb: memory_stats.mean(),
             latency_std_dev_ms: latency_stats.std_dev(),
         })
@@ -334,10 +352,7 @@ impl RealBenchmarkRunner {
     /// Sends streaming completion requests to measure TTFT and TPOT, and
     /// non-streaming requests to measure e2e latency. Returns a
     /// [`ScenarioResult`] with percentile metrics and throughput.
-    pub async fn run_scenario(
-        &self,
-        config: &ScenarioConfig,
-    ) -> Result<ScenarioResult, String> {
+    pub async fn run_scenario(&self, config: &ScenarioConfig) -> Result<ScenarioResult, String> {
         self.inner.run_scenario(config).await
     }
 
@@ -452,9 +467,21 @@ mod tests {
             concurrent_requests: 1,
             successful_requests: 100,
             failed_requests: 0,
-            ttft: crate::output_schema::LatencyPercentiles { p50_ms: 50.0, p95_ms: 75.0, p99_ms: 100.0 },
-            tpot: crate::output_schema::LatencyPercentiles { p50_ms: 15.0, p95_ms: 20.0, p99_ms: 25.0 },
-            e2e_latency: crate::output_schema::LatencyPercentiles { p50_ms: 530.0, p95_ms: 675.0, p99_ms: 900.0 },
+            ttft: crate::output_schema::LatencyPercentiles {
+                p50_ms: 50.0,
+                p95_ms: 75.0,
+                p99_ms: 100.0,
+            },
+            tpot: crate::output_schema::LatencyPercentiles {
+                p50_ms: 15.0,
+                p95_ms: 20.0,
+                p99_ms: 25.0,
+            },
+            e2e_latency: crate::output_schema::LatencyPercentiles {
+                p50_ms: 530.0,
+                p95_ms: 675.0,
+                p99_ms: 900.0,
+            },
             requests_per_second: 1.8,
             input_tokens_per_second: 230.4,
             output_tokens_per_second: 57.6,
@@ -473,7 +500,9 @@ mod tests {
         };
 
         let result = RealBenchmarkRunner::scenario_to_benchmark_result(
-            &scenario, &config, "real_e2e_128_32",
+            &scenario,
+            &config,
+            "real_e2e_128_32",
         );
 
         assert_eq!(result.name, "real_e2e_128_32");

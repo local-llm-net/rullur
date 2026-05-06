@@ -24,12 +24,12 @@
 //! Model 3 (LLaMA-70B): Reuse LLaMA template → 97% faster
 //! ```
 
+use dashmap::DashMap;
 use rullur_core::TensorId;
 use rullur_decomposer::graph::ComputeGraph;
 use rullur_micro_ops::MicroOpType;
 use rullur_model_loader::metadata::ModelArchitecture;
-use dashmap::DashMap;
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A graph template that can be reused across similar models
@@ -58,9 +58,7 @@ impl GraphTemplate {
     /// Create a template from a compiled graph
     pub fn from_graph(graph: &ComputeGraph) -> Self {
         let topology = GraphTopology::from_graph(graph);
-        let op_types = graph.ops.iter()
-            .map(|op| op.op_type.clone())
-            .collect();
+        let op_types = graph.ops.iter().map(|op| op.op_type.clone()).collect();
 
         Self {
             architecture: ModelArchitecture::Llama, // Will be detected
@@ -110,13 +108,9 @@ pub struct GraphTopology {
 
 impl GraphTopology {
     pub fn from_graph(graph: &ComputeGraph) -> Self {
-        let inputs = graph.ops.iter()
-            .map(|op| op.inputs.clone())
-            .collect();
+        let inputs = graph.ops.iter().map(|op| op.inputs.clone()).collect();
 
-        let outputs = graph.ops.iter()
-            .map(|op| op.outputs.clone())
-            .collect();
+        let outputs = graph.ops.iter().map(|op| op.outputs.clone()).collect();
 
         // Build dependency graph
         let mut dependencies = vec![Vec::new(); graph.ops.len()];
@@ -247,8 +241,10 @@ impl TemplateCache {
         println!("  Misses: {} ({:.1}%)", misses, (1.0 - hit_rate) * 100.0);
 
         if hits > 0 {
-            println!("  Overhead reduction: {:.1}% (Aegaeon target: 97%)",
-                97.0 * hit_rate);
+            println!(
+                "  Overhead reduction: {:.1}% (Aegaeon target: 97%)",
+                97.0 * hit_rate
+            );
         }
     }
 }
@@ -266,9 +262,8 @@ pub struct TemplateRegistry {
 
 impl TemplateRegistry {
     pub fn global() -> &'static TemplateCache {
-        static REGISTRY: once_cell::sync::Lazy<TemplateCache> = once_cell::sync::Lazy::new(|| {
-            TemplateCache::new()
-        });
+        static REGISTRY: once_cell::sync::Lazy<TemplateCache> =
+            once_cell::sync::Lazy::new(|| TemplateCache::new());
         &REGISTRY
     }
 }
@@ -313,7 +308,7 @@ mod tests {
         // 3 misses
         cache.get(&ModelArchitecture::Llama);
         cache.get(&ModelArchitecture::Mistral);
-        cache.get(&ModelArchitecture::Llama);  // Test with another Llama request
+        cache.get(&ModelArchitecture::Llama); // Test with another Llama request
 
         assert_eq!(cache.hit_rate(), 0.0);
 

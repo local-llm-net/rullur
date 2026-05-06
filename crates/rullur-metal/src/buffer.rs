@@ -22,15 +22,20 @@ impl MetalBuffer {
         // Use shared storage mode for unified memory
         let options = MTLResourceOptions::StorageModeShared;
 
-        let buffer = device
-            .raw_device()
-            .new_buffer(size as u64, options);
+        let buffer = device.raw_device().new_buffer(size as u64, options);
 
-        Ok(Self { buffer, len, device })
+        Ok(Self {
+            buffer,
+            len,
+            device,
+        })
     }
 
     /// Create buffer from existing data (copies to GPU)
-    pub fn from_slice<T: Copy + bytemuck::Pod>(device: Arc<MetalDevice>, data: &[T]) -> MetalResult<Self> {
+    pub fn from_slice<T: Copy + bytemuck::Pod>(
+        device: Arc<MetalDevice>,
+        data: &[T],
+    ) -> MetalResult<Self> {
         let len = data.len() * std::mem::size_of::<T>();
         let mut buf = Self::new(device, len)?;
 

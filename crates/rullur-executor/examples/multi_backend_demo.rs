@@ -31,7 +31,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("    FP16 Support: {}", caps.has_fp16);
         println!("    INT8 Support: {}", caps.has_int8);
         println!("    INT4 Support: {}", caps.has_int4);
-        println!("    Memory Bandwidth: {:.1} GB/s", caps.memory_bandwidth_gbs);
+        println!(
+            "    Memory Bandwidth: {:.1} GB/s",
+            caps.memory_bandwidth_gbs
+        );
         println!();
     }
 
@@ -62,7 +65,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("3. Auto-selecting best backend...");
 
     let best_backend_type = registry.auto_select_backend(true)?;
-    println!("  Best backend (prefer tensor cores): {:?}", best_backend_type);
+    println!(
+        "  Best backend (prefer tensor cores): {:?}",
+        best_backend_type
+    );
 
     registry.set_default_backend(best_backend_type)?;
     println!("  Set as default");
@@ -93,17 +99,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let activation_buffer = backend.allocate_buffer(&activation_shape, PoolType::Activations)?;
     println!("  Allocated activation buffer: {:?}", activation_buffer);
-    println!("    Size: {:.2} MB", activation_shape.size_bytes() as f64 / 1e6);
+    println!(
+        "    Size: {:.2} MB",
+        activation_shape.size_bytes() as f64 / 1e6
+    );
 
     println!();
 
     // Step 5: Check memory stats
     println!("5. Memory statistics:");
     let stats = backend.memory_stats();
-    println!("  Total allocated: {:.2} MB", stats.total_allocated as f64 / 1e6);
+    println!(
+        "  Total allocated: {:.2} MB",
+        stats.total_allocated as f64 / 1e6
+    );
     println!("  Total in use: {:.2} MB", stats.total_in_use as f64 / 1e6);
     println!("  Number of buffers: {}", stats.num_buffers);
-    println!("  Backend total: {:.2} GB", stats.backend_total as f64 / 1e9);
+    println!(
+        "  Backend total: {:.2} GB",
+        stats.backend_total as f64 / 1e9
+    );
     println!("  Backend free: {:.2} GB", stats.backend_free as f64 / 1e9);
     println!();
 
@@ -121,7 +136,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("7. Registered backends:");
     for backend_type in registry.list_backends() {
         let caps = registry.get_capabilities(backend_type)?;
-        println!("  - {:?}: {:.2} TFLOPS (FP32)", backend_type, caps.peak_tflops_fp32);
+        println!(
+            "  - {:?}: {:.2} TFLOPS (FP32)",
+            backend_type, caps.peak_tflops_fp32
+        );
     }
     println!();
 

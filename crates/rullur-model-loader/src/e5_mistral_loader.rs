@@ -3,7 +3,7 @@
 //! E5-Mistral uses Mistral backbone with LastTokenPooling for embeddings.
 //! Weight patterns are identical to Mistral.
 
-pub use crate::mistral_loader::{MistralWeightNames, MistralLayerWeightNames};
+pub use crate::mistral_loader::{MistralLayerWeightNames, MistralWeightNames};
 
 /// Weight names for E5-Mistral model (same as Mistral)
 pub type E5MistralWeightNames = MistralWeightNames;

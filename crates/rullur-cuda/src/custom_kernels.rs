@@ -208,16 +208,11 @@ impl CustomKernelRegistry {
     /// * `output_dir` - Directory to place the compiled `.so`
     ///
     /// Returns the path to the compiled shared library
-    pub fn compile_kernel(
-        &self,
-        source_path: &Path,
-        output_dir: &Path,
-    ) -> CudaResult<PathBuf> {
+    pub fn compile_kernel(&self, source_path: &Path, output_dir: &Path) -> CudaResult<PathBuf> {
         let nvcc = self.find_nvcc()?;
 
-        std::fs::create_dir_all(output_dir).map_err(|e| {
-            CudaError::Runtime(format!("Failed to create output directory: {}", e))
-        })?;
+        std::fs::create_dir_all(output_dir)
+            .map_err(|e| CudaError::Runtime(format!("Failed to create output directory: {}", e)))?;
 
         let stem = source_path
             .file_stem()
@@ -252,9 +247,9 @@ impl CustomKernelRegistry {
                 .arg("arch=compute_90,code=sm_90");
         }
 
-        let output = cmd.output().map_err(|e| {
-            CudaError::Runtime(format!("Failed to run nvcc: {}", e))
-        })?;
+        let output = cmd
+            .output()
+            .map_err(|e| CudaError::Runtime(format!("Failed to run nvcc: {}", e)))?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -293,9 +288,8 @@ impl CustomKernelRegistry {
         lib_path: &Path,
         kernel_names: &[&str],
     ) -> CudaResult<Vec<String>> {
-        let path_str = CString::new(lib_path.as_os_str().as_encoded_bytes()).map_err(|_| {
-            CudaError::Runtime("Library path contains null bytes".to_string())
-        })?;
+        let path_str = CString::new(lib_path.as_os_str().as_encoded_bytes())
+            .map_err(|_| CudaError::Runtime("Library path contains null bytes".to_string()))?;
 
         let handle = unsafe { libc::dlopen(path_str.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
 
@@ -305,9 +299,7 @@ impl CustomKernelRegistry {
                 if msg.is_null() {
                     "Unknown dlopen error".to_string()
                 } else {
-                    std::ffi::CStr::from_ptr(msg)
-                        .to_string_lossy()
-                        .to_string()
+                    std::ffi::CStr::from_ptr(msg).to_string_lossy().to_string()
                 }
             };
             return Err(CudaError::Runtime(format!(
@@ -369,9 +361,10 @@ impl CustomKernelRegistry {
         output_shapes: &mut [i32],
         stream: CudaStreamT,
     ) -> CudaResult<()> {
-        let kernel = self.kernels.get(name).ok_or_else(|| {
-            CudaError::Runtime(format!("Kernel '{}' not registered", name))
-        })?;
+        let kernel = self
+            .kernels
+            .get(name)
+            .ok_or_else(|| CudaError::Runtime(format!("Kernel '{}' not registered", name)))?;
 
         let result = unsafe {
             kernel(
@@ -491,7 +484,8 @@ mod tests {
     fn test_compile_kernel_not_found() {
         let registry = CustomKernelRegistry::new();
         // This should fail because the source doesn't exist
-        let result = registry.compile_kernel(Path::new("/nonexistent/kernel.cu"), Path::new("/tmp"));
+        let result =
+            registry.compile_kernel(Path::new("/nonexistent/kernel.cu"), Path::new("/tmp"));
         assert!(result.is_err());
     }
 
@@ -503,7 +497,9 @@ mod tests {
             source_path: Some(PathBuf::from("/tmp/test.cu")),
             library_path: PathBuf::from("/tmp/libtest.so"),
         };
-        registry.kernel_info.insert("test_kernel".to_string(), info.clone());
+        registry
+            .kernel_info
+            .insert("test_kernel".to_string(), info.clone());
         assert_eq!(registry.kernel_info["test_kernel"].name, "test_kernel");
     }
 

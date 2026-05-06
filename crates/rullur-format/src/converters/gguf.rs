@@ -3,11 +3,11 @@
 //! GGUF (GGML Universal Format) is a binary format used by llama.cpp and other tools.
 //! This module provides conversion from GGUF to .rullur format.
 
+use crate::{DataType, Error, Result, RullurMetadata, RullurWriter};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use crate::{Result, Error, RullurWriter, RullurMetadata, DataType};
 
 /// GGUF magic number: "GGUF"
 const GGUF_MAGIC: u32 = 0x46554747;
@@ -275,7 +275,10 @@ impl GgufParser {
                 file.read_exact(&mut bytes)?;
                 Ok(GgufValue::Int64(i64::from_le_bytes(bytes)))
             }
-            _ => Err(Error::Other(format!("Unsupported GGUF value type: {}", value_type))),
+            _ => Err(Error::Other(format!(
+                "Unsupported GGUF value type: {}",
+                value_type
+            ))),
         }
     }
 
@@ -287,7 +290,10 @@ impl GgufParser {
             2 => Ok(GgufTensorType::Q4_0),
             8 => Ok(GgufTensorType::Q8_0),
             24 => Ok(GgufTensorType::I8),
-            _ => Err(Error::Other(format!("Unsupported GGUF tensor type: {}", id))),
+            _ => Err(Error::Other(format!(
+                "Unsupported GGUF tensor type: {}",
+                id
+            ))),
         }
     }
 
@@ -326,7 +332,7 @@ impl GgufParser {
             GgufTensorType::I8 => element_count,
             GgufTensorType::Q8_0 => element_count, // Simplified
             GgufTensorType::Q4_0 => element_count / 2, // Simplified
-            _ => element_count * 4, // Default to F32 size
+            _ => element_count * 4,                // Default to F32 size
         }
     }
 }

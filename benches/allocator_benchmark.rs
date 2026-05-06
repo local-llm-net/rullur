@@ -8,10 +8,10 @@
 //!   cargo bench --bench allocator_benchmark --features mimalloc
 //!   cargo bench --bench allocator_benchmark --features jemalloc
 
-use criterion::{black_box, criterion_group, criterion_main, Criterion, BenchmarkId};
+use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
+use rullur_core::Backend;
 use rullur_core::{DataType, TensorShape};
 use rullur_cpu::CpuBackend;
-use rullur_core::Backend;
 use std::sync::Arc;
 
 /// Simulate model loading with many allocations
@@ -31,9 +31,9 @@ fn simulate_model_loading(num_weights: usize, weight_size_kb: usize) {
 /// Simulate tensor allocations during inference
 fn simulate_tensor_operations(backend: &Arc<dyn Backend>, num_ops: usize) {
     let shapes = vec![
-        TensorShape::new(vec![1, 512, 4096], DataType::F32),   // Attention
-        TensorShape::new(vec![1, 512, 11008], DataType::F32),  // FFN
-        TensorShape::new(vec![4096, 4096], DataType::F32),     // Weight matrix
+        TensorShape::new(vec![1, 512, 4096], DataType::F32), // Attention
+        TensorShape::new(vec![1, 512, 11008], DataType::F32), // FFN
+        TensorShape::new(vec![4096, 4096], DataType::F32),   // Weight matrix
     ];
 
     for _ in 0..num_ops {
@@ -69,21 +69,19 @@ fn simulate_concurrent_allocations(num_threads: usize, allocations_per_thread: u
 
 fn bench_model_loading(c: &mut Criterion) {
     let mut group = c.benchmark_group("model_loading");
-    group.sample_size(10);  // Reduce sample size for faster benchmarks
+    group.sample_size(10); // Reduce sample size for faster benchmarks
 
     // Simulate different model sizes (using smaller sizes for faster benchmarks)
     let configs = vec![
-        ("Small-Model", 100, 512),     // 100 weights × 512KB each
-        ("Medium-Model", 200, 1024),   // 200 weights × 1MB each
+        ("Small-Model", 100, 512),   // 100 weights × 512KB each
+        ("Medium-Model", 200, 1024), // 200 weights × 1MB each
     ];
 
     for (name, num_weights, weight_size_kb) in configs {
         group.bench_with_input(
             BenchmarkId::from_parameter(name),
             &(num_weights, weight_size_kb),
-            |b, &(nw, ws)| {
-                b.iter(|| simulate_model_loading(nw, ws))
-            },
+            |b, &(nw, ws)| b.iter(|| simulate_model_loading(nw, ws)),
         );
     }
 
@@ -96,13 +94,9 @@ fn bench_tensor_operations(c: &mut Criterion) {
     let backend: Arc<dyn Backend> = Arc::new(CpuBackend::new());
 
     for num_ops in [10, 25, 50] {
-        group.bench_with_input(
-            BenchmarkId::from_parameter(num_ops),
-            &num_ops,
-            |b, &ops| {
-                b.iter(|| simulate_tensor_operations(&backend, ops))
-            },
-        );
+        group.bench_with_input(BenchmarkId::from_parameter(num_ops), &num_ops, |b, &ops| {
+            b.iter(|| simulate_tensor_operations(&backend, ops))
+        });
     }
 
     group.finish();
@@ -113,17 +107,15 @@ fn bench_concurrent_allocations(c: &mut Criterion) {
     group.sample_size(10);
 
     let configs = vec![
-        (2, 50),   // 2 threads × 50 allocations
-        (4, 50),   // 4 threads × 50 allocations
+        (2, 50), // 2 threads × 50 allocations
+        (4, 50), // 4 threads × 50 allocations
     ];
 
     for (threads, allocs) in configs {
         group.bench_with_input(
             BenchmarkId::new("threads", threads),
             &(threads, allocs),
-            |b, &(t, a)| {
-                b.iter(|| simulate_concurrent_allocations(t, a))
-            },
+            |b, &(t, a)| b.iter(|| simulate_concurrent_allocations(t, a)),
         );
     }
 
@@ -140,9 +132,9 @@ fn bench_memory_fragmentation(c: &mut Criterion) {
 
             // Allocate various sizes
             for _ in 0..50 {
-                buffers.push(vec![0u8; 1024]);        // 1KB
-                buffers.push(vec![0u8; 256 * 1024]);  // 256KB
-                buffers.push(vec![0u8; 128]);         // 128B
+                buffers.push(vec![0u8; 1024]); // 1KB
+                buffers.push(vec![0u8; 256 * 1024]); // 256KB
+                buffers.push(vec![0u8; 128]); // 128B
             }
 
             // Free half in random order

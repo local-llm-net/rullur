@@ -93,10 +93,7 @@ impl MixtralWeightNames {
                 k_proj: format!("model.layers.{}.self_attn.k_proj.weight", layer_idx),
                 v_proj: format!("model.layers.{}.self_attn.v_proj.weight", layer_idx),
                 o_proj: format!("model.layers.{}.self_attn.o_proj.weight", layer_idx),
-                mlp_norm: format!(
-                    "model.layers.{}.post_attention_layernorm.weight",
-                    layer_idx
-                ),
+                mlp_norm: format!("model.layers.{}.post_attention_layernorm.weight", layer_idx),
                 router: format!("model.layers.{}.block_sparse_moe.gate.weight", layer_idx),
                 experts,
             });

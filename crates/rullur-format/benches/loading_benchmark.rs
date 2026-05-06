@@ -1,7 +1,7 @@
 //! Benchmark for .rullur format loading performance
 
-use criterion::{black_box, criterion_group, criterion_main, Criterion, BenchmarkId};
-use rullur_format::{RullurWriter, MmapRullurReader, RullurMetadata, DataType};
+use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
+use rullur_format::{DataType, MmapRullurReader, RullurMetadata, RullurWriter};
 use tempfile::NamedTempFile;
 
 fn create_test_file(num_tensors: usize, tensor_size: usize) -> (NamedTempFile, u64) {
@@ -29,7 +29,9 @@ fn create_test_file(num_tensors: usize, tensor_size: usize) -> (NamedTempFile, u
     for i in 0..num_tensors {
         let data: Vec<u8> = (0..tensor_size * 4).map(|x| (x % 256) as u8).collect();
         let name = format!("tensor_{}", i);
-        writer.add_tensor(&name, &data, &[tensor_size], DataType::F32).unwrap();
+        writer
+            .add_tensor(&name, &data, &[tensor_size], DataType::F32)
+            .unwrap();
     }
 
     let stats = writer.finalize().unwrap();

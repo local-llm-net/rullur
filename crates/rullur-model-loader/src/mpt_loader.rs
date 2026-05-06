@@ -125,8 +125,14 @@ mod tests {
 
         assert_eq!(names.token_embeddings, "transformer.wte.weight");
         assert_eq!(names.layers.len(), 2);
-        assert_eq!(names.layers[0].attn_wqkv, "transformer.blocks.0.attn.Wqkv.weight");
-        assert_eq!(names.layers[1].ffn_up_proj, "transformer.blocks.1.ffn.up_proj.weight");
+        assert_eq!(
+            names.layers[0].attn_wqkv,
+            "transformer.blocks.0.attn.Wqkv.weight"
+        );
+        assert_eq!(
+            names.layers[1].ffn_up_proj,
+            "transformer.blocks.1.ffn.up_proj.weight"
+        );
         assert_eq!(names.final_norm, "transformer.norm_f.weight");
         assert!(names.lm_head.is_some());
     }

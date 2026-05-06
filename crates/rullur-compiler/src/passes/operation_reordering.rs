@@ -150,7 +150,7 @@ impl Default for OperationReorderingPass {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rullur_micro_ops::{MicroOpType, BinaryOp};
+    use rullur_micro_ops::{BinaryOp, MicroOpType};
 
     #[test]
     fn test_dependency_graph() {
@@ -163,20 +163,20 @@ mod tests {
                 inputs: vec![TensorId(0)],
                 outputs: vec![TensorId(1)],
                 flops: 1,
-                    attributes: rullur_micro_ops::MicroOpAttributes::default(),
-                    hardware_hint: rullur_micro_ops::HardwareHint::CudaCore,
-                    fusable: true,
-                },
+                attributes: rullur_micro_ops::MicroOpAttributes::default(),
+                hardware_hint: rullur_micro_ops::HardwareHint::CudaCore,
+                fusable: true,
+            },
             MicroOp {
                 id: 1,
                 op_type: MicroOpType::ElementwiseBinary { op: BinaryOp::Mul },
                 inputs: vec![TensorId(1)],
                 outputs: vec![TensorId(2)],
                 flops: 1,
-                    attributes: rullur_micro_ops::MicroOpAttributes::default(),
-                    hardware_hint: rullur_micro_ops::HardwareHint::CudaCore,
-                    fusable: true,
-                },
+                attributes: rullur_micro_ops::MicroOpAttributes::default(),
+                hardware_hint: rullur_micro_ops::HardwareHint::CudaCore,
+                fusable: true,
+            },
         ];
 
         let deps = pass.build_dependency_graph(&ops);

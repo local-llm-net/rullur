@@ -37,32 +37,32 @@ impl LlamaConfig {
 /// LLaMA model weights
 pub struct LlamaWeights {
     // Embeddings
-    pub embed_tokens: Vec<f32>,  // [vocab_size, hidden_size]
+    pub embed_tokens: Vec<f32>, // [vocab_size, hidden_size]
 
     // Per-layer weights
     pub layers: Vec<LayerWeights>,
 
     // Final norm
-    pub norm_weight: Vec<f32>,  // [hidden_size]
+    pub norm_weight: Vec<f32>, // [hidden_size]
 
     // LM head (may be tied to embed_tokens)
-    pub lm_head: Vec<f32>,  // [vocab_size, hidden_size]
+    pub lm_head: Vec<f32>, // [vocab_size, hidden_size]
 }
 
 /// Weights for a single transformer layer
 pub struct LayerWeights {
     // Attention
-    pub input_layernorm: Vec<f32>,  // [hidden_size]
-    pub q_proj: Vec<f32>,           // [num_heads * head_dim, hidden_size]
-    pub k_proj: Vec<f32>,           // [num_kv_heads * head_dim, hidden_size]
-    pub v_proj: Vec<f32>,           // [num_kv_heads * head_dim, hidden_size]
-    pub o_proj: Vec<f32>,           // [hidden_size, num_heads * head_dim]
+    pub input_layernorm: Vec<f32>, // [hidden_size]
+    pub q_proj: Vec<f32>,          // [num_heads * head_dim, hidden_size]
+    pub k_proj: Vec<f32>,          // [num_kv_heads * head_dim, hidden_size]
+    pub v_proj: Vec<f32>,          // [num_kv_heads * head_dim, hidden_size]
+    pub o_proj: Vec<f32>,          // [hidden_size, num_heads * head_dim]
 
     // MLP
-    pub post_attention_layernorm: Vec<f32>,  // [hidden_size]
-    pub gate_proj: Vec<f32>,  // [intermediate_size, hidden_size]
-    pub up_proj: Vec<f32>,    // [intermediate_size, hidden_size]
-    pub down_proj: Vec<f32>,  // [hidden_size, intermediate_size]
+    pub post_attention_layernorm: Vec<f32>, // [hidden_size]
+    pub gate_proj: Vec<f32>,                // [intermediate_size, hidden_size]
+    pub up_proj: Vec<f32>,                  // [intermediate_size, hidden_size]
+    pub down_proj: Vec<f32>,                // [hidden_size, intermediate_size]
 }
 
 /// KV cache for efficient autoregressive generation
@@ -111,11 +111,13 @@ impl LlamaModel {
     /// Load model from SafeTensors file
     pub fn from_safetensors(loader: &SafeTensorsLoader, config: LlamaConfig) -> Result<Self> {
         // Load embeddings
-        let embed_tokens = loader.tensor_f32("model.embed_tokens.weight")
+        let embed_tokens = loader
+            .tensor_f32("model.embed_tokens.weight")
             .context("Failed to load embed_tokens")?;
 
         // Load final norm
-        let norm_weight = loader.tensor_f32("model.norm.weight")
+        let norm_weight = loader
+            .tensor_f32("model.norm.weight")
             .context("Failed to load final norm")?;
 
         // Load layers
@@ -123,12 +125,14 @@ impl LlamaModel {
         for i in 0..config.num_hidden_layers {
             let prefix = format!("model.layers.{}", i);
             let layer = LayerWeights {
-                input_layernorm: loader.tensor_f32(&format!("{}.input_layernorm.weight", prefix))?,
+                input_layernorm: loader
+                    .tensor_f32(&format!("{}.input_layernorm.weight", prefix))?,
                 q_proj: loader.tensor_f32(&format!("{}.self_attn.q_proj.weight", prefix))?,
                 k_proj: loader.tensor_f32(&format!("{}.self_attn.k_proj.weight", prefix))?,
                 v_proj: loader.tensor_f32(&format!("{}.self_attn.v_proj.weight", prefix))?,
                 o_proj: loader.tensor_f32(&format!("{}.self_attn.o_proj.weight", prefix))?,
-                post_attention_layernorm: loader.tensor_f32(&format!("{}.post_attention_layernorm.weight", prefix))?,
+                post_attention_layernorm: loader
+                    .tensor_f32(&format!("{}.post_attention_layernorm.weight", prefix))?,
                 gate_proj: loader.tensor_f32(&format!("{}.mlp.gate_proj.weight", prefix))?,
                 up_proj: loader.tensor_f32(&format!("{}.mlp.up_proj.weight", prefix))?,
                 down_proj: loader.tensor_f32(&format!("{}.mlp.down_proj.weight", prefix))?,
@@ -140,7 +144,8 @@ impl LlamaModel {
         let lm_head = if config.tie_word_embeddings {
             embed_tokens.clone()
         } else {
-            loader.tensor_f32("lm_head.weight")
+            loader
+                .tensor_f32("lm_head.weight")
                 .unwrap_or_else(|_| embed_tokens.clone())
         };
 
@@ -319,10 +324,16 @@ impl LlamaModel {
         let up = Self::matvec(&layer.up_proj, hidden, intermediate_size, hidden_size);
 
         // hidden = gate * up
-        let hidden_intermediate: Vec<f32> = gate.iter().zip(up.iter()).map(|(g, u)| g * u).collect();
+        let hidden_intermediate: Vec<f32> =
+            gate.iter().zip(up.iter()).map(|(g, u)| g * u).collect();
 
         // down_proj @ hidden
-        Self::matvec(&layer.down_proj, &hidden_intermediate, hidden_size, intermediate_size)
+        Self::matvec(
+            &layer.down_proj,
+            &hidden_intermediate,
+            hidden_size,
+            intermediate_size,
+        )
     }
 
     /// Forward pass for a single token
@@ -347,7 +358,11 @@ impl LlamaModel {
             }
 
             // Post-attention LayerNorm
-            let normed = self.rms_norm(&hidden, &layer.post_attention_layernorm, self.config.rms_norm_eps);
+            let normed = self.rms_norm(
+                &hidden,
+                &layer.post_attention_layernorm,
+                self.config.rms_norm_eps,
+            );
 
             // MLP with residual
             let mlp_out = self.mlp(&normed, layer);

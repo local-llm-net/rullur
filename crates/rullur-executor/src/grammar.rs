@@ -237,7 +237,9 @@ impl GrammarParser {
     /// Check whether the parser is in a valid accepting state.
     pub fn is_complete(&self) -> bool {
         // Complete if all frames are empty or contain only skippable expressions
-        self.stack.iter().all(|f| f.is_empty() || f.iter().all(|e| e.is_nullable()))
+        self.stack
+            .iter()
+            .all(|f| f.is_empty() || f.iter().all(|e| e.is_nullable()))
     }
 
     /// Compute which characters could be valid next inputs.
@@ -252,7 +254,12 @@ impl GrammarParser {
         result
     }
 
-    fn first_chars(expr: &Expr, grammar: &Grammar, out: &mut HashSet<char>, visited: &mut HashSet<String>) {
+    fn first_chars(
+        expr: &Expr,
+        grammar: &Grammar,
+        out: &mut HashSet<char>,
+        visited: &mut HashSet<String>,
+    ) {
         match expr {
             Expr::Terminal(s) => {
                 if let Some(ch) = s.chars().next() {
@@ -412,17 +419,23 @@ mod tests {
 
     #[test]
     fn test_parse_simple_terminal() {
-        let g = Grammar::parse(r#"
+        let g = Grammar::parse(
+            r#"
             start ::= "hello"
-        "#).unwrap();
+        "#,
+        )
+        .unwrap();
         assert_eq!(g.rules["start"], Expr::Terminal("hello".to_string()));
     }
 
     #[test]
     fn test_parse_sequence() {
-        let g = Grammar::parse(r#"
+        let g = Grammar::parse(
+            r#"
             start ::= "a" "b" "c"
-        "#).unwrap();
+        "#,
+        )
+        .unwrap();
         match &g.rules["start"] {
             Expr::Sequence(seq) => {
                 assert_eq!(seq.len(), 3);
@@ -433,9 +446,12 @@ mod tests {
 
     #[test]
     fn test_parse_alternative() {
-        let g = Grammar::parse(r#"
+        let g = Grammar::parse(
+            r#"
             start ::= "a" | "b" | "c"
-        "#).unwrap();
+        "#,
+        )
+        .unwrap();
         match &g.rules["start"] {
             Expr::Choice(choices) => {
                 assert_eq!(choices.len(), 3);
@@ -446,9 +462,12 @@ mod tests {
 
     #[test]
     fn test_parse_optional() {
-        let g = Grammar::parse(r#"
+        let g = Grammar::parse(
+            r#"
             start ::= [ "maybe" ]
-        "#).unwrap();
+        "#,
+        )
+        .unwrap();
         match &g.rules["start"] {
             Expr::Optional(_) => {}
             _ => panic!("Expected optional"),
@@ -457,9 +476,12 @@ mod tests {
 
     #[test]
     fn test_parse_repeat() {
-        let g = Grammar::parse(r#"
+        let g = Grammar::parse(
+            r#"
             start ::= { "x" }
-        "#).unwrap();
+        "#,
+        )
+        .unwrap();
         match &g.rules["start"] {
             Expr::Repeat(_) => {}
             _ => panic!("Expected repeat"),

@@ -43,8 +43,7 @@ impl CodeLlamaDecomposer {
         seq_len: usize,
     ) -> Result<TensorId> {
         self.inner.decompose_attention(
-            builder, input, q_weight, k_weight, v_weight, o_weight,
-            batch_size, seq_len,
+            builder, input, q_weight, k_weight, v_weight, o_weight, batch_size, seq_len,
         )
     }
 
@@ -60,8 +59,13 @@ impl CodeLlamaDecomposer {
         seq_len: usize,
     ) -> Result<TensorId> {
         self.inner.decompose_mlp(
-            builder, input, gate_weight, up_weight, down_weight,
-            batch_size, seq_len,
+            builder,
+            input,
+            gate_weight,
+            up_weight,
+            down_weight,
+            batch_size,
+            seq_len,
         )
     }
 
@@ -74,7 +78,8 @@ impl CodeLlamaDecomposer {
         batch_size: usize,
         seq_len: usize,
     ) -> Result<TensorId> {
-        self.inner.decompose_rms_norm(builder, input, weight, batch_size, seq_len)
+        self.inner
+            .decompose_rms_norm(builder, input, weight, batch_size, seq_len)
     }
 
     /// Decompose a full transformer layer
@@ -86,7 +91,8 @@ impl CodeLlamaDecomposer {
         batch_size: usize,
         seq_len: usize,
     ) -> Result<TensorId> {
-        self.inner.decompose_transformer_layer(builder, input, weights, batch_size, seq_len)
+        self.inner
+            .decompose_transformer_layer(builder, input, weights, batch_size, seq_len)
     }
 }
 
@@ -118,8 +124,13 @@ mod tests {
         let _output = decomposer
             .decompose_attention(
                 &mut builder,
-                input, q_weight, k_weight, v_weight, o_weight,
-                batch_size, seq_len,
+                input,
+                q_weight,
+                k_weight,
+                v_weight,
+                o_weight,
+                batch_size,
+                seq_len,
             )
             .unwrap();
 

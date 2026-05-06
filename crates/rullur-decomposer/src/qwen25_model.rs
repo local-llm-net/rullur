@@ -128,7 +128,11 @@ impl Qwen25Model {
     /// Allocate weights for the full model
     pub fn allocate_weights(&self, builder: &mut GraphBuilder) -> Qwen25ModelWeights {
         let is_moe = self.metadata.is_moe();
-        let num_experts = if is_moe { self.metadata.get_num_experts() } else { 0 };
+        let num_experts = if is_moe {
+            self.metadata.get_num_experts()
+        } else {
+            0
+        };
 
         let token_embeddings_shape = TensorShape::new(
             vec![self.metadata.vocab_size, self.metadata.hidden_size],
@@ -201,9 +205,11 @@ impl Qwen25Model {
             experts: if num_experts > 0 {
                 let mut experts = Vec::with_capacity(num_experts);
                 for _ in 0..num_experts {
-                    let expert_gate_shape = TensorShape::new(vec![hidden, intermediate], DataType::F32);
+                    let expert_gate_shape =
+                        TensorShape::new(vec![hidden, intermediate], DataType::F32);
                     let expert_up_shape = expert_gate_shape.clone();
-                    let expert_down_shape = TensorShape::new(vec![intermediate, hidden], DataType::F32);
+                    let expert_down_shape =
+                        TensorShape::new(vec![intermediate, hidden], DataType::F32);
                     experts.push(Qwen25ExpertWeights {
                         gate_proj: builder.alloc_tensor(expert_gate_shape),
                         up_proj: builder.alloc_tensor(expert_up_shape),

@@ -18,8 +18,7 @@ fn test_hip_context() {
     stream.synchronize().expect("Failed to sync stream");
 
     // Test device sync
-    ctx.device_synchronize()
-        .expect("Failed to sync device");
+    ctx.device_synchronize().expect("Failed to sync device");
 }
 
 #[test]
@@ -108,9 +107,7 @@ fn test_rocblas_handle() {
     assert!(!handle.as_ptr().is_null());
 
     let stream = ctx.get_stream();
-    handle
-        .set_stream(&stream)
-        .expect("Failed to set stream");
+    handle.set_stream(&stream).expect("Failed to set stream");
 }
 
 #[test]
@@ -121,7 +118,8 @@ fn test_memory_stress() {
 
     for i in 0..100 {
         let size = (i + 1) * 1024;
-        let mem = HipDeviceMemory::allocate(size).expect(&format!("Failed to allocate buffer {}", i));
+        let mem =
+            HipDeviceMemory::allocate(size).expect(&format!("Failed to allocate buffer {}", i));
         buffers.push(mem);
     }
 

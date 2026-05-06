@@ -28,25 +28,25 @@
 //! - Template reuse: **97% overhead reduction** for multi-model
 //! - Combined: **Target 70-80% of MAX performance**
 
-pub mod compiler;
-pub mod passes;
-pub mod template;
-pub mod fusion;
 pub mod analysis;
-pub mod memory_planner;
-pub mod statistics;
+pub mod compiler;
 pub mod flop_counter;
+pub mod fusion;
+pub mod memory_planner;
+pub mod passes;
+pub mod statistics;
+pub mod template;
 
-pub use compiler::{GraphCompiler, CompilerConfig, OptimizationLevel};
-pub use template::{GraphTemplate, TemplateCache, TemplateRegistry};
-pub use passes::{OptimizationPass, PassManager};
-pub use fusion::{FusionPattern, FusionOpportunity};
-pub use memory_planner::{MemoryPlan, MemoryPlanner};
-pub use statistics::{
-    PassStatistics, FusionStatistics, CompilerStatistics,
-    GraphMetrics, BottleneckType, PatternStats,
-};
+pub use compiler::{CompilerConfig, GraphCompiler, OptimizationLevel};
 pub use flop_counter::{FlopCount, FlopCounter, GraphAnalysis};
+pub use fusion::{FusionOpportunity, FusionPattern};
+pub use memory_planner::{MemoryPlan, MemoryPlanner};
+pub use passes::{OptimizationPass, PassManager};
+pub use statistics::{
+    BottleneckType, CompilerStatistics, FusionStatistics, GraphMetrics, PassStatistics,
+    PatternStats,
+};
+pub use template::{GraphTemplate, TemplateCache, TemplateRegistry};
 
 use rullur_core::RullurError;
 
@@ -106,7 +106,8 @@ impl CompilationStats {
     /// Print a summary of compilation statistics
     pub fn print_summary(&self) {
         println!("Compilation Statistics:");
-        println!("  Operations: {} → {} ({:.1}% reduction)",
+        println!(
+            "  Operations: {} → {} ({:.1}% reduction)",
             self.ops_before,
             self.ops_after,
             self.reduction_ratio() * 100.0
@@ -114,26 +115,38 @@ impl CompilationStats {
         println!("  Removed: {}", self.ops_removed);
         println!("  Fused: {}", self.ops_fused);
         println!("  Constants folded: {}", self.constants_folded);
-        println!("  Compile time: {:.2} ms", self.compile_time_us as f64 / 1000.0);
-        println!("  Template cache: {}",
-            if self.template_cache_hit { "HIT ✓" } else { "MISS" }
+        println!(
+            "  Compile time: {:.2} ms",
+            self.compile_time_us as f64 / 1000.0
+        );
+        println!(
+            "  Template cache: {}",
+            if self.template_cache_hit {
+                "HIT ✓"
+            } else {
+                "MISS"
+            }
         );
 
         if let Some(ref plan) = self.memory_plan {
             println!("\nMemory Plan:");
-            println!("  Weights: {:.2} MB ({} tensors)",
+            println!(
+                "  Weights: {:.2} MB ({} tensors)",
                 plan.weight_memory_bytes as f64 / 1024.0 / 1024.0,
                 plan.weight_tensors.len()
             );
-            println!("  Peak Activations: {:.2} MB ({} tensors)",
+            println!(
+                "  Peak Activations: {:.2} MB ({} tensors)",
                 plan.peak_activation_bytes as f64 / 1024.0 / 1024.0,
                 plan.activation_tensors.len()
             );
-            println!("  KV Cache: {:.2} MB ({} tensors)",
+            println!(
+                "  KV Cache: {:.2} MB ({} tensors)",
                 plan.kv_cache_memory_bytes as f64 / 1024.0 / 1024.0,
                 plan.kv_cache_tensors.len()
             );
-            println!("  Total: {:.2} MB",
+            println!(
+                "  Total: {:.2} MB",
                 plan.total_memory_bytes() as f64 / 1024.0 / 1024.0
             );
             println!("  Memory reuse groups: {}", plan.reuse_groups.len());

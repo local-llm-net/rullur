@@ -1,6 +1,8 @@
 //! CUDA context and stream management
 
-use crate::ffi::{cublasCreate_v2, cublasDestroy_v2, cublasSetStream_v2, CublasHandleT, CudaStreamT};
+use crate::ffi::{
+    cublasCreate_v2, cublasDestroy_v2, cublasSetStream_v2, CublasHandleT, CudaStreamT,
+};
 use crate::{CudaError, CudaResult};
 use parking_lot::Mutex;
 use std::ptr;
@@ -20,7 +22,9 @@ impl CudaStream {
         unsafe {
             let result = crate::ffi::cudaStreamCreate(&mut stream);
             if result != crate::ffi::CUDA_SUCCESS {
-                return Err(CudaError::Runtime("Failed to create CUDA stream".to_string()));
+                return Err(CudaError::Runtime(
+                    "Failed to create CUDA stream".to_string(),
+                ));
             }
         }
 
@@ -56,7 +60,9 @@ impl CudaStream {
         unsafe {
             let result = crate::ffi::cudaStreamSynchronize(self.stream);
             if result != crate::ffi::CUDA_SUCCESS {
-                return Err(CudaError::Runtime("Stream synchronization failed".to_string()));
+                return Err(CudaError::Runtime(
+                    "Stream synchronization failed".to_string(),
+                ));
             }
         }
         Ok(())
@@ -89,7 +95,9 @@ impl CublasHandle {
         unsafe {
             let result = cublasCreate_v2(&mut handle);
             if result != crate::ffi::CUBLAS_STATUS_SUCCESS {
-                return Err(CudaError::Cublas("Failed to create cuBLAS handle".to_string()));
+                return Err(CudaError::Cublas(
+                    "Failed to create cuBLAS handle".to_string(),
+                ));
             }
         }
 
@@ -183,7 +191,9 @@ impl CudaContext {
         unsafe {
             let result = crate::ffi::cudaDeviceSynchronize();
             if result != crate::ffi::CUDA_SUCCESS {
-                return Err(CudaError::Runtime("Device synchronization failed".to_string()));
+                return Err(CudaError::Runtime(
+                    "Device synchronization failed".to_string(),
+                ));
             }
         }
         Ok(())

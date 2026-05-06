@@ -3,7 +3,7 @@
 //! Executes compute graphs with zero allocations during inference.
 //! All memory is pre-allocated based on the compiler's memory plan.
 
-use crate::memory_pool::{MemoryPoolManager, PoolType, BlockHandle};
+use crate::memory_pool::{BlockHandle, MemoryPoolManager, PoolType};
 use rullur_compiler::MemoryPlan;
 use rullur_core::{Result, RullurError, TensorId};
 use rullur_decomposer::graph::ComputeGraph;
@@ -203,10 +203,22 @@ impl ZeroAllocExecutor {
     pub fn print_stats(&self) {
         let stats = self.stats();
         println!("Zero-Allocation Executor Statistics:");
-        println!("  Total pre-allocated: {:.2} MB", stats.total_preallocated_bytes as f64 / 1024.0 / 1024.0);
-        println!("    Weights: {:.2} MB", stats.weight_bytes as f64 / 1024.0 / 1024.0);
-        println!("    Activations (peak): {:.2} MB", stats.activation_bytes as f64 / 1024.0 / 1024.0);
-        println!("    KV Cache: {:.2} MB", stats.kv_cache_bytes as f64 / 1024.0 / 1024.0);
+        println!(
+            "  Total pre-allocated: {:.2} MB",
+            stats.total_preallocated_bytes as f64 / 1024.0 / 1024.0
+        );
+        println!(
+            "    Weights: {:.2} MB",
+            stats.weight_bytes as f64 / 1024.0 / 1024.0
+        );
+        println!(
+            "    Activations (peak): {:.2} MB",
+            stats.activation_bytes as f64 / 1024.0 / 1024.0
+        );
+        println!(
+            "    KV Cache: {:.2} MB",
+            stats.kv_cache_bytes as f64 / 1024.0 / 1024.0
+        );
         println!("  Tensors: {}", stats.num_tensors);
         println!("  Memory reuse groups: {}", stats.num_reuse_groups);
         println!("  Inference runs: {}", stats.inference_count);
@@ -231,7 +243,7 @@ pub struct ZeroAllocStats {
 mod tests {
     use super::*;
     use rullur_compiler::MemoryPlanner;
-    use rullur_core::{TensorShape, DataType, TensorLayout};
+    use rullur_core::{DataType, TensorLayout, TensorShape};
 
     #[test]
     fn test_zero_alloc_executor_creation() {
@@ -281,7 +293,10 @@ mod tests {
 
         // Pool allocation should not have changed
         let allocated_after = pool_manager.total_allocated();
-        assert_eq!(allocated_before, allocated_after, "Inference should not allocate!");
+        assert_eq!(
+            allocated_before, allocated_after,
+            "Inference should not allocate!"
+        );
 
         let stats = executor.stats();
         assert_eq!(stats.inference_count, 1);
@@ -304,7 +319,7 @@ mod tests {
             tensor_lifetimes: HashMap::new(),
             reuse_groups: vec![
                 vec![t1, t2], // These two can share memory
-                // t3 needs its own memory
+                              // t3 needs its own memory
             ],
         };
 

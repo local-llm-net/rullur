@@ -6,13 +6,16 @@
 //! - Memory usage
 //! - File size overhead
 
-use criterion::{black_box, criterion_group, criterion_main, Criterion, BenchmarkId};
-use rullur_format::{RullurWriter, RullurMetadata, DataType};
-use rullur_model_loader::{ModelWeights, ModelMetadata, ModelArchitecture};
+use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
+use rullur_format::{DataType, RullurMetadata, RullurWriter};
+use rullur_model_loader::{ModelArchitecture, ModelMetadata, ModelWeights};
 use tempfile::NamedTempFile;
 
 /// Create a test model with varying sizes
-fn create_test_model(num_tensors: usize, tensor_size: usize) -> (tempfile::TempPath, ModelMetadata) {
+fn create_test_model(
+    num_tensors: usize,
+    tensor_size: usize,
+) -> (tempfile::TempPath, ModelMetadata) {
     let safetensors_file = NamedTempFile::new().unwrap();
 
     // Create SafeTensors file
@@ -35,8 +38,10 @@ fn create_test_model(num_tensors: usize, tensor_size: usize) -> (tempfile::TempP
         current_offset += tensor_size as u64;
     }
 
-    let json = format!(r#"{{{{"__metadata__":{{"format":"pt"}},"{}"}}}}"#,
-        tensor_metadata.join(","));
+    let json = format!(
+        r#"{{{{"__metadata__":{{"format":"pt"}},"{}"}}}}"#,
+        tensor_metadata.join(",")
+    );
 
     file.write_all(&(json.len() as u64).to_le_bytes()).unwrap();
     file.write_all(json.as_bytes()).unwrap();
@@ -71,7 +76,10 @@ fn create_test_model(num_tensors: usize, tensor_size: usize) -> (tempfile::TempP
 }
 
 /// Convert SafeTensors to .rullur
-fn create_rullur_from_safetensors(safetensors_path: &std::path::Path, num_tensors: usize) -> tempfile::TempPath {
+fn create_rullur_from_safetensors(
+    safetensors_path: &std::path::Path,
+    num_tensors: usize,
+) -> tempfile::TempPath {
     let rullur_file = NamedTempFile::new().unwrap();
     let rullur_path = rullur_file.path();
 
@@ -103,7 +111,9 @@ fn create_rullur_from_safetensors(safetensors_path: &std::path::Path, num_tensor
     let st = SafeTensors::deserialize(&buffer).unwrap();
 
     for (name, tensor) in st.tensors() {
-        writer.add_tensor(&name, tensor.data(), &[1024], DataType::F32).unwrap();
+        writer
+            .add_tensor(&name, tensor.data(), &[1024], DataType::F32)
+            .unwrap();
     }
 
     writer.finalize().unwrap();
@@ -129,7 +139,8 @@ fn bench_cold_load(c: &mut Criterion) {
                 b.iter(|| {
                     // Drop file cache simulation (not perfect but helps)
                     std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
-                    let _weights = ModelWeights::from_safetensors(safetensors_path, metadata.clone()).unwrap();
+                    let _weights =
+                        ModelWeights::from_safetensors(safetensors_path, metadata.clone()).unwrap();
                     black_box(_weights);
                 });
             },
@@ -141,7 +152,8 @@ fn bench_cold_load(c: &mut Criterion) {
             |b, _| {
                 b.iter(|| {
                     std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
-                    let _weights = ModelWeights::from_rullur_mmap(rullur_path, metadata.clone()).unwrap();
+                    let _weights =
+                        ModelWeights::from_rullur_mmap(rullur_path, metadata.clone()).unwrap();
                     black_box(_weights);
                 });
             },
@@ -170,7 +182,8 @@ fn bench_warm_load(c: &mut Criterion) {
             &num_tensors,
             |b, _| {
                 b.iter(|| {
-                    let _weights = ModelWeights::from_safetensors(safetensors_path, metadata.clone()).unwrap();
+                    let _weights =
+                        ModelWeights::from_safetensors(safetensors_path, metadata.clone()).unwrap();
                     black_box(_weights);
                 });
             },
@@ -181,7 +194,8 @@ fn bench_warm_load(c: &mut Criterion) {
             &num_tensors,
             |b, _| {
                 b.iter(|| {
-                    let _weights = ModelWeights::from_rullur(rullur_path, metadata.clone()).unwrap();
+                    let _weights =
+                        ModelWeights::from_rullur(rullur_path, metadata.clone()).unwrap();
                     black_box(_weights);
                 });
             },
@@ -192,7 +206,8 @@ fn bench_warm_load(c: &mut Criterion) {
             &num_tensors,
             |b, _| {
                 b.iter(|| {
-                    let _weights = ModelWeights::from_rullur_mmap(rullur_path, metadata.clone()).unwrap();
+                    let _weights =
+                        ModelWeights::from_rullur_mmap(rullur_path, metadata.clone()).unwrap();
                     black_box(_weights);
                 });
             },
@@ -248,8 +263,10 @@ fn bench_file_size(c: &mut Criterion) {
 
         let overhead = ((rullur_size as f64 / st_size as f64) - 1.0) * 100.0;
 
-        println!("\nTensors: {}, SafeTensors: {} bytes, .rullur: {} bytes, Overhead: {:.2}%",
-            num_tensors, st_size, rullur_size, overhead);
+        println!(
+            "\nTensors: {}, SafeTensors: {} bytes, .rullur: {} bytes, Overhead: {:.2}%",
+            num_tensors, st_size, rullur_size, overhead
+        );
     }
 
     group.finish();

@@ -6,8 +6,8 @@
 
 #![cfg(test)]
 
-use rullur_cuda::{CudaBuffer, CudaContext, FlashAttention, FlashAttentionConfig};
 use rullur_core::DataType;
+use rullur_cuda::{CudaBuffer, CudaContext, FlashAttention, FlashAttentionConfig};
 
 #[test]
 #[ignore] // Only run when CUDA is available
@@ -75,8 +75,10 @@ fn test_flash_attention_forward_fp32() {
         assert!(val.is_finite(), "Output contains non-finite value: {}", val);
     }
 
-    println!("Flash Attention test passed! Output shape: [{}, {}, {}, {}]",
-             batch_size, num_heads, seq_len, head_dim);
+    println!(
+        "Flash Attention test passed! Output shape: [{}, {}, {}, {}]",
+        batch_size, num_heads, seq_len, head_dim
+    );
 }
 
 #[test]
@@ -160,9 +162,15 @@ fn test_flash_attention_multiple_batches() {
     let mut output_buf: CudaBuffer<f32> = CudaBuffer::new(total_size).unwrap();
 
     // Random-ish data
-    let query_host: Vec<f32> = (0..total_size).map(|i| ((i * 7 + 13) % 100) as f32 / 100.0).collect();
-    let key_host: Vec<f32> = (0..total_size).map(|i| ((i * 11 + 17) % 100) as f32 / 100.0).collect();
-    let value_host: Vec<f32> = (0..total_size).map(|i| ((i * 13 + 19) % 100) as f32 / 100.0).collect();
+    let query_host: Vec<f32> = (0..total_size)
+        .map(|i| ((i * 7 + 13) % 100) as f32 / 100.0)
+        .collect();
+    let key_host: Vec<f32> = (0..total_size)
+        .map(|i| ((i * 11 + 17) % 100) as f32 / 100.0)
+        .collect();
+    let value_host: Vec<f32> = (0..total_size)
+        .map(|i| ((i * 13 + 19) % 100) as f32 / 100.0)
+        .collect();
 
     query_buf.copy_from_host(&query_host).unwrap();
     key_buf.copy_from_host(&key_host).unwrap();
@@ -198,5 +206,8 @@ fn test_flash_attention_multiple_batches() {
 
     assert!(output_host.iter().all(|x| x.is_finite()));
 
-    println!("Multi-batch attention test passed! Batch size: {}", batch_size);
+    println!(
+        "Multi-batch attention test passed! Batch size: {}",
+        batch_size
+    );
 }

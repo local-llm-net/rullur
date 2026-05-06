@@ -140,26 +140,46 @@ fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::Download { model_id, output, list } => {
-            commands::download::run(model_id, output, list)
-        }
-        Commands::Run { model, prompt, max_tokens, temperature, top_p, verbose } => {
-            commands::run::run(model, prompt, max_tokens, temperature, top_p, verbose)
-        }
-        Commands::Convert { input, output, quantize, verbose } => {
-            commands::convert::run(input, output, quantize, verbose)
-        }
-        Commands::Info { file } => {
-            commands::info::run(file)
-        }
-        Commands::Validate { file } => {
-            commands::validate::run(file)
-        }
-        Commands::Benchmark { file, iterations } => {
-            commands::benchmark::run(file, iterations)
-        }
-        Commands::Serve { host, port, backend, config, log_level, model, no_cors, allow_placeholder } => {
-            commands::serve::run(host, port, backend, config, log_level, model, no_cors, allow_placeholder)
-        }
+        Commands::Download {
+            model_id,
+            output,
+            list,
+        } => commands::download::run(model_id, output, list),
+        Commands::Run {
+            model,
+            prompt,
+            max_tokens,
+            temperature,
+            top_p,
+            verbose,
+        } => commands::run::run(model, prompt, max_tokens, temperature, top_p, verbose),
+        Commands::Convert {
+            input,
+            output,
+            quantize,
+            verbose,
+        } => commands::convert::run(input, output, quantize, verbose),
+        Commands::Info { file } => commands::info::run(file),
+        Commands::Validate { file } => commands::validate::run(file),
+        Commands::Benchmark { file, iterations } => commands::benchmark::run(file, iterations),
+        Commands::Serve {
+            host,
+            port,
+            backend,
+            config,
+            log_level,
+            model,
+            no_cors,
+            allow_placeholder,
+        } => commands::serve::run(
+            host,
+            port,
+            backend,
+            config,
+            log_level,
+            model,
+            no_cors,
+            allow_placeholder,
+        ),
     }
 }

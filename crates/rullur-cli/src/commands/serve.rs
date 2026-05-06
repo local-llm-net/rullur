@@ -3,8 +3,8 @@
 //! Reuses the rullur-api crate to provide an OpenAI/vLLM compatible HTTP API.
 
 use rullur_api::{
-    ApiServer, BackendSelection, ModelConfig, ModelLoader,
     server::{ApiServerConfig, SecurityConfig},
+    ApiServer, BackendSelection, ModelConfig, ModelLoader,
 };
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -22,7 +22,17 @@ pub fn run(
     // Build a tokio runtime for the server
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async move {
-        run_server(host, port, backend, config, log_level, model, no_cors, allow_placeholder).await
+        run_server(
+            host,
+            port,
+            backend,
+            config,
+            log_level,
+            model,
+            no_cors,
+            allow_placeholder,
+        )
+        .await
     })
 }
 
@@ -40,8 +50,9 @@ async fn run_server(
     let log_level_filter = log_level.parse().unwrap_or(tracing::Level::INFO);
     tracing_subscriber::registry()
         .with(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| format!("rullur_api={},tower_http=debug", log_level_filter).into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                format!("rullur_api={},tower_http=debug", log_level_filter).into()
+            }),
         )
         .with(tracing_subscriber::fmt::layer())
         .init();
@@ -58,7 +69,9 @@ async fn run_server(
         let loader = ModelLoader::new(model_config.clone());
 
         // Load the model
-        let engine = loader.load().await
+        let engine = loader
+            .load()
+            .await
             .map_err(|e| anyhow::anyhow!("Failed to load model: {}", e))?;
 
         // Build server config from model config
@@ -75,7 +88,9 @@ async fn run_server(
 
         // Create server with loaded engine
         let server = ApiServer::with_engine(server_config, engine);
-        server.run().await
+        server
+            .run()
+            .await
             .map_err(|e| anyhow::anyhow!("Server error: {}", e))?;
     } else {
         if !allow_placeholder {
@@ -116,7 +131,9 @@ async fn run_server(
         // Create and run server in placeholder mode
         let server = ApiServer::new(server_config)
             .map_err(|e| anyhow::anyhow!("Failed to create server: {}", e))?;
-        server.run().await
+        server
+            .run()
+            .await
             .map_err(|e| anyhow::anyhow!("Server error: {}", e))?;
     }
 

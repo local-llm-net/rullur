@@ -34,7 +34,7 @@ pub struct ChatGLMLayerWeightNames {
     pub qkv_proj: String, // Fused QKV
     pub o_proj: String,
     pub post_attn_layernorm: String,
-    pub mlp_gate_proj: String,  // For GLU variants
+    pub mlp_gate_proj: String, // For GLU variants
     pub mlp_up_proj: String,
     pub mlp_down_proj: String,
 }

@@ -1,7 +1,7 @@
-use criterion::{black_box, criterion_group, criterion_main, Criterion, BenchmarkId};
+use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use ndarray::Array2;
-use rullur_cpu::simd::{gemm::gemm_f32, gemm::rmsnorm_f32};
 use rullur_cpu::simd::fallback::{gemm_f32_scalar, rmsnorm_f32_scalar};
+use rullur_cpu::simd::{gemm::gemm_f32, gemm::rmsnorm_f32};
 
 /// Benchmark GEMM at different matrix sizes
 fn bench_gemm_sizes(c: &mut Criterion) {
@@ -10,7 +10,9 @@ fn bench_gemm_sizes(c: &mut Criterion) {
     for size in [32, 64, 128, 256, 512, 1024].iter() {
         // Create test matrices
         let a = Array2::from_shape_fn((*size, *size), |(i, j)| (i + j) as f32 / 100.0);
-        let b = Array2::from_shape_fn((*size, *size), |(i, j)| (i as i32 - j as i32) as f32 / 100.0);
+        let b = Array2::from_shape_fn((*size, *size), |(i, j)| {
+            (i as i32 - j as i32) as f32 / 100.0
+        });
 
         // Benchmark SIMD version
         group.bench_with_input(BenchmarkId::new("simd", size), size, |bencher, _| {
@@ -86,18 +88,22 @@ fn bench_rmsnorm_sizes(c: &mut Criterion) {
         let x = Array2::from_shape_fn((*batch, *features), |(i, j)| (i + j) as f32 / 100.0);
 
         // Benchmark SIMD version
-        group.bench_with_input(BenchmarkId::new("simd", &size_label), &size_label, |bencher, _| {
-            bencher.iter(|| {
-                rmsnorm_f32(black_box(x.view()), black_box(1e-6))
-            });
-        });
+        group.bench_with_input(
+            BenchmarkId::new("simd", &size_label),
+            &size_label,
+            |bencher, _| {
+                bencher.iter(|| rmsnorm_f32(black_box(x.view()), black_box(1e-6)));
+            },
+        );
 
         // Benchmark scalar version
-        group.bench_with_input(BenchmarkId::new("scalar", &size_label), &size_label, |bencher, _| {
-            bencher.iter(|| {
-                rmsnorm_f32_scalar(black_box(x.view()), black_box(1e-6))
-            });
-        });
+        group.bench_with_input(
+            BenchmarkId::new("scalar", &size_label),
+            &size_label,
+            |bencher, _| {
+                bencher.iter(|| rmsnorm_f32_scalar(black_box(x.view()), black_box(1e-6)));
+            },
+        );
     }
 
     group.finish();
@@ -116,28 +122,36 @@ fn bench_llm_workload(c: &mut Criterion) {
         let label = format!("batch_seq_{}", batch_seq);
 
         let a = Array2::from_shape_fn((*batch_seq, d_model), |(i, j)| (i + j) as f32 / 1000.0);
-        let b = Array2::from_shape_fn((d_model, d_model), |(i, j)| (i as i32 - j as i32) as f32 / 1000.0);
-
-        group.bench_with_input(BenchmarkId::new("gemm_simd", &label), &label, |bencher, _| {
-            bencher.iter(|| {
-                let mut c = Array2::zeros((*batch_seq, d_model));
-                gemm_f32(
-                    black_box(a.view()),
-                    black_box(b.view()),
-                    black_box(c.view_mut()),
-                    black_box(1.0),
-                    black_box(0.0),
-                );
-                c
-            });
+        let b = Array2::from_shape_fn((d_model, d_model), |(i, j)| {
+            (i as i32 - j as i32) as f32 / 1000.0
         });
+
+        group.bench_with_input(
+            BenchmarkId::new("gemm_simd", &label),
+            &label,
+            |bencher, _| {
+                bencher.iter(|| {
+                    let mut c = Array2::zeros((*batch_seq, d_model));
+                    gemm_f32(
+                        black_box(a.view()),
+                        black_box(b.view()),
+                        black_box(c.view_mut()),
+                        black_box(1.0),
+                        black_box(0.0),
+                    );
+                    c
+                });
+            },
+        );
 
         // Also benchmark RMSNorm for typical layer norm operations
-        group.bench_with_input(BenchmarkId::new("rmsnorm_simd", &label), &label, |bencher, _| {
-            bencher.iter(|| {
-                rmsnorm_f32(black_box(a.view()), black_box(1e-6))
-            });
-        });
+        group.bench_with_input(
+            BenchmarkId::new("rmsnorm_simd", &label),
+            &label,
+            |bencher, _| {
+                bencher.iter(|| rmsnorm_f32(black_box(a.view()), black_box(1e-6)));
+            },
+        );
     }
 
     group.finish();
@@ -149,9 +163,9 @@ fn bench_gemm_non_square(c: &mut Criterion) {
 
     // Typical shapes: (batch, d_model) @ (d_model, 4 * d_model) for FFN expansion
     let shapes = [
-        (32, 4096, 16384),   // Batch 32, expand 4x
-        (64, 2048, 8192),    // Batch 64, expand 4x
-        (128, 1024, 4096),   // Batch 128, expand 4x
+        (32, 4096, 16384), // Batch 32, expand 4x
+        (64, 2048, 8192),  // Batch 64, expand 4x
+        (128, 1024, 4096), // Batch 128, expand 4x
     ];
 
     for (m, k, n) in shapes.iter() {

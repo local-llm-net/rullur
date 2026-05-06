@@ -138,9 +138,7 @@ impl HipContext {
             match hipGetDeviceCount(&mut device_count) {
                 HipError::Success => {
                     if device_count == 0 {
-                        return Err(RullurError::Backend(
-                            "No AMD GPU devices found".to_string(),
-                        ));
+                        return Err(RullurError::Backend("No AMD GPU devices found".to_string()));
                     }
                 }
                 err => {

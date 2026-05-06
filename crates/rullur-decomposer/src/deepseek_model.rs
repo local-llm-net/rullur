@@ -173,14 +173,13 @@ impl DeepSeekModel {
         let q_a_proj = builder.alloc_tensor(q_a_proj_shape);
 
         // q_b_proj: [q_lora_rank, num_heads * head_dim]
-        let q_b_proj_shape = TensorShape::new(vec![q_lora_rank, num_heads * head_dim], DataType::F32);
+        let q_b_proj_shape =
+            TensorShape::new(vec![q_lora_rank, num_heads * head_dim], DataType::F32);
         let q_b_proj = builder.alloc_tensor(q_b_proj_shape);
 
         // kv_a_proj: [hidden, kv_lora_rank + rope_head_dim]
-        let kv_a_proj_shape = TensorShape::new(
-            vec![hidden, kv_lora_rank + rope_head_dim],
-            DataType::F32,
-        );
+        let kv_a_proj_shape =
+            TensorShape::new(vec![hidden, kv_lora_rank + rope_head_dim], DataType::F32);
         let kv_a_proj = builder.alloc_tensor(kv_a_proj_shape);
 
         // kv_b_proj: [kv_lora_rank, num_heads * (head_dim - rope_head_dim) * 2]

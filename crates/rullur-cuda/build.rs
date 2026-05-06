@@ -18,7 +18,10 @@ fn main() {
     println!("cargo:warning=Found CUDA at: {}", cuda_path.display());
 
     // Add CUDA library path
-    println!("cargo:rustc-link-search=native={}/lib64", cuda_path.display());
+    println!(
+        "cargo:rustc-link-search=native={}/lib64",
+        cuda_path.display()
+    );
     println!("cargo:rustc-link-lib=cudart");
     println!("cargo:rustc-link-lib=cublas");
     println!("cargo:rustc-link-lib=cublasLt");
@@ -161,11 +164,7 @@ fn compile_cuda_file(nvcc: &PathBuf, source: &str, output: &PathBuf, flags: &[St
     println!("cargo:warning=Compiling {}", source);
 
     let mut cmd = std::process::Command::new(nvcc);
-    cmd.arg("-c")
-        .arg(source)
-        .arg("-o")
-        .arg(output)
-        .args(flags);
+    cmd.arg("-c").arg(source).arg("-o").arg(output).args(flags);
 
     let status = cmd.status().expect("Failed to run nvcc");
 
@@ -228,10 +227,10 @@ fn detect_gpu_arch() -> String {
     // Common defaults by priority
     // A100 (sm_80), V100 (sm_70), T4 (sm_75), RTX 3090 (sm_86)
     let default_archs = [
-        "sm_80",  // A100 (most common in cloud)
-        "sm_86",  // RTX 3090, A6000
-        "sm_75",  // T4, RTX 2080
-        "sm_70",  // V100
+        "sm_80", // A100 (most common in cloud)
+        "sm_86", // RTX 3090, A6000
+        "sm_75", // T4, RTX 2080
+        "sm_70", // V100
     ];
 
     // For now, default to sm_80 (A100) which is most common in cloud deployments

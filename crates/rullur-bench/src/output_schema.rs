@@ -327,13 +327,11 @@ impl ServingBenchmarkRunner {
     ///
     /// Requires the `serving` feature and a running rullur server.
     #[cfg(feature = "serving")]
-    pub async fn run_scenario(
-        &self,
-        config: &ScenarioConfig,
-    ) -> Result<ScenarioResult, String> {
-        let prompt = config.prompt.clone().unwrap_or_else(|| {
-            generate_synthetic_prompt(config.input_tokens)
-        });
+    pub async fn run_scenario(&self, config: &ScenarioConfig) -> Result<ScenarioResult, String> {
+        let prompt = config
+            .prompt
+            .clone()
+            .unwrap_or_else(|| generate_synthetic_prompt(config.input_tokens));
         let total_requests = self.warmup_requests + self.measured_requests;
         let mut all_timings: Vec<RequestTiming> = Vec::with_capacity(self.measured_requests);
         let mut successful = 0usize;
@@ -344,7 +342,10 @@ impl ServingBenchmarkRunner {
         for i in 0..total_requests {
             let is_warmup = i < self.warmup_requests;
 
-            match self.run_streaming_request(&config.model, &prompt, config.output_tokens).await {
+            match self
+                .run_streaming_request(&config.model, &prompt, config.output_tokens)
+                .await
+            {
                 Ok(timing) => {
                     if !is_warmup {
                         all_timings.push(timing);
@@ -364,9 +365,14 @@ impl ServingBenchmarkRunner {
         // Also run a non-streaming request to measure e2e latency
         // (streaming e2e is already captured, but this gives us the
         // non-streaming path measurement)
-        let non_stream_timings = self.run_non_streaming_batch(
-            &config.model, &prompt, config.output_tokens, self.measured_requests,
-        ).await;
+        let non_stream_timings = self
+            .run_non_streaming_batch(
+                &config.model,
+                &prompt,
+                config.output_tokens,
+                self.measured_requests,
+            )
+            .await;
 
         // Merge non-streaming e2e latencies if available
         let e2e_latencies: Vec<f64> = if !non_stream_timings.is_empty() {
@@ -523,7 +529,8 @@ impl ServingBenchmarkRunner {
 
         let end_time = std::time::Instant::now();
 
-        let first_token = first_token_time.ok_or_else(|| "no tokens received in stream".to_string())?;
+        let first_token =
+            first_token_time.ok_or_else(|| "no tokens received in stream".to_string())?;
         let ttft_ms = first_token.duration_since(request_start).as_secs_f64() * 1000.0;
         let e2e_ms = end_time.duration_since(request_start).as_secs_f64() * 1000.0;
 
@@ -661,7 +668,9 @@ fn percentile_from_sorted(sorted: &[f64], p: f64) -> f64 {
     // Nearest-rank method: rank = (p/100) * (n + 1), clamped to [1, n]
     let rank = (p / 100.0) * (n + 1.0);
     let rank = rank.clamp(1.0, n);
-    let lower = (rank.floor() as usize).saturating_sub(1).min(sorted.len() - 2);
+    let lower = (rank.floor() as usize)
+        .saturating_sub(1)
+        .min(sorted.len() - 2);
     let upper = lower + 1;
     let frac = rank - rank.floor();
     sorted[lower] * (1.0 - frac) + sorted[upper] * frac
@@ -692,9 +701,21 @@ mod tests {
             concurrent_requests: 1,
             successful_requests: 100,
             failed_requests: 0,
-            ttft: LatencyPercentiles { p50_ms: 50.0, p95_ms: 75.0, p99_ms: 100.0 },
-            tpot: LatencyPercentiles { p50_ms: 15.0, p95_ms: 20.0, p99_ms: 25.0 },
-            e2e_latency: LatencyPercentiles { p50_ms: 530.0, p95_ms: 675.0, p99_ms: 900.0 },
+            ttft: LatencyPercentiles {
+                p50_ms: 50.0,
+                p95_ms: 75.0,
+                p99_ms: 100.0,
+            },
+            tpot: LatencyPercentiles {
+                p50_ms: 15.0,
+                p95_ms: 20.0,
+                p99_ms: 25.0,
+            },
+            e2e_latency: LatencyPercentiles {
+                p50_ms: 530.0,
+                p95_ms: 675.0,
+                p99_ms: 900.0,
+            },
             requests_per_second: 1.8,
             input_tokens_per_second: 230.4,
             output_tokens_per_second: 57.6,
@@ -707,7 +728,10 @@ mod tests {
         let roundtripped = ServingBenchmarkOutput::from_json(&json).unwrap();
 
         assert_eq!(roundtripped.metadata.git_hash, "abc1234");
-        assert_eq!(roundtripped.metadata.hardware_lane, HardwareLane::DatacenterA100H100);
+        assert_eq!(
+            roundtripped.metadata.hardware_lane,
+            HardwareLane::DatacenterA100H100
+        );
         assert_eq!(roundtripped.scenarios.len(), 1);
         assert_eq!(roundtripped.scenarios[0].scenario_name, "128_in_32_out");
         assert_eq!(roundtripped.scenarios[0].ttft.p50_ms, 50.0);

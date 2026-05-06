@@ -2,7 +2,7 @@
 //!
 //! Run with: cargo bench --package rullur-bench --bench multi_model
 
-use criterion::{black_box, criterion_group, criterion_main, Criterion, BenchmarkId};
+use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use rullur_bench::{BenchmarkConfig, BenchmarkSuite};
 
 fn benchmark_multi_model(c: &mut Criterion) {
@@ -26,7 +26,9 @@ fn benchmark_multi_model(c: &mut Criterion) {
             &(config.clone(), num_models),
             |b, (cfg, n)| {
                 b.iter(|| {
-                    let result = suite.multi_model.benchmark_n_models(black_box(cfg), black_box(*n));
+                    let result = suite
+                        .multi_model
+                        .benchmark_n_models(black_box(cfg), black_box(*n));
                     black_box(result)
                 });
             },
@@ -36,7 +38,9 @@ fn benchmark_multi_model(c: &mut Criterion) {
     // Model switching overhead
     group.bench_function("switching_overhead", |b| {
         b.iter(|| {
-            let result = suite.multi_model.benchmark_switching_overhead(black_box(&config));
+            let result = suite
+                .multi_model
+                .benchmark_switching_overhead(black_box(&config));
             black_box(result)
         });
     });
@@ -48,7 +52,9 @@ fn benchmark_multi_model(c: &mut Criterion) {
             &(config.clone(), num_models),
             |b, (cfg, n)| {
                 b.iter(|| {
-                    let result = suite.multi_model.benchmark_memory_sharing(black_box(cfg), black_box(*n));
+                    let result = suite
+                        .multi_model
+                        .benchmark_memory_sharing(black_box(cfg), black_box(*n));
                     black_box(result)
                 });
             },

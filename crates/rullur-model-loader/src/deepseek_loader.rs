@@ -38,11 +38,11 @@ pub struct DeepSeekLayerWeightNames {
     pub attn_norm: String,
 
     // MLA attention weights
-    pub q_a_proj: String,      // Query down-projection [hidden, kv_lora_rank]
-    pub q_b_proj: String,      // Query up-projection [num_heads * head_dim, kv_lora_rank]
-    pub kv_a_proj: String,     // KV compression [kv_lora_rank, hidden]
-    pub kv_b_proj: String,     // KV decompression [num_kv_heads * head_dim * 2, kv_lora_rank]
-    pub o_proj: String,        // Output projection
+    pub q_a_proj: String,  // Query down-projection [hidden, kv_lora_rank]
+    pub q_b_proj: String,  // Query up-projection [num_heads * head_dim, kv_lora_rank]
+    pub kv_a_proj: String, // KV compression [kv_lora_rank, hidden]
+    pub kv_b_proj: String, // KV decompression [num_kv_heads * head_dim * 2, kv_lora_rank]
+    pub o_proj: String,    // Output projection
 
     // Post-attention normalization
     pub mlp_norm: String,
@@ -92,56 +92,57 @@ impl DeepSeekWeightNames {
         for layer_idx in 0..num_layers {
             let is_moe_layer = layer_idx >= first_moe_layer;
 
-            let (router, shared_experts, experts, dense_gate, dense_up, dense_down) = if is_moe_layer {
-                // MoE layer
-                let router = Some(format!("model.layers.{}.mlp.gate.weight", layer_idx));
+            let (router, shared_experts, experts, dense_gate, dense_up, dense_down) =
+                if is_moe_layer {
+                    // MoE layer
+                    let router = Some(format!("model.layers.{}.mlp.gate.weight", layer_idx));
 
-                let shared = if num_shared_experts > 0 {
-                    Some(DeepSeekExpertWeightNames {
-                        gate_proj: format!(
-                            "model.layers.{}.mlp.shared_experts.gate_proj.weight",
-                            layer_idx
-                        ),
-                        up_proj: format!(
-                            "model.layers.{}.mlp.shared_experts.up_proj.weight",
-                            layer_idx
-                        ),
-                        down_proj: format!(
-                            "model.layers.{}.mlp.shared_experts.down_proj.weight",
-                            layer_idx
-                        ),
-                    })
+                    let shared = if num_shared_experts > 0 {
+                        Some(DeepSeekExpertWeightNames {
+                            gate_proj: format!(
+                                "model.layers.{}.mlp.shared_experts.gate_proj.weight",
+                                layer_idx
+                            ),
+                            up_proj: format!(
+                                "model.layers.{}.mlp.shared_experts.up_proj.weight",
+                                layer_idx
+                            ),
+                            down_proj: format!(
+                                "model.layers.{}.mlp.shared_experts.down_proj.weight",
+                                layer_idx
+                            ),
+                        })
+                    } else {
+                        None
+                    };
+
+                    let mut expert_weights = Vec::with_capacity(num_experts);
+                    for expert_idx in 0..num_experts {
+                        expert_weights.push(DeepSeekExpertWeightNames {
+                            gate_proj: format!(
+                                "model.layers.{}.mlp.experts.{}.gate_proj.weight",
+                                layer_idx, expert_idx
+                            ),
+                            up_proj: format!(
+                                "model.layers.{}.mlp.experts.{}.up_proj.weight",
+                                layer_idx, expert_idx
+                            ),
+                            down_proj: format!(
+                                "model.layers.{}.mlp.experts.{}.down_proj.weight",
+                                layer_idx, expert_idx
+                            ),
+                        });
+                    }
+
+                    (router, shared, expert_weights, None, None, None)
                 } else {
-                    None
+                    // Dense layer
+                    let gate = Some(format!("model.layers.{}.mlp.gate_proj.weight", layer_idx));
+                    let up = Some(format!("model.layers.{}.mlp.up_proj.weight", layer_idx));
+                    let down = Some(format!("model.layers.{}.mlp.down_proj.weight", layer_idx));
+
+                    (None, None, Vec::new(), gate, up, down)
                 };
-
-                let mut expert_weights = Vec::with_capacity(num_experts);
-                for expert_idx in 0..num_experts {
-                    expert_weights.push(DeepSeekExpertWeightNames {
-                        gate_proj: format!(
-                            "model.layers.{}.mlp.experts.{}.gate_proj.weight",
-                            layer_idx, expert_idx
-                        ),
-                        up_proj: format!(
-                            "model.layers.{}.mlp.experts.{}.up_proj.weight",
-                            layer_idx, expert_idx
-                        ),
-                        down_proj: format!(
-                            "model.layers.{}.mlp.experts.{}.down_proj.weight",
-                            layer_idx, expert_idx
-                        ),
-                    });
-                }
-
-                (router, shared, expert_weights, None, None, None)
-            } else {
-                // Dense layer
-                let gate = Some(format!("model.layers.{}.mlp.gate_proj.weight", layer_idx));
-                let up = Some(format!("model.layers.{}.mlp.up_proj.weight", layer_idx));
-                let down = Some(format!("model.layers.{}.mlp.down_proj.weight", layer_idx));
-
-                (None, None, Vec::new(), gate, up, down)
-            };
 
             layers.push(DeepSeekLayerWeightNames {
                 attn_norm: format!("model.layers.{}.input_layernorm.weight", layer_idx),
@@ -153,10 +154,7 @@ impl DeepSeekWeightNames {
                 ),
                 kv_b_proj: format!("model.layers.{}.self_attn.kv_b_proj.weight", layer_idx),
                 o_proj: format!("model.layers.{}.self_attn.o_proj.weight", layer_idx),
-                mlp_norm: format!(
-                    "model.layers.{}.post_attention_layernorm.weight",
-                    layer_idx
-                ),
+                mlp_norm: format!("model.layers.{}.post_attention_layernorm.weight", layer_idx),
                 router,
                 shared_experts,
                 experts,
@@ -178,30 +176,30 @@ impl DeepSeekWeightNames {
     /// Smaller version for testing
     pub fn deepseek_v2_lite() -> Self {
         Self::new(
-            27,   // num_layers
-            64,   // num_experts
-            2,    // num_shared_experts
-            1,    // first_moe_layer (layer 0 is dense)
+            27, // num_layers
+            64, // num_experts
+            2,  // num_shared_experts
+            1,  // first_moe_layer (layer 0 is dense)
         )
     }
 
     /// Create weight names for DeepSeek-V2 (21B active, 236B total)
     pub fn deepseek_v2() -> Self {
         Self::new(
-            60,   // num_layers
-            160,  // num_experts
-            2,    // num_shared_experts
-            1,    // first_moe_layer
+            60,  // num_layers
+            160, // num_experts
+            2,   // num_shared_experts
+            1,   // first_moe_layer
         )
     }
 
     /// Create weight names for DeepSeek-V3 (37B active, 671B total)
     pub fn deepseek_v3() -> Self {
         Self::new(
-            61,   // num_layers
-            256,  // num_experts
-            1,    // num_shared_experts
-            1,    // first_moe_layer
+            61,  // num_layers
+            256, // num_experts
+            1,   // num_shared_experts
+            1,   // first_moe_layer
         )
     }
 
@@ -334,9 +332,9 @@ mod tests {
 
         assert!(!names.is_moe_layer(0)); // Dense
         assert!(!names.is_moe_layer(1)); // Dense
-        assert!(names.is_moe_layer(2));  // MoE
-        assert!(names.is_moe_layer(3));  // MoE
-        assert!(names.is_moe_layer(4));  // MoE
+        assert!(names.is_moe_layer(2)); // MoE
+        assert!(names.is_moe_layer(3)); // MoE
+        assert!(names.is_moe_layer(4)); // MoE
     }
 
     #[test]

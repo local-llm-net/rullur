@@ -8,52 +8,28 @@ use crate::errors::{ApiError, ApiResult};
 use rullur_core::{Backend, DataType, TensorId, TensorShape};
 use rullur_cpu::CpuBackend;
 use rullur_decomposer::{
-    ComputeGraph, GraphBuilder,
-    LlamaModel, LlamaModelWeights,
-    MistralModel, QwenModel, GemmaModel, PhiModel, MixtralModel, DeepSeekModel,
-    Qwen25Model, Qwen25ModelWeights,
-    Llama4Model, Llama4ModelWeights,
-    Phi4Model, Phi4ModelWeights,
-    Gemma2Model, Gemma2ModelWeights,
-    E5MistralModel, GteQwenModel,
-    FalconModel, BloomModel, GptNeoXModel,
-    CommandRModel, StableLMModel, DbrxModel,
-    BgeModel,
-    MambaModel, Mamba2Model,
-    InternLMModel,
-    ChatGLMModel,
-    AquilaModel,
-    BaichuanModel,
-    GptJModel,
-    MptModel,
-    StarCoderModel,
-    GraniteModel, WhisperModel,
+    AquilaModel, BaichuanModel, BgeModel, BloomModel, ChatGLMModel, CommandRModel, ComputeGraph,
+    DbrxModel, DeepSeekModel, E5MistralModel, FalconModel, Gemma2Model, Gemma2ModelWeights,
+    GemmaModel, GptJModel, GptNeoXModel, GraniteModel, GraphBuilder, GteQwenModel, InternLMModel,
+    Llama4Model, Llama4ModelWeights, LlamaModel, LlamaModelWeights, Mamba2Model, MambaModel,
+    MistralModel, MixtralModel, MptModel, Phi4Model, Phi4ModelWeights, PhiModel, Qwen25Model,
+    Qwen25ModelWeights, QwenModel, StableLMModel, StarCoderModel, WhisperModel,
 };
 use rullur_executor::InferenceSession;
 use rullur_model_loader::{
-    ModelMetadata, ModelWeights, ModelArchitecture,
-    MistralWeightNames, QwenWeightNames, GemmaWeightNames, PhiWeightNames,
-    Qwen25WeightNames, Llama4WeightNames, Phi4WeightNames, Gemma2WeightNames,
-    MixtralWeightNames, DeepSeekWeightNames,
-    E5MistralWeightNames, GteQwenWeightNames,
-    FalconWeightNames, BloomWeightNames, GptNeoXWeightNames,
-    CommandRWeightNames, StableLMWeightNames, DbrxWeightNames,
-    BgeWeightNames,
-    MambaWeightNames, Mamba2WeightNames,
-    InternLMWeightNames,
-    ChatGLMWeightNames,
-    AquilaWeightNames,
-    BaichuanWeightNames,
-    GptJWeightNames,
-    MptWeightNames,
-    StarCoderWeightNames,
-    GraniteWeightNames, WhisperWeightNames,
-    LLaVAWeightNames, Qwen2VLWeightNames, InternVLWeightNames, Phi3VisionWeightNames,
+    AquilaWeightNames, BaichuanWeightNames, BgeWeightNames, BloomWeightNames, ChatGLMWeightNames,
+    CommandRWeightNames, DbrxWeightNames, DeepSeekWeightNames, E5MistralWeightNames,
+    FalconWeightNames, Gemma2WeightNames, GemmaWeightNames, GptJWeightNames, GptNeoXWeightNames,
+    GraniteWeightNames, GteQwenWeightNames, InternLMWeightNames, InternVLWeightNames,
+    LLaVAWeightNames, Llama4WeightNames, Mamba2WeightNames, MambaWeightNames, MistralWeightNames,
+    MixtralWeightNames, ModelArchitecture, ModelMetadata, ModelWeights, MptWeightNames,
+    Phi3VisionWeightNames, Phi4WeightNames, PhiWeightNames, Qwen25WeightNames, Qwen2VLWeightNames,
+    QwenWeightNames, StableLMWeightNames, StarCoderWeightNames, WhisperWeightNames,
 };
 use serde::{Deserialize, Serialize};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::fs;
 
 /// Validate and canonicalize a path, optionally ensuring it's within a base directory
 ///
@@ -83,7 +59,11 @@ pub fn validate_path(path: &str, base_dir: Option<&Path>) -> ApiResult<PathBuf> 
 
     // Canonicalize to resolve symlinks and ..
     let canonical = path.canonicalize().map_err(|e| {
-        ApiError::Internal(format!("Failed to resolve path '{}': {}", path.display(), e))
+        ApiError::Internal(format!(
+            "Failed to resolve path '{}': {}",
+            path.display(),
+            e
+        ))
     })?;
 
     // If base_dir is provided, ensure the path is within it
@@ -297,18 +277,24 @@ impl ModelConfig {
     /// Parse architecture string to enum
     fn parse_architecture(&self) -> ApiResult<ModelArchitecture> {
         match self.model.architecture.to_lowercase().as_str() {
-            "llama" | "llama2" | "llama3" | "llama3.1" | "llama3.2" | "llama3.3" | "codellama" | "yi" => Ok(ModelArchitecture::Llama),
-            "mistral" | "mistral-nemo" | "mistral-small" | "mistral-large" => Ok(ModelArchitecture::Mistral),
+            "llama" | "llama2" | "llama3" | "llama3.1" | "llama3.2" | "llama3.3" | "codellama"
+            | "yi" => Ok(ModelArchitecture::Llama),
+            "mistral" | "mistral-nemo" | "mistral-small" | "mistral-large" => {
+                Ok(ModelArchitecture::Mistral)
+            }
             "mixtral" => Ok(ModelArchitecture::Mixtral),
             "phi" | "phi3" | "phi3.5" | "phi4" => Ok(ModelArchitecture::Phi),
             "gemma" | "gemma2" | "gemma3" | "gemma4" | "codegemma" => Ok(ModelArchitecture::Gemma),
-            "qwen" | "qwen2" | "qwen2.5" | "qwen3" | "qwen3.5" | "qwen2.5-coder" | "qwen3-coder" => Ok(ModelArchitecture::Qwen),
+            "qwen" | "qwen2" | "qwen2.5" | "qwen3" | "qwen3.5" | "qwen2.5-coder"
+            | "qwen3-coder" => Ok(ModelArchitecture::Qwen),
             "deepseek-v2" | "deepseek-r1" | "deepseek-coder" => Ok(ModelArchitecture::DeepSeekV2),
             "deepseek-v3" => Ok(ModelArchitecture::DeepSeekV3),
             "falcon" | "falcon2" | "falcon3" => Ok(ModelArchitecture::Falcon),
             "bloom" => Ok(ModelArchitecture::Bloom),
             "gpt-neox" | "gptneox" | "gpt_neox" => Ok(ModelArchitecture::GptNeoX),
-            "command-r" | "command-r-plus" | "command-r7b" | "command-a" => Ok(ModelArchitecture::CommandR),
+            "command-r" | "command-r-plus" | "command-r7b" | "command-a" => {
+                Ok(ModelArchitecture::CommandR)
+            }
             "stablelm" | "stablelm2" | "stable-code" => Ok(ModelArchitecture::StableLM),
             "dbrx" => Ok(ModelArchitecture::Dbrx),
             "e5-mistral" | "e5mistral" => Ok(ModelArchitecture::E5Mistral),
@@ -325,10 +311,15 @@ impl ModelConfig {
             "starcoder" | "starcoder2" => Ok(ModelArchitecture::StarCoder),
             "qwen25" | "qwen2.5" | "qwen3" => Ok(ModelArchitecture::Qwen25),
             "llama4" => Ok(ModelArchitecture::Llama4),
-            "llava" | "llava-1.5" | "llava-next" | "llava-v1.5" | "llava-v1.6" | "llava-1.6" | "llava-7b" | "llava-13b" | "llava-34b" => Ok(ModelArchitecture::Llava),
+            "llava" | "llava-1.5" | "llava-next" | "llava-v1.5" | "llava-v1.6" | "llava-1.6"
+            | "llava-7b" | "llava-13b" | "llava-34b" => Ok(ModelArchitecture::Llava),
             "qwen2-vl" | "qwen2vl" | "qwen-vl" | "qwen2_vl" => Ok(ModelArchitecture::Qwen2VL),
-            "internvl" | "internvl-chat" | "internvl2" | "internvl2.5" | "internvl2_5" => Ok(ModelArchitecture::InternVL),
-            "phi3-vision" | "phi3vision" | "phi-vision" | "phi4-vision" | "phi4vision" => Ok(ModelArchitecture::Phi3Vision),
+            "internvl" | "internvl-chat" | "internvl2" | "internvl2.5" | "internvl2_5" => {
+                Ok(ModelArchitecture::InternVL)
+            }
+            "phi3-vision" | "phi3vision" | "phi-vision" | "phi4-vision" | "phi4vision" => {
+                Ok(ModelArchitecture::Phi3Vision)
+            }
             _ => Err(ApiError::Internal(format!(
                 "Unknown architecture: {}",
                 self.model.architecture
@@ -348,10 +339,7 @@ impl ModelConfig {
             "metal" => BackendSelection::Metal,
             "auto" => BackendSelection::Auto,
             _ => {
-                tracing::warn!(
-                    "Unknown backend '{}', using auto",
-                    self.runtime.backend
-                );
+                tracing::warn!("Unknown backend '{}', using auto", self.runtime.backend);
                 BackendSelection::Auto
             }
         }
@@ -466,7 +454,7 @@ impl ModelLoader {
         tracing::info!("Creating inference session...");
         let session = Arc::new(
             InferenceSession::new(backend, graph)
-                .map_err(|e| ApiError::Internal(format!("Failed to create session: {}", e)))?
+                .map_err(|e| ApiError::Internal(format!("Failed to create session: {}", e)))?,
         );
 
         // Step 6: Load weights into session
@@ -482,7 +470,10 @@ impl ModelLoader {
                     Some(ds)
                 }
                 Err(e) => {
-                    tracing::warn!("Failed to load draft model: {}. Continuing without speculative decoding.", e);
+                    tracing::warn!(
+                        "Failed to load draft model: {}. Continuing without speculative decoding.",
+                        e
+                    );
                     None
                 }
             }
@@ -523,14 +514,16 @@ impl ModelLoader {
         let dir = PathBuf::from(draft_path);
         if !dir.is_dir() {
             return Err(ApiError::Internal(format!(
-                "Draft model path is not a directory: {}", draft_path
+                "Draft model path is not a directory: {}",
+                draft_path
             )));
         }
 
         let config_path = dir.join("config.json");
         if !config_path.exists() {
             return Err(ApiError::Internal(format!(
-                "Draft model config.json not found in {:?}", dir
+                "Draft model config.json not found in {:?}",
+                dir
             )));
         }
 
@@ -540,25 +533,28 @@ impl ModelLoader {
         let config_value: serde_json::Value = serde_json::from_str(&config_content)
             .map_err(|e| ApiError::Internal(format!("Failed to parse draft config.json: {}", e)))?;
 
-        let metadata = ModelMetadata::from_hf_config(&config_value)
-            .map_err(|e| ApiError::Internal(format!("Failed to parse draft model config: {}", e)))?;
+        let metadata = ModelMetadata::from_hf_config(&config_value).map_err(|e| {
+            ApiError::Internal(format!("Failed to parse draft model config: {}", e))
+        })?;
 
         tracing::info!(
             "Draft model: {:?} architecture, {} layers, {} hidden size",
-            metadata.architecture, metadata.num_layers, metadata.hidden_size
+            metadata.architecture,
+            metadata.num_layers,
+            metadata.hidden_size
         );
 
-        let weights = ModelWeights::from_safetensors_dir(&dir, metadata.clone()
-        )
-            .map_err(|e| ApiError::Internal(format!("Failed to load draft model weights: {}", e)))?;
+        let weights = ModelWeights::from_safetensors_dir(&dir, metadata.clone()).map_err(|e| {
+            ApiError::Internal(format!("Failed to load draft model weights: {}", e))
+        })?;
 
         let backend = create_backend_from_type(backend_type)?;
         let (graph, weight_tensor_ids) = Self::build_graph_for_metadata(&metadata)?;
 
-        let session = Arc::new(
-            InferenceSession::new(backend, graph)
-                .map_err(|e| ApiError::Internal(format!("Failed to create draft session: {}", e)))?
-        );
+        let session =
+            Arc::new(InferenceSession::new(backend, graph).map_err(|e| {
+                ApiError::Internal(format!("Failed to create draft session: {}", e))
+            })?);
 
         Self::load_weights_for_metadata(&session, &weights, &weight_tensor_ids, &metadata)?;
 
@@ -586,18 +582,12 @@ impl ModelLoader {
         }
 
         match self.config.weights.format.as_str() {
-            "safetensors" => {
-                ModelWeights::from_safetensors(path, metadata.clone())
-                    .map_err(|e| ApiError::Internal(format!("Failed to load SafeTensors: {}", e)))
-            }
-            "rullur" => {
-                ModelWeights::from_rullur(path, metadata.clone())
-                    .map_err(|e| ApiError::Internal(format!("Failed to load Rullur: {}", e)))
-            }
-            "rullur_mmap" => {
-                ModelWeights::from_rullur_mmap(path, metadata.clone())
-                    .map_err(|e| ApiError::Internal(format!("Failed to load Rullur (mmap): {}", e)))
-            }
+            "safetensors" => ModelWeights::from_safetensors(path, metadata.clone())
+                .map_err(|e| ApiError::Internal(format!("Failed to load SafeTensors: {}", e))),
+            "rullur" => ModelWeights::from_rullur(path, metadata.clone())
+                .map_err(|e| ApiError::Internal(format!("Failed to load Rullur: {}", e))),
+            "rullur_mmap" => ModelWeights::from_rullur_mmap(path, metadata.clone())
+                .map_err(|e| ApiError::Internal(format!("Failed to load Rullur (mmap): {}", e))),
             _ => Err(ApiError::Internal(format!(
                 "Unknown weight format: {}",
                 self.config.weights.format
@@ -782,7 +772,10 @@ impl ModelLoader {
 
         tracing::info!(
             "Detected model: {:?} architecture, {} layers, {} hidden size, {} heads",
-            metadata.architecture, metadata.num_layers, metadata.hidden_size, metadata.num_heads
+            metadata.architecture,
+            metadata.num_layers,
+            metadata.hidden_size,
+            metadata.num_heads
         );
 
         let effective_max_seq_len = max_seq_len.unwrap_or(metadata.max_seq_len);
@@ -819,7 +812,7 @@ impl ModelLoader {
         tracing::info!("Creating inference session...");
         let session = Arc::new(
             InferenceSession::new(backend, graph)
-                .map_err(|e| ApiError::Internal(format!("Failed to create session: {}", e)))?
+                .map_err(|e| ApiError::Internal(format!("Failed to create session: {}", e)))?,
         );
 
         // Step 7: Load weights into session
@@ -834,7 +827,10 @@ impl ModelLoader {
                     Some(ds)
                 }
                 Err(e) => {
-                    tracing::warn!("Failed to load draft model: {}. Continuing without speculative decoding.", e);
+                    tracing::warn!(
+                        "Failed to load draft model: {}. Continuing without speculative decoding.",
+                        e
+                    );
                     None
                 }
             }
@@ -844,7 +840,8 @@ impl ModelLoader {
 
         // Step 8: Create inference engine
         tracing::info!("Creating inference engine...");
-        let model_name = config_value.get("model_type")
+        let model_name = config_value
+            .get("model_type")
             .and_then(|v| v.as_str())
             .unwrap_or("unknown")
             .to_string();
@@ -859,9 +856,9 @@ impl ModelLoader {
 
         let engine = InferenceEngine::with_draft_session(
             model_name,
-            tokenizer_path.to_str().ok_or_else(|| {
-                ApiError::Internal("Invalid tokenizer path".to_string())
-            })?,
+            tokenizer_path
+                .to_str()
+                .ok_or_else(|| ApiError::Internal("Invalid tokenizer path".to_string()))?,
             session,
             draft_session,
             effective_max_seq_len,
@@ -1518,159 +1515,315 @@ impl ModelLoader {
             | ModelArchitecture::Llama3
             | ModelArchitecture::CodeLlama
             | ModelArchitecture::Yi => {
-                let weight_names = LlamaWeightNames::new(metadata.num_layers, metadata.tie_word_embeddings);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                let weight_names =
+                    LlamaWeightNames::new(metadata.num_layers, metadata.tie_word_embeddings);
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::Mistral => {
                 let weight_names = MistralWeightNames::new(metadata.num_layers);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::Qwen => {
                 let weight_names = QwenWeightNames::new(metadata.num_layers, false);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::Gemma => {
-                let weight_names = GemmaWeightNames::new(metadata.num_layers, metadata.tie_word_embeddings);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                let weight_names =
+                    GemmaWeightNames::new(metadata.num_layers, metadata.tie_word_embeddings);
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::Phi => {
                 let weight_names = PhiWeightNames::new(metadata.num_layers);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::Qwen25 => {
                 let num_experts = metadata.num_experts.unwrap_or(0);
-                let weight_names = Qwen25WeightNames::new(metadata.num_layers, metadata.tie_word_embeddings, num_experts);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                let weight_names = Qwen25WeightNames::new(
+                    metadata.num_layers,
+                    metadata.tie_word_embeddings,
+                    num_experts,
+                );
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::Llama4 => {
                 let num_experts = metadata.num_experts.unwrap_or(128);
                 let num_shared = metadata.num_shared_experts.unwrap_or(1);
-                let weight_names = Llama4WeightNames::new(metadata.num_layers, num_experts, num_shared);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                let weight_names =
+                    Llama4WeightNames::new(metadata.num_layers, num_experts, num_shared);
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::Phi4 => {
                 let weight_names = Phi4WeightNames::new(metadata.num_layers);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::Gemma2 => {
-                let weight_names = Gemma2WeightNames::new(metadata.num_layers, metadata.tie_word_embeddings);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                let weight_names =
+                    Gemma2WeightNames::new(metadata.num_layers, metadata.tie_word_embeddings);
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::Mixtral => {
                 let num_experts = metadata.num_experts.unwrap_or(8);
                 let weight_names = MixtralWeightNames::new(metadata.num_layers, num_experts);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::DeepSeekV2 | ModelArchitecture::DeepSeekV3 => {
                 let num_experts = metadata.num_experts.unwrap_or(64);
                 let num_shared = metadata.num_shared_experts.unwrap_or(2);
                 let first_moe = metadata.first_moe_layer.unwrap_or(1);
-                let weight_names = DeepSeekWeightNames::new(metadata.num_layers, num_experts, num_shared, first_moe);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                let weight_names = DeepSeekWeightNames::new(
+                    metadata.num_layers,
+                    num_experts,
+                    num_shared,
+                    first_moe,
+                );
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::E5Mistral => {
                 let weight_names = E5MistralWeightNames::new(metadata.num_layers);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::GteQwen => {
                 let weight_names = GteQwenWeightNames::new(metadata.num_layers, false);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::Falcon => {
                 let new_decoder_arch = metadata.num_layers >= 60;
                 let weight_names = FalconWeightNames::new(metadata.num_layers, new_decoder_arch);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::Bloom => {
                 let weight_names = BloomWeightNames::new(metadata.num_layers);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::GptNeoX => {
                 let weight_names = GptNeoXWeightNames::new(metadata.num_layers);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::CommandR => {
                 let sliding_window_pattern = metadata.sliding_window.unwrap_or(4096);
-                let weight_names = CommandRWeightNames::new(metadata.num_layers, sliding_window_pattern);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                let weight_names =
+                    CommandRWeightNames::new(metadata.num_layers, sliding_window_pattern);
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::StableLM => {
                 let weight_names = StableLMWeightNames::new(metadata.num_layers);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::Dbrx => {
                 let num_experts = metadata.num_experts.unwrap_or(16);
                 let weight_names = DbrxWeightNames::new(metadata.num_layers, num_experts);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::Bge => {
                 let weight_names = BgeWeightNames::new(metadata.num_layers);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::Mamba => {
                 let weight_names = MambaWeightNames::new(metadata.num_layers);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::Mamba2 => {
                 let weight_names = Mamba2WeightNames::new(metadata.num_layers);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::InternLM => {
                 let weight_names = InternLMWeightNames::internlm_2(metadata.num_layers);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::ChatGLM => {
                 let weight_names = ChatGLMWeightNames::new(metadata.num_layers);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::Aquila => {
                 let weight_names = AquilaWeightNames::new(metadata.num_layers);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::Baichuan => {
                 let weight_names = BaichuanWeightNames::baichuan_2(metadata.num_layers);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::GptJ => {
                 let weight_names = GptJWeightNames::new(metadata.num_layers);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::Mpt => {
-                let weight_names = MptWeightNames::new(metadata.num_layers, metadata.tie_word_embeddings);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                let weight_names =
+                    MptWeightNames::new(metadata.num_layers, metadata.tie_word_embeddings);
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::StarCoder => {
                 let weight_names = StarCoderWeightNames::new(metadata.num_layers);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::Granite => {
                 let weight_names = GraniteWeightNames::new(metadata.num_layers);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::Whisper => {
-                let weight_names = WhisperWeightNames::new(metadata.num_layers, metadata.num_layers);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                let weight_names =
+                    WhisperWeightNames::new(metadata.num_layers, metadata.num_layers);
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             // Vision models: load text backbone weights plus vision encoder weights
             ModelArchitecture::Llava => {
                 let num_vit_layers = metadata.num_layers.saturating_sub(8).min(24);
                 let weight_names = LLaVAWeightNames::new(num_vit_layers, metadata.num_layers, true);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::Qwen2VL => {
                 let num_vit_layers = metadata.num_layers.saturating_sub(8).min(32);
                 let weight_names = Qwen2VLWeightNames::new(num_vit_layers, metadata.num_layers);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::InternVL => {
                 let num_vit_layers = metadata.num_layers.saturating_sub(8).min(24);
                 let weight_names = InternVLWeightNames::new(num_vit_layers, metadata.num_layers);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             ModelArchitecture::Phi3Vision => {
                 let num_vit_layers = metadata.num_layers.saturating_sub(8).min(16);
                 let weight_names = Phi3VisionWeightNames::new(num_vit_layers, metadata.num_layers);
-                weight_names.all_names().into_iter().map(|s| s.to_string()).collect()
+                weight_names
+                    .all_names()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
             }
             other => {
                 return Err(ApiError::Internal(format!(
@@ -1739,7 +1892,7 @@ impl ModelLoader {
             )));
         }
 
-         tracing::info!("Successfully loaded all {} weights", loaded_count);
+        tracing::info!("Successfully loaded all {} weights", loaded_count);
         Ok(())
     }
 }
@@ -1749,9 +1902,7 @@ impl ModelLoader {
 /// This is a standalone function that can be used without a ModelLoader instance.
 pub fn create_backend_from_type(backend_type: BackendSelection) -> ApiResult<Arc<dyn Backend>> {
     match backend_type {
-        BackendSelection::Cpu => {
-            Ok(Arc::new(CpuBackend::new()) as Arc<dyn Backend>)
-        }
+        BackendSelection::Cpu => Ok(Arc::new(CpuBackend::new()) as Arc<dyn Backend>),
         #[cfg(feature = "cuda")]
         BackendSelection::Cuda => {
             use rullur_cuda::CudaBackend;

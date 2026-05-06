@@ -32,7 +32,10 @@ impl ChatGLMModel {
     /// Create a new ChatGLM model decomposer
     pub fn new(metadata: ModelMetadata) -> Self {
         let decomposer = ChatGLMDecomposer::new(metadata.clone());
-        Self { metadata, decomposer }
+        Self {
+            metadata,
+            decomposer,
+        }
     }
 
     /// Get metadata
@@ -69,13 +72,21 @@ impl ChatGLMModel {
         let mut x = embeddings;
         for layer_weights in &weights.layers {
             x = self.decomposer.decompose_transformer_layer(
-                builder, x, layer_weights, batch_size, seq_len,
+                builder,
+                x,
+                layer_weights,
+                batch_size,
+                seq_len,
             )?;
         }
 
         // 3. Final normalization
         x = self.decomposer.decompose_rms_norm(
-            builder, x, weights.final_norm_weight, batch_size, seq_len,
+            builder,
+            x,
+            weights.final_norm_weight,
+            batch_size,
+            seq_len,
         )?;
 
         // 4. LM head projection
@@ -121,13 +132,20 @@ impl ChatGLMModel {
         let mut layers = Vec::with_capacity(self.metadata.num_layers);
         for _ in 0..self.metadata.num_layers {
             layers.push(ChatGLMLayerWeights {
-                input_layernorm_weight: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-                qkv_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, qkv_out], DataType::F32)),
-                o_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
-                post_attn_layernorm_weight: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-                gate_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
-                up_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
-                down_weight: builder.alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
+                input_layernorm_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
+                qkv_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, qkv_out], DataType::F32)),
+                o_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
+                post_attn_layernorm_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
+                gate_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
+                up_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
+                down_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
             });
         }
 
@@ -196,8 +214,9 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-tie_word_embeddings: false,
-eos_token_id: None,        }
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        }
     }
 
     #[test]
@@ -237,8 +256,9 @@ eos_token_id: None,        }
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-tie_word_embeddings: false,
-eos_token_id: None,        };
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        };
 
         let model = ChatGLMModel::new(metadata);
         let mut builder = GraphBuilder::new();

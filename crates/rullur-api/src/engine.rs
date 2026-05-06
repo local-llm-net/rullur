@@ -5,24 +5,26 @@
 
 use crate::errors::{ApiError, ApiResult};
 use crate::models::{GenerateOutput, SamplingParams};
+use ndarray::Array2;
 use rullur_core::{Backend, BackendType, DataType};
 use rullur_cpu::CpuBackend;
-use rullur_executor::{
-    InferenceSession, PagedKVCache, ServingConfig,
-    ServingEngine, ServableModel,
-    SpeculativeGenerator, SpeculativeConfig, SamplingStrategy,
-};
-use rullur_executor::serving_engine::StopReason as ServingStopReason;
-use ndarray::Array2;
-use std::sync::Arc;
-use std::time::Instant;
-use tokenizers::Tokenizer;
-use tokio::sync::mpsc;
-use rullur_distributed::{BackendConfig, CollectiveOp, DistributedBackend, HybridParallelManager, ParallelConfig, ProcessGroup};
 #[cfg(feature = "cuda")]
 use rullur_distributed::NcclBackend;
 #[cfg(feature = "cuda")]
 use rullur_distributed::NcclId;
+use rullur_distributed::{
+    BackendConfig, CollectiveOp, DistributedBackend, HybridParallelManager, ParallelConfig,
+    ProcessGroup,
+};
+use rullur_executor::serving_engine::StopReason as ServingStopReason;
+use rullur_executor::{
+    InferenceSession, PagedKVCache, SamplingStrategy, ServableModel, ServingConfig, ServingEngine,
+    SpeculativeConfig, SpeculativeGenerator,
+};
+use std::sync::Arc;
+use std::time::Instant;
+use tokenizers::Tokenizer;
+use tokio::sync::mpsc;
 
 /// Backend selection for inference
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,7 +120,12 @@ impl SessionBackedModel {
         let attn_ops: Vec<(usize, &rullur_micro_ops::MicroOp)> = ops
             .iter()
             .enumerate()
-            .filter(|(_, op)| matches!(op.op_type, rullur_micro_ops::MicroOpType::FlashAttention { .. }))
+            .filter(|(_, op)| {
+                matches!(
+                    op.op_type,
+                    rullur_micro_ops::MicroOpType::FlashAttention { .. }
+                )
+            })
             .collect();
 
         for (attn_idx, _attn_op) in &attn_ops {
@@ -153,7 +160,8 @@ impl SessionBackedModel {
                 .find(|(_, op)| matches!(op.op_type, rullur_micro_ops::MicroOpType::RoPE { .. }))
                 .map(|(idx, _)| idx);
 
-            let (k_proj_output, k_rope_output, q_rope_output, rope_idx) = if let Some(ri) = rope_idx {
+            let (k_proj_output, k_rope_output, q_rope_output, rope_idx) = if let Some(ri) = rope_idx
+            {
                 let rope_op = &ops[ri];
                 let k_proj_output = rope_op.inputs[1]; // RoPE input[1] = k_proj
                 let k_rope_output = rope_op.outputs[1]; // RoPE output[1] = k_rope
@@ -239,10 +247,7 @@ impl SessionBackedModel {
             let v_shape = self.session.tensor_shape(boundary.v_proj_output);
 
             if k_shape.is_none() || v_shape.is_none() {
-                tracing::warn!(
-                    "Missing shape for K/V output at layer {}",
-                    layer_idx
-                );
+                tracing::warn!("Missing shape for K/V output at layer {}", layer_idx);
                 continue;
             }
             let k_shape = k_shape.unwrap();
@@ -291,7 +296,10 @@ impl SessionBackedModel {
                 k_data,
             )
             .map_err(|e| {
-                rullur_core::RullurError::Backend(format!("Failed to reshape K layer {}: {}", layer_idx, e))
+                rullur_core::RullurError::Backend(format!(
+                    "Failed to reshape K layer {}: {}",
+                    layer_idx, e
+                ))
             })?;
 
             let v_array = ndarray::Array3::from_shape_vec(
@@ -299,7 +307,10 @@ impl SessionBackedModel {
                 v_data,
             )
             .map_err(|e| {
-                rullur_core::RullurError::Backend(format!("Failed to reshape V layer {}: {}", layer_idx, e))
+                rullur_core::RullurError::Backend(format!(
+                    "Failed to reshape V layer {}: {}",
+                    layer_idx, e
+                ))
             })?;
 
             // Save K/V to PagedKVCache for each request
@@ -332,17 +343,17 @@ impl SessionBackedModel {
         total_seq_len: usize,
     ) -> rullur_core::Result<()> {
         if self.layer_boundaries.is_empty() || request_ids.is_empty() {
-            self.session
-                .run()
-                .map_err(|e| rullur_core::RullurError::Backend(format!("Decode run failed: {}", e)))?;
+            self.session.run().map_err(|e| {
+                rullur_core::RullurError::Backend(format!("Decode run failed: {}", e))
+            })?;
             return Ok(());
         }
 
         // First token: no past context, run normally and save K/V
         if total_seq_len <= 1 {
-            self.session
-                .run()
-                .map_err(|e| rullur_core::RullurError::Backend(format!("First token run failed: {}", e)))?;
+            self.session.run().map_err(|e| {
+                rullur_core::RullurError::Backend(format!("First token run failed: {}", e))
+            })?;
             self.extract_and_save_kv(kv_cache, request_ids, 1)?;
             return Ok(());
         }
@@ -376,14 +387,12 @@ impl SessionBackedModel {
             let layer_end = layer_ends[layer_idx]; // exclusive
 
             // Phase 1: Run ops from layer_start through RoPE
-            self.session
-                .run_range(layer_start, rope_end)
-                .map_err(|e| {
-                    rullur_core::RullurError::Backend(format!(
-                        "Decode phase1 layer {} run {}..{} failed: {}",
-                        layer_idx, layer_start, rope_end, e
-                    ))
-                })?;
+            self.session.run_range(layer_start, rope_end).map_err(|e| {
+                rullur_core::RullurError::Backend(format!(
+                    "Decode phase1 layer {} run {}..{} failed: {}",
+                    layer_idx, layer_start, rope_end, e
+                ))
+            })?;
 
             // Read new K_rope and V_proj from executor buffers
             let new_k_data = {
@@ -455,14 +464,12 @@ impl SessionBackedModel {
                 })?;
 
             // Load full cached K/V from PagedKVCache
-            let (cached_k, cached_v) = kv_cache
-                .get(request_id, layer_idx)
-                .map_err(|e| {
-                    rullur_core::RullurError::Backend(format!(
-                        "Failed to get KV cache layer {}: {}",
-                        layer_idx, e
-                    ))
-                })?;
+            let (cached_k, cached_v) = kv_cache.get(request_id, layer_idx).map_err(|e| {
+                rullur_core::RullurError::Backend(format!(
+                    "Failed to get KV cache layer {}: {}",
+                    layer_idx, e
+                ))
+            })?;
 
             // Concatenate cached + new K/V into flat f32 buffers
             // cached_k shape: [total_seq_len, num_kv_heads, head_dim]
@@ -500,20 +507,18 @@ impl SessionBackedModel {
                 vec![1, cached_seq_len, kv_hidden],
                 rullur_core::DataType::F32,
             );
-            self.session.resize_buffer(boundary.k_rope_output, k_new_shape.clone())?;
-            self.session.resize_buffer(boundary.v_proj_output, v_new_shape.clone())?;
+            self.session
+                .resize_buffer(boundary.k_rope_output, k_new_shape.clone())?;
+            self.session
+                .resize_buffer(boundary.v_proj_output, v_new_shape.clone())?;
 
             // Write concatenated K/V data into the resized buffers
-            let k_bytes: Vec<u8> = concat_k
-                .iter()
-                .flat_map(|f| f.to_le_bytes())
-                .collect();
-            let v_bytes: Vec<u8> = concat_v
-                .iter()
-                .flat_map(|f| f.to_le_bytes())
-                .collect();
-            self.session.set_tensor_data(boundary.k_rope_output, &k_bytes)?;
-            self.session.set_tensor_data(boundary.v_proj_output, &v_bytes)?;
+            let k_bytes: Vec<u8> = concat_k.iter().flat_map(|f| f.to_le_bytes()).collect();
+            let v_bytes: Vec<u8> = concat_v.iter().flat_map(|f| f.to_le_bytes()).collect();
+            self.session
+                .set_tensor_data(boundary.k_rope_output, &k_bytes)?;
+            self.session
+                .set_tensor_data(boundary.v_proj_output, &v_bytes)?;
 
             // Set attention seq_len to full sequence length for this layer
             {
@@ -555,14 +560,10 @@ impl SessionBackedModel {
                 })?;
 
             // Phase 3: Resize K/V buffers back to decode shape
-            let k_decode_shape = rullur_core::TensorShape::new(
-                vec![1, 1, kv_hidden],
-                rullur_core::DataType::F32,
-            );
-            let v_decode_shape = rullur_core::TensorShape::new(
-                vec![1, 1, kv_hidden],
-                rullur_core::DataType::F32,
-            );
+            let k_decode_shape =
+                rullur_core::TensorShape::new(vec![1, 1, kv_hidden], rullur_core::DataType::F32);
+            let v_decode_shape =
+                rullur_core::TensorShape::new(vec![1, 1, kv_hidden], rullur_core::DataType::F32);
             self.session
                 .resize_buffer(boundary.k_rope_output, k_decode_shape)?;
             self.session
@@ -616,10 +617,7 @@ impl SessionBackedModel {
     }
 
     /// Set the LoRA manager for dynamic adapter application.
-    pub fn set_lora_manager(
-        &self,
-        manager: Arc<std::sync::RwLock<rullur_executor::LoRAManager>>,
-    ) {
+    pub fn set_lora_manager(&self, manager: Arc<std::sync::RwLock<rullur_executor::LoRAManager>>) {
         *self.lora_manager.lock().unwrap() = Some(manager);
     }
 
@@ -668,33 +666,28 @@ impl ServableModel for SessionBackedModel {
         };
 
         // Set input token IDs
-        let input_bytes: Vec<u8> = input_ids
-            .iter()
-            .flat_map(|&id| id.to_le_bytes())
-            .collect();
-        self.session
-            .set_input(0, &input_bytes)
-            .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to set input_ids: {}", e)))?;
+        let input_bytes: Vec<u8> = input_ids.iter().flat_map(|&id| id.to_le_bytes()).collect();
+        self.session.set_input(0, &input_bytes).map_err(|e| {
+            rullur_core::RullurError::Backend(format!("Failed to set input_ids: {}", e))
+        })?;
 
         // Set position IDs if the graph has a second input
         if self.session.input_ids().len() > 1 {
-            let pos_bytes: Vec<u8> = positions
-                .iter()
-                .flat_map(|&p| p.to_le_bytes())
-                .collect();
-            self.session
-                .set_input(1, &pos_bytes)
-                .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to set positions: {}", e)))?;
+            let pos_bytes: Vec<u8> = positions.iter().flat_map(|&p| p.to_le_bytes()).collect();
+            self.session.set_input(1, &pos_bytes).map_err(|e| {
+                rullur_core::RullurError::Backend(format!("Failed to set positions: {}", e))
+            })?;
         }
 
         if is_prefill {
             // ===== BATCHED PREFILL: Process all prompt tokens =====
-            let snapshot = self.session.prepare_for_prefill(seq_len)
-                .map_err(|e| rullur_core::RullurError::Backend(format!("prepare_for_prefill failed: {}", e)))?;
+            let snapshot = self.session.prepare_for_prefill(seq_len).map_err(|e| {
+                rullur_core::RullurError::Backend(format!("prepare_for_prefill failed: {}", e))
+            })?;
 
-            self.session
-                .run()
-                .map_err(|e| rullur_core::RullurError::Backend(format!("Prefill run failed: {}", e)))?;
+            self.session.run().map_err(|e| {
+                rullur_core::RullurError::Backend(format!("Prefill run failed: {}", e))
+            })?;
 
             // TP all-reduce placeholder after prefill forward
             if self.distributed_backend.is_some() && self.tp_group.is_some() {
@@ -707,21 +700,24 @@ impl ServableModel for SessionBackedModel {
                 let output_shape = graph
                     .tensor_shapes
                     .get(&self.session.output_ids()[0])
-                    .ok_or_else(|| rullur_core::RullurError::Backend("No output tensor shape".to_string()))?;
+                    .ok_or_else(|| {
+                        rullur_core::RullurError::Backend("No output tensor shape".to_string())
+                    })?;
                 output_shape.size_bytes()
             };
             let mut output_bytes = vec![0u8; output_size];
-            self.session
-                .get_output(0, &mut output_bytes)
-                .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to get output: {}", e)))?;
+            self.session.get_output(0, &mut output_bytes).map_err(|e| {
+                rullur_core::RullurError::Backend(format!("Failed to get output: {}", e))
+            })?;
 
             let output_f32: Vec<f32> = output_bytes
                 .chunks_exact(4)
                 .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
                 .collect();
 
-            self.session.restore_decode_shapes(snapshot)
-                .map_err(|e| rullur_core::RullurError::Backend(format!("restore_decode_shapes failed: {}", e)))?;
+            self.session.restore_decode_shapes(snapshot).map_err(|e| {
+                rullur_core::RullurError::Backend(format!("restore_decode_shapes failed: {}", e))
+            })?;
 
             let vocab_size = self.vocab_size;
             let total_elements = output_f32.len();
@@ -732,16 +728,17 @@ impl ServableModel for SessionBackedModel {
             };
 
             let logits: Vec<f32> = output_f32[last_token_logits_start..].to_vec();
-            ndarray::Array2::from_shape_vec((1, vocab_size), logits)
-                .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to reshape output: {}", e)))
+            ndarray::Array2::from_shape_vec((1, vocab_size), logits).map_err(|e| {
+                rullur_core::RullurError::Backend(format!("Failed to reshape output: {}", e))
+            })
         } else {
             // ===== DECODE: GPU KV cache handled automatically by CudaBackend =====
             let start_pos = total_seq_len.saturating_sub(1);
             self.session.set_rope_start_pos(start_pos);
 
-            self.session
-                .run()
-                .map_err(|e| rullur_core::RullurError::Backend(format!("Decode run failed: {}", e)))?;
+            self.session.run().map_err(|e| {
+                rullur_core::RullurError::Backend(format!("Decode run failed: {}", e))
+            })?;
 
             // TP all-reduce placeholder after decode forward
             if self.distributed_backend.is_some() && self.tp_group.is_some() {
@@ -753,13 +750,15 @@ impl ServableModel for SessionBackedModel {
                 let output_shape = graph
                     .tensor_shapes
                     .get(&self.session.output_ids()[0])
-                    .ok_or_else(|| rullur_core::RullurError::Backend("No output tensor shape".to_string()))?;
+                    .ok_or_else(|| {
+                        rullur_core::RullurError::Backend("No output tensor shape".to_string())
+                    })?;
                 output_shape.size_bytes()
             };
             let mut output_bytes = vec![0u8; output_size];
-            self.session
-                .get_output(0, &mut output_bytes)
-                .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to get output: {}", e)))?;
+            self.session.get_output(0, &mut output_bytes).map_err(|e| {
+                rullur_core::RullurError::Backend(format!("Failed to get output: {}", e))
+            })?;
 
             let output_f32: Vec<f32> = output_bytes
                 .chunks_exact(4)
@@ -767,8 +766,9 @@ impl ServableModel for SessionBackedModel {
                 .collect();
 
             let vocab_size = self.vocab_size;
-            ndarray::Array2::from_shape_vec((1, vocab_size), output_f32)
-                .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to reshape output: {}", e)))
+            ndarray::Array2::from_shape_vec((1, vocab_size), output_f32).map_err(|e| {
+                rullur_core::RullurError::Backend(format!("Failed to reshape output: {}", e))
+            })
         }
     }
 
@@ -786,23 +786,17 @@ impl ServableModel for SessionBackedModel {
         let total_seq_len = seq_lens.get(0).copied().unwrap_or(seq_len);
 
         // Set input token IDs
-        let input_bytes: Vec<u8> = input_ids
-            .iter()
-            .flat_map(|&id| id.to_le_bytes())
-            .collect();
-        self.session
-            .set_input(0, &input_bytes)
-            .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to set input_ids: {}", e)))?;
+        let input_bytes: Vec<u8> = input_ids.iter().flat_map(|&id| id.to_le_bytes()).collect();
+        self.session.set_input(0, &input_bytes).map_err(|e| {
+            rullur_core::RullurError::Backend(format!("Failed to set input_ids: {}", e))
+        })?;
 
         // Set position IDs if the graph has a second input
         if self.session.input_ids().len() > 1 {
-            let pos_bytes: Vec<u8> = positions
-                .iter()
-                .flat_map(|&p| p.to_le_bytes())
-                .collect();
-            self.session
-                .set_input(1, &pos_bytes)
-                .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to set positions: {}", e)))?;
+            let pos_bytes: Vec<u8> = positions.iter().flat_map(|&p| p.to_le_bytes()).collect();
+            self.session.set_input(1, &pos_bytes).map_err(|e| {
+                rullur_core::RullurError::Backend(format!("Failed to set positions: {}", e))
+            })?;
         }
 
         // Decode: GPU KV cache handled automatically by CudaBackend
@@ -811,9 +805,9 @@ impl ServableModel for SessionBackedModel {
         self.session.set_attention_seq_len(total_seq_len);
 
         // Use CUDA graph replay when enabled (static-shape decode step)
-        self.session
-            .run_with_graph(batch_size)
-            .map_err(|e| rullur_core::RullurError::Backend(format!("Decode run_with_graph failed: {}", e)))?;
+        self.session.run_with_graph(batch_size).map_err(|e| {
+            rullur_core::RullurError::Backend(format!("Decode run_with_graph failed: {}", e))
+        })?;
 
         // TP all-reduce placeholder after decode forward
         if self.distributed_backend.is_some() && self.tp_group.is_some() {
@@ -825,13 +819,15 @@ impl ServableModel for SessionBackedModel {
             let output_shape = graph
                 .tensor_shapes
                 .get(&self.session.output_ids()[0])
-                .ok_or_else(|| rullur_core::RullurError::Backend("No output tensor shape".to_string()))?;
+                .ok_or_else(|| {
+                    rullur_core::RullurError::Backend("No output tensor shape".to_string())
+                })?;
             output_shape.size_bytes()
         };
         let mut output_bytes = vec![0u8; output_size];
-        self.session
-            .get_output(0, &mut output_bytes)
-            .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to get output: {}", e)))?;
+        self.session.get_output(0, &mut output_bytes).map_err(|e| {
+            rullur_core::RullurError::Backend(format!("Failed to get output: {}", e))
+        })?;
 
         let output_f32: Vec<f32> = output_bytes
             .chunks_exact(4)
@@ -839,8 +835,9 @@ impl ServableModel for SessionBackedModel {
             .collect();
 
         let vocab_size = self.vocab_size;
-        ndarray::Array2::from_shape_vec((batch_size, vocab_size), output_f32)
-            .map_err(|e| rullur_core::RullurError::Backend(format!("Failed to reshape output: {}", e)))
+        ndarray::Array2::from_shape_vec((batch_size, vocab_size), output_f32).map_err(|e| {
+            rullur_core::RullurError::Backend(format!("Failed to reshape output: {}", e))
+        })
     }
 
     fn vocab_size(&self) -> usize {
@@ -960,23 +957,28 @@ impl InferenceEngine {
         let vocab_size = tokenizer_raw.get_vocab_size(true);
 
         // Read EOS token: try Llama-3/3.1 tokens first, then legacy tokens
-        let eos_token_id = tokenizer_raw.token_to_id("<|end_of_text|>")
+        let eos_token_id = tokenizer_raw
+            .token_to_id("<|end_of_text|>")
             .or_else(|| tokenizer_raw.token_to_id("</s>"))
             .unwrap_or(2);
 
         // Additional EOS tokens for multi-EOS models (e.g., Llama-3.1 has <|eot_id|>)
-        let additional_eos_token_ids: Vec<u32> = [
-            tokenizer_raw.token_to_id("<|eot_id|>"),
-        ].into_iter().flatten().collect();
+        let additional_eos_token_ids: Vec<u32> = [tokenizer_raw.token_to_id("<|eot_id|>")]
+            .into_iter()
+            .flatten()
+            .collect();
 
         // Read BOS token: try Llama-3/3.1 tokens first, then legacy tokens
-        let bos_token_id = tokenizer_raw.token_to_id("<|begin_of_text|>")
+        let bos_token_id = tokenizer_raw
+            .token_to_id("<|begin_of_text|>")
             .or_else(|| tokenizer_raw.token_to_id("<s>"));
 
         if !additional_eos_token_ids.is_empty() {
             tracing::info!(
                 "EOS token ID: {}, additional EOS tokens: {:?}, BOS token ID: {:?}",
-                eos_token_id, additional_eos_token_ids, bos_token_id
+                eos_token_id,
+                additional_eos_token_ids,
+                bos_token_id
             );
         }
 
@@ -1021,7 +1023,15 @@ impl InferenceEngine {
         eos_token_id_override: Option<u32>,
         dtype: DataType,
     ) -> ApiResult<Self> {
-        Self::with_draft_session(model_name, tokenizer_path, session, None, max_seq_len, eos_token_id_override, dtype)
+        Self::with_draft_session(
+            model_name,
+            tokenizer_path,
+            session,
+            None,
+            max_seq_len,
+            eos_token_id_override,
+            dtype,
+        )
     }
 
     /// Create engine with target and optional draft inference session
@@ -1046,17 +1056,21 @@ impl InferenceEngine {
             .unwrap_or(2);
 
         // Additional EOS tokens for multi-EOS models (e.g., Llama-3.1 has <|eot_id|>)
-        let additional_eos_token_ids: Vec<u32> = [
-            tokenizer_raw.token_to_id("<|eot_id|>"),
-        ].into_iter().flatten().collect();
+        let additional_eos_token_ids: Vec<u32> = [tokenizer_raw.token_to_id("<|eot_id|>")]
+            .into_iter()
+            .flatten()
+            .collect();
 
         // Read BOS token: try Llama-3/3.1 tokens first, then legacy tokens
-        let bos_token_id = tokenizer_raw.token_to_id("<|begin_of_text|>")
+        let bos_token_id = tokenizer_raw
+            .token_to_id("<|begin_of_text|>")
             .or_else(|| tokenizer_raw.token_to_id("<s>"));
 
         tracing::info!(
             "Token config: EOS={}, additional EOS={:?}, BOS={:?}",
-            eos_token_id, additional_eos_token_ids, bos_token_id
+            eos_token_id,
+            additional_eos_token_ids,
+            bos_token_id
         );
 
         let backend = session.backend();
@@ -1064,9 +1078,9 @@ impl InferenceEngine {
 
         let (distributed_backend, hybrid_manager, parallel_config, tp_rank, pp_rank) =
             Self::try_init_distributed();
-        let tp_group = hybrid_manager.as_ref().and_then(|m| {
-            m.groups().tp_group_for_rank(m.rank()).copied()
-        });
+        let tp_group = hybrid_manager
+            .as_ref()
+            .and_then(|m| m.groups().tp_group_for_rank(m.rank()).copied());
 
         // Derive model config from the compute graph
         let num_layers = Self::infer_num_layers(&session);
@@ -1085,17 +1099,26 @@ impl InferenceEngine {
 
         // Initialize GPU-resident KV cache for autoregressive generation.
         // This eliminates host↔device copies on every attention layer.
-        backend.init_kv_cache(num_layers, 32, max_seq_len, num_kv_heads, head_dim)
+        backend
+            .init_kv_cache(num_layers, 32, max_seq_len, num_kv_heads, head_dim)
             .map_err(|e| ApiError::Internal(format!("Failed to initialize KV cache: {}", e)))?;
-        tracing::info!("GPU-resident KV cache initialized: {} layers, batch=32, seq_len={}", num_layers, max_seq_len);
+        tracing::info!(
+            "GPU-resident KV cache initialized: {} layers, batch=32, seq_len={}",
+            num_layers,
+            max_seq_len
+        );
 
         // Enable CUDA graph capture on Ampere+ GPUs for static-shape decode steps.
         #[cfg(feature = "cuda")]
         {
-            if let Some(cuda_backend) = backend.as_any().downcast_ref::<rullur_cuda::CudaBackend>() {
+            if let Some(cuda_backend) = backend.as_any().downcast_ref::<rullur_cuda::CudaBackend>()
+            {
                 if cuda_backend.backend_type().is_cuda() && cuda_backend.sm_version() >= 80 {
                     cuda_backend.set_graph_capture_enabled(true);
-                    tracing::info!("CUDA graph capture enabled for decode steps (SM{}+)", cuda_backend.sm_version());
+                    tracing::info!(
+                        "CUDA graph capture enabled for decode steps (SM{}+)",
+                        cuda_backend.sm_version()
+                    );
                 }
             }
         }
@@ -1179,8 +1202,9 @@ impl InferenceEngine {
 
         let tokenizer = Arc::new(tokenizer_raw);
         let serving_engine = Arc::new(
-            ServingEngine::new(model, tokenizer.clone(), serving_config, draft_model)
-                .map_err(|e| ApiError::Internal(format!("Failed to create serving engine: {}", e)))?,
+            ServingEngine::new(model, tokenizer.clone(), serving_config, draft_model).map_err(
+                |e| ApiError::Internal(format!("Failed to create serving engine: {}", e)),
+            )?,
         );
 
         let (request_tx, request_rx) = mpsc::unbounded_channel::<GenerationRequest>();
@@ -1260,7 +1284,10 @@ impl InferenceEngine {
         loop {
             // Check for shutdown
             if shutdown_flag.load(std::sync::atomic::Ordering::Relaxed) {
-                tracing::info!("Step loop shutting down, draining {} remaining requests", pending.lock().len());
+                tracing::info!(
+                    "Step loop shutting down, draining {} remaining requests",
+                    pending.lock().len()
+                );
                 // Drain remaining completed requests
                 for output in engine.get_completed() {
                     let rid = output.request_id.0;
@@ -1296,9 +1323,7 @@ impl InferenceEngine {
             if !has_work {
                 match request_rx.blocking_recv() {
                     Some(req) => {
-                        Self::handle_generation_request(&engine,&pending,
-                            req,
-                        );
+                        Self::handle_generation_request(&engine, &pending, req);
                     }
                     None => break, // channel closed
                 }
@@ -1306,9 +1331,7 @@ impl InferenceEngine {
             } else {
                 // Drain any additional requests that arrived while we were stepping
                 while let Ok(mut req) = request_rx.try_recv() {
-                    Self::handle_generation_request(&engine,&pending,
-                        req,
-                    );
+                    Self::handle_generation_request(&engine, &pending, req);
                 }
             }
 
@@ -1416,14 +1439,23 @@ impl InferenceEngine {
     /// Infer number of layers from the session graph
     fn infer_num_layers(session: &InferenceSession) -> usize {
         let graph = session.graph();
-        let attn_count = graph.ops.iter().filter(|op| {
-            matches!(op.op_type,
-                rullur_micro_ops::MicroOpType::FlashAttention { .. } |
-                rullur_micro_ops::MicroOpType::Attention { .. }
-            )
-        }).count();
+        let attn_count = graph
+            .ops
+            .iter()
+            .filter(|op| {
+                matches!(
+                    op.op_type,
+                    rullur_micro_ops::MicroOpType::FlashAttention { .. }
+                        | rullur_micro_ops::MicroOpType::Attention { .. }
+                )
+            })
+            .count();
 
-        if attn_count > 0 { attn_count } else { 32 }
+        if attn_count > 0 {
+            attn_count
+        } else {
+            32
+        }
     }
 
     /// Infer number of attention heads from the session graph
@@ -1441,7 +1473,12 @@ impl InferenceEngine {
     fn infer_num_kv_heads(session: &InferenceSession) -> usize {
         let graph = session.graph();
         for op in &graph.ops {
-            if let rullur_micro_ops::MicroOpType::FlashAttention { num_heads, num_kv_heads, .. } = op.op_type {
+            if let rullur_micro_ops::MicroOpType::FlashAttention {
+                num_heads,
+                num_kv_heads,
+                ..
+            } = op.op_type
+            {
                 return num_kv_heads.unwrap_or(num_heads);
             }
         }
@@ -1467,19 +1504,21 @@ impl InferenceEngine {
 
     fn create_backend(backend_type: BackendSelection) -> ApiResult<Arc<dyn Backend>> {
         match backend_type {
-            BackendSelection::Cpu => {
-                Ok(Arc::new(CpuBackend::new()) as Arc<dyn Backend>)
-            }
+            BackendSelection::Cpu => Ok(Arc::new(CpuBackend::new()) as Arc<dyn Backend>),
             #[cfg(feature = "cuda")]
             BackendSelection::Cuda => {
                 use rullur_cuda::CudaBackend;
                 CudaBackend::new(0)
                     .map(|b| Arc::new(b) as Arc<dyn Backend>)
-                    .map_err(|e| ApiError::Internal(format!("Failed to create CUDA backend: {}", e)))
+                    .map_err(|e| {
+                        ApiError::Internal(format!("Failed to create CUDA backend: {}", e))
+                    })
             }
             #[cfg(feature = "metal")]
             BackendSelection::Metal => {
-                tracing::info!("Metal backend selected, using CPU backend (Metal integration pending)");
+                tracing::info!(
+                    "Metal backend selected, using CPU backend (Metal integration pending)"
+                );
                 Ok(Arc::new(CpuBackend::new()) as Arc<dyn Backend>)
             }
             BackendSelection::Auto => {
@@ -1515,7 +1554,8 @@ impl InferenceEngine {
             stats.num_running += 1;
         }
 
-        let encoding = self.tokenizer
+        let encoding = self
+            .tokenizer
             .encode(prompt.clone(), false)
             .map_err(|e| ApiError::TokenizationError(e.to_string()))?;
 
@@ -1530,7 +1570,8 @@ impl InferenceEngine {
             }
 
             let generated_text = format!("[Placeholder] {}", prompt);
-            let generated_encoding = self.tokenizer
+            let generated_encoding = self
+                .tokenizer
                 .encode(generated_text.as_str(), false)
                 .map_err(|e| ApiError::TokenizationError(e.to_string()))?;
 
@@ -1572,14 +1613,12 @@ impl InferenceEngine {
                 };
 
                 let mut generator = spec.lock();
-                match generator.generate(&prompt_tokens,
-                    params.max_tokens,
-                    &strategy,
-                    &stop_tokens,
-                ) {
+                match generator.generate(&prompt_tokens, params.max_tokens, &strategy, &stop_tokens)
+                {
                     Ok(all_tokens) => {
                         let generated_tokens = &all_tokens[prompt_len..];
-                        let decoded = self.tokenizer
+                        let decoded = self
+                            .tokenizer
                             .decode(generated_tokens, false)
                             .unwrap_or_default();
 
@@ -1602,7 +1641,10 @@ impl InferenceEngine {
                         return Ok((vec![output], prompt_len, elapsed));
                     }
                     Err(e) => {
-                        tracing::warn!("Speculative decoding failed, falling back to serving engine: {}", e);
+                        tracing::warn!(
+                            "Speculative decoding failed, falling back to serving engine: {}",
+                            e
+                        );
                     }
                 }
             }
@@ -1624,22 +1666,25 @@ impl InferenceEngine {
         };
 
         if let Some(ref request_tx) = self.request_tx {
-            request_tx.send(request).map_err(|e| {
-                ApiError::Internal(format!("Failed to submit request: {}", e))
-            })?;
+            request_tx
+                .send(request)
+                .map_err(|e| ApiError::Internal(format!("Failed to submit request: {}", e)))?;
         } else {
-            return Err(ApiError::Internal("No serving engine available".to_string()));
+            return Err(ApiError::Internal(
+                "No serving engine available".to_string(),
+            ));
         }
 
         // Wait for response
-        let response = rx.await.map_err(|_| {
-            ApiError::Internal("Request channel closed".to_string())
-        })?;
+        let response = rx
+            .await
+            .map_err(|_| ApiError::Internal("Request channel closed".to_string()))?;
 
         let elapsed = start.elapsed().as_secs_f64();
 
         // Decode tokens
-        let decoded = self.tokenizer
+        let decoded = self
+            .tokenizer
             .decode(&response.tokens, false)
             .unwrap_or_default();
 
@@ -1647,7 +1692,11 @@ impl InferenceEngine {
             text: decoded,
             tokens: response.tokens,
             finish_reason: Some(response.finish_reason),
-            logprobs: if response.logprobs.is_empty() { None } else { Some(response.logprobs) },
+            logprobs: if response.logprobs.is_empty() {
+                None
+            } else {
+                Some(response.logprobs)
+            },
         };
 
         {
@@ -1671,7 +1720,8 @@ impl InferenceEngine {
         prompt: String,
         params: SamplingParams,
     ) -> ApiResult<mpsc::Receiver<ExecutorStreamEvent>> {
-        let encoding = self.tokenizer
+        let encoding = self
+            .tokenizer
             .encode(prompt.clone(), false)
             .map_err(|e| ApiError::TokenizationError(e.to_string()))?;
 
@@ -1730,7 +1780,9 @@ impl InferenceEngine {
                 ApiError::Internal(format!("Failed to submit streaming request: {}", e))
             })?;
         } else {
-            return Err(ApiError::Internal("No serving engine available".to_string()));
+            return Err(ApiError::Internal(
+                "No serving engine available".to_string(),
+            ));
         }
 
         // Spawn a task that waits for the final result and detokenizes stream tokens
@@ -1760,7 +1812,9 @@ impl InferenceEngine {
     ) -> ApiResult<(String, usize, usize, Vec<f32>)> {
         let template = crate::chat_template::ChatTemplate::from_model(&self.model_name)
             .unwrap_or_else(|_| {
-                tracing::warn!("Could not auto-detect chat template, using LLaMA-2 format as fallback");
+                tracing::warn!(
+                    "Could not auto-detect chat template, using LLaMA-2 format as fallback"
+                );
                 crate::chat_template::ChatTemplate::llama2()
             });
 
@@ -1768,14 +1822,8 @@ impl InferenceEngine {
 
         let (outputs, prompt_tokens, _) = self.generate(prompt, params).await?;
 
-        let completion_text = outputs
-            .first()
-            .map(|o| o.text.clone())
-            .unwrap_or_default();
-        let completion_tokens = outputs
-            .first()
-            .map(|o| o.tokens.len())
-            .unwrap_or(0);
+        let completion_text = outputs.first().map(|o| o.text.clone()).unwrap_or_default();
+        let completion_tokens = outputs.first().map(|o| o.tokens.len()).unwrap_or(0);
         let logprobs = outputs
             .first()
             .and_then(|o| o.logprobs.clone())
@@ -1836,10 +1884,9 @@ impl InferenceEngine {
     /// Runs the model forward pass for each text and returns the embedding vectors.
     /// Processes texts one at a time (batching can be added later).
     pub fn embed(&self, texts: &[&str]) -> ApiResult<Vec<Vec<f32>>> {
-        let session = self
-            .session
-            .as_ref()
-            .ok_or_else(|| ApiError::Internal("No model session available for embeddings".to_string()))?;
+        let session = self.session.as_ref().ok_or_else(|| {
+            ApiError::Internal("No model session available for embeddings".to_string())
+        })?;
 
         let mut embeddings = Vec::with_capacity(texts.len());
 
@@ -1958,12 +2005,16 @@ impl InferenceEngine {
 
     /// Get the tensor-parallel size (1 if not configured).
     pub fn tp_size(&self) -> usize {
-        self.parallel_config.map(|c| c.tensor_parallel_size).unwrap_or(1)
+        self.parallel_config
+            .map(|c| c.tensor_parallel_size)
+            .unwrap_or(1)
     }
 
     /// Get the pipeline-parallel size (1 if not configured).
     pub fn pp_size(&self) -> usize {
-        self.parallel_config.map(|c| c.pipeline_parallel_size).unwrap_or(1)
+        self.parallel_config
+            .map(|c| c.pipeline_parallel_size)
+            .unwrap_or(1)
     }
 
     /// Get the tensor-parallel rank.
@@ -1988,9 +2039,9 @@ impl InferenceEngine {
     /// Returns the adapter name on success.
     pub fn load_lora_adapter(&self, path: &std::path::Path) -> ApiResult<String> {
         if let Some(ref engine) = self.serving_engine {
-            engine.load_lora_adapter(path).map_err(|e| {
-                ApiError::Internal(format!("Failed to load LoRA adapter: {}", e))
-            })
+            engine
+                .load_lora_adapter(path)
+                .map_err(|e| ApiError::Internal(format!("Failed to load LoRA adapter: {}", e)))
         } else {
             Err(ApiError::ServiceUnavailable(
                 "No model loaded; cannot load LoRA adapter".to_string(),
@@ -2008,9 +2059,9 @@ impl InferenceEngine {
     /// Activate a LoRA adapter by name.
     pub fn activate_lora_adapter(&self, name: &str) -> ApiResult<()> {
         if let Some(ref engine) = self.serving_engine {
-            engine.activate_lora_adapter(name).map_err(|e| {
-                ApiError::Internal(format!("Failed to activate LoRA adapter: {}", e))
-            })
+            engine
+                .activate_lora_adapter(name)
+                .map_err(|e| ApiError::Internal(format!("Failed to activate LoRA adapter: {}", e)))
         } else {
             Err(ApiError::ServiceUnavailable(
                 "No model loaded; cannot activate LoRA adapter".to_string(),
@@ -2045,7 +2096,8 @@ impl InferenceEngine {
     pub async fn shutdown(&self) {
         if let Some(ref handle) = self.step_loop_handle {
             // Signal shutdown
-            self.shutdown_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.shutdown_flag
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             // Give the loop a moment to drain
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             // Abort if still running (last resort)
@@ -2095,9 +2147,18 @@ impl InferenceEngine {
         let pp_rank = manager.pipeline_stage();
         tracing::info!(
             "Initialized NCCL distributed backend: rank={}/{}, tp_rank={}, pp_rank={}",
-            config.rank, config.world_size, tp_rank, pp_rank
+            config.rank,
+            config.world_size,
+            tp_rank,
+            pp_rank
         );
-        (Some(backend), Some(manager), Some(parallel_config), tp_rank, pp_rank)
+        (
+            Some(backend),
+            Some(manager),
+            Some(parallel_config),
+            tp_rank,
+            pp_rank,
+        )
     }
 
     #[cfg(not(feature = "cuda"))]

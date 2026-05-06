@@ -149,13 +149,14 @@ impl LLaVADecomposer {
 
         if self.config.use_mlp_projector {
             // MLP projector: Linear -> GELU -> Linear
-            let intermediate = self.config.projector_intermediate_size.unwrap_or(llm_hidden);
+            let intermediate = self
+                .config
+                .projector_intermediate_size
+                .unwrap_or(llm_hidden);
 
             // First linear
-            let fc1_shape = TensorShape::new(
-                vec![batch_size, num_patches, intermediate],
-                DataType::F32,
-            );
+            let fc1_shape =
+                TensorShape::new(vec![batch_size, num_patches, intermediate], DataType::F32);
             let fc1 = builder.alloc_tensor(fc1_shape.clone());
 
             builder.add_op(
@@ -191,10 +192,8 @@ impl LLaVADecomposer {
             )?;
 
             // Second linear
-            let fc2_shape = TensorShape::new(
-                vec![batch_size, num_patches, llm_hidden],
-                DataType::F32,
-            );
+            let fc2_shape =
+                TensorShape::new(vec![batch_size, num_patches, llm_hidden], DataType::F32);
             let fc2 = builder.alloc_tensor(fc2_shape.clone());
 
             builder.add_op(
@@ -223,10 +222,8 @@ impl LLaVADecomposer {
             Ok(output)
         } else {
             // Simple linear projector (LLaVA-1.0)
-            let output_shape = TensorShape::new(
-                vec![batch_size, num_patches, llm_hidden],
-                DataType::F32,
-            );
+            let output_shape =
+                TensorShape::new(vec![batch_size, num_patches, llm_hidden], DataType::F32);
             let proj = builder.alloc_tensor(output_shape.clone());
 
             builder.add_op(
@@ -267,12 +264,9 @@ impl LLaVADecomposer {
         batch_size: usize,
     ) -> Result<TensorId> {
         // 1. Run ViT to get vision features
-        let vision_features = self.vit.decompose_model(
-            builder,
-            image,
-            vision_weights,
-            batch_size,
-        )?;
+        let vision_features =
+            self.vit
+                .decompose_model(builder, image, vision_weights, batch_size)?;
 
         // 2. For LLaVA, we typically skip the CLS token and use all patch tokens
         // The vision features are [batch, num_patches + 1, vit_hidden]
@@ -281,36 +275,28 @@ impl LLaVADecomposer {
         // (In practice, LLaVA-1.5 uses select_feature='patch' to skip CLS)
 
         // 3. Project to LLM dimension
-        let projected = self.decompose_projector(
-            builder,
-            vision_features,
-            projector_weights,
-            batch_size,
-        )?;
+        let projected =
+            self.decompose_projector(builder, vision_features, projector_weights, batch_size)?;
 
         Ok(projected)
     }
 
     /// Allocate projector weights
-    pub fn allocate_projector_weights(
-        &self,
-        builder: &mut GraphBuilder,
-    ) -> LLaVAProjectorWeights {
+    pub fn allocate_projector_weights(&self, builder: &mut GraphBuilder) -> LLaVAProjectorWeights {
         let vit_hidden = self.config.vision_config.hidden_size;
         let llm_hidden = self.config.llm_hidden_size;
 
         if self.config.use_mlp_projector {
-            let intermediate = self.config.projector_intermediate_size.unwrap_or(llm_hidden);
+            let intermediate = self
+                .config
+                .projector_intermediate_size
+                .unwrap_or(llm_hidden);
 
-            let linear1_weight_shape = TensorShape::new(
-                vec![vit_hidden, intermediate],
-                DataType::F32,
-            );
+            let linear1_weight_shape =
+                TensorShape::new(vec![vit_hidden, intermediate], DataType::F32);
             let linear1_bias_shape = TensorShape::new(vec![intermediate], DataType::F32);
-            let linear2_weight_shape = TensorShape::new(
-                vec![intermediate, llm_hidden],
-                DataType::F32,
-            );
+            let linear2_weight_shape =
+                TensorShape::new(vec![intermediate, llm_hidden], DataType::F32);
             let linear2_bias_shape = TensorShape::new(vec![llm_hidden], DataType::F32);
 
             LLaVAProjectorWeights {
@@ -320,10 +306,8 @@ impl LLaVADecomposer {
                 linear2_bias: Some(builder.alloc_tensor(linear2_bias_shape)),
             }
         } else {
-            let linear1_weight_shape = TensorShape::new(
-                vec![vit_hidden, llm_hidden],
-                DataType::F32,
-            );
+            let linear1_weight_shape =
+                TensorShape::new(vec![vit_hidden, llm_hidden], DataType::F32);
             let linear1_bias_shape = TensorShape::new(vec![llm_hidden], DataType::F32);
 
             LLaVAProjectorWeights {

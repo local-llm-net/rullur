@@ -19,7 +19,12 @@ pub struct RoPECache {
 
 impl RoPECache {
     /// Create and precompute RoPE cache
-    pub fn new(max_seq_len: usize, head_dim: usize, base: f32, dtype: DataType) -> CudaResult<Self> {
+    pub fn new(
+        max_seq_len: usize,
+        head_dim: usize,
+        base: f32,
+        dtype: DataType,
+    ) -> CudaResult<Self> {
         let cache_size = max_seq_len * (head_dim / 2);
 
         let mut cos_cache = CudaBuffer::new(cache_size)?;
@@ -96,7 +101,12 @@ pub struct RoPE {
 
 impl RoPE {
     /// Create new RoPE operator with precomputed cache
-    pub fn new(max_seq_len: usize, head_dim: usize, base: f32, dtype: DataType) -> CudaResult<Self> {
+    pub fn new(
+        max_seq_len: usize,
+        head_dim: usize,
+        base: f32,
+        dtype: DataType,
+    ) -> CudaResult<Self> {
         let cache = RoPECache::new(max_seq_len, head_dim, base, dtype)?;
         Ok(Self { cache })
     }
@@ -176,8 +186,8 @@ mod tests {
     #[test]
     #[ignore] // Only run when CUDA is available
     fn test_rope_cache_creation() {
-        let cache = RoPECache::new(2048, 64, 10000.0, DataType::F32)
-            .expect("Failed to create RoPE cache");
+        let cache =
+            RoPECache::new(2048, 64, 10000.0, DataType::F32).expect("Failed to create RoPE cache");
 
         assert_eq!(cache.max_seq_len(), 2048);
         assert_eq!(cache.head_dim(), 64);
@@ -186,8 +196,7 @@ mod tests {
     #[test]
     #[ignore]
     fn test_rope_creation() {
-        let rope = RoPE::new(2048, 64, 10000.0, DataType::F32)
-            .expect("Failed to create RoPE");
+        let rope = RoPE::new(2048, 64, 10000.0, DataType::F32).expect("Failed to create RoPE");
 
         assert_eq!(rope.cache.max_seq_len(), 2048);
     }

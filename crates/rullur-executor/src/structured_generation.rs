@@ -168,10 +168,7 @@ impl StructuredGenerator {
     }
 
     /// Build a DFA engine for regex constraints, if possible.
-    fn build_dfa_engine(
-        constraint: &ConstraintType,
-        vocab: &Vocabulary,
-    ) -> Option<Arc<DfaEngine>> {
+    fn build_dfa_engine(constraint: &ConstraintType, vocab: &Vocabulary) -> Option<Arc<DfaEngine>> {
         let pattern = match constraint {
             ConstraintType::Regex(re) => re.as_str(),
             _ => return None,
@@ -811,10 +808,7 @@ mod tests {
     fn test_custom_constraint() {
         let vocab = create_test_vocab();
         let validator = Arc::new(|s: &str| s.len() <= 5);
-        let generator = StructuredGenerator::new(
-            ConstraintType::Custom(validator),
-            vocab,
-        );
+        let generator = StructuredGenerator::new(ConstraintType::Custom(validator), vocab);
 
         let valid = generator.get_valid_tokens("");
         assert!(!valid.is_empty()); // Should have some valid tokens
@@ -866,9 +860,9 @@ mod tests {
         // Require exactly 3 digits
         let generator = StructuredGenerator::with_regex(r"^\d{3}$", vocab).unwrap();
 
-        assert!(!generator.is_complete("12"));  // Too short
-        assert!(generator.is_complete("123"));  // Exactly 3 digits
-        assert!(generator.is_complete("456"));  // Exactly 3 digits
+        assert!(!generator.is_complete("12")); // Too short
+        assert!(generator.is_complete("123")); // Exactly 3 digits
+        assert!(generator.is_complete("456")); // Exactly 3 digits
         assert!(!generator.is_complete("1234")); // Too long
         assert!(!generator.is_complete("hello")); // Not digits
     }
@@ -914,11 +908,7 @@ mod tests {
     #[test]
     fn test_jump_forward_decode_deterministic() {
         // Vocabulary with only one valid token for a regex
-        let tokens = vec![
-            "abc".to_string(),
-            "def".to_string(),
-            "123".to_string(),
-        ];
+        let tokens = vec!["abc".to_string(), "def".to_string(), "123".to_string()];
         let vocab = Arc::new(Vocabulary::new(tokens));
         // Constraint: must start with "123"
         let generator = StructuredGenerator::with_regex(r"^123.*$", vocab.clone()).unwrap();
@@ -936,11 +926,7 @@ mod tests {
         // Vocabulary where a deterministic sequence can be chained.
         // Use longer tokens so the regex prefix check doesn't incorrectly
         // include them (the heuristic allows tokens of len < 2).
-        let tokens = vec![
-            "abc".to_string(),
-            "bcd".to_string(),
-            "cde".to_string(),
-        ];
+        let tokens = vec!["abc".to_string(), "bcd".to_string(), "cde".to_string()];
         let vocab = Arc::new(Vocabulary::new(tokens));
         // Constraint: must start with "abc"
         let generator = StructuredGenerator::with_regex(r"^abc.*$", vocab.clone()).unwrap();
@@ -1011,7 +997,8 @@ mod tests {
         let ebnf = r#"start ::= "hello" | "123""#;
 
         // Build generator with grammar fast path
-        let generator = StructuredGenerator::new(ConstraintType::Grammar(ebnf.to_string()), vocab.clone());
+        let generator =
+            StructuredGenerator::new(ConstraintType::Grammar(ebnf.to_string()), vocab.clone());
 
         // The grammar engine should be populated
         assert!(generator.grammar_engine.is_some());
@@ -1034,10 +1021,7 @@ mod tests {
     fn test_jump_forward_max_jumps() {
         // Vocabulary with a single repeating token.
         // Use longer tokens to avoid the len < 2 prefix heuristic.
-        let tokens = vec![
-            "aaa".to_string(),
-            "bbb".to_string(),
-        ];
+        let tokens = vec!["aaa".to_string(), "bbb".to_string()];
         let vocab = Arc::new(Vocabulary::new(tokens));
         // Require at least 4 a's so "aaa" alone isn't complete.
         let generator = StructuredGenerator::with_regex(r"^aaaa+$", vocab.clone()).unwrap();

@@ -78,9 +78,13 @@ impl PhiModel {
         }
 
         // 3. Final RMS normalization
-        x = self
-            .decomposer
-            .decompose_rms_norm(builder, x, weights.final_norm, batch_size, seq_len)?;
+        x = self.decomposer.decompose_rms_norm(
+            builder,
+            x,
+            weights.final_norm,
+            batch_size,
+            seq_len,
+        )?;
 
         // 4. LM head projection
         let lm_head_output_shape = TensorShape::new(
@@ -150,8 +154,7 @@ impl PhiModel {
     fn allocate_layer_weights(&self, builder: &mut GraphBuilder) -> PhiLayerWeights {
         let hidden = self.metadata.hidden_size;
         let intermediate = self.metadata.intermediate_size;
-        let kv_hidden =
-            self.metadata.num_kv_heads * (hidden / self.metadata.num_heads);
+        let kv_hidden = self.metadata.num_kv_heads * (hidden / self.metadata.num_heads);
 
         let attn_norm_shape = TensorShape::new(vec![hidden], DataType::F32);
         let q_weight_shape = TensorShape::new(vec![hidden, hidden], DataType::F32);

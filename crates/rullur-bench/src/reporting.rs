@@ -6,7 +6,7 @@
 //! - Markdown for documentation
 //! - CSV for data analysis
 
-use crate::{BenchmarkResult, BenchmarkComparison};
+use crate::{BenchmarkComparison, BenchmarkResult};
 use serde_json;
 use std::fs::File;
 use std::io::Write;
@@ -64,12 +64,30 @@ fn format_console(results: &[BenchmarkResult]) -> String {
             result.config.backend
         ));
         output.push_str("\n");
-        output.push_str(&format!("  Time to First Token: {:.2} ms\n", result.time_to_first_token_ms));
-        output.push_str(&format!("  Time per Output Token: {:.2} ms\n", result.time_per_output_token_ms));
-        output.push_str(&format!("  Total Latency: {:.2} ms\n", result.total_latency_ms));
-        output.push_str(&format!("  Throughput: {:.2} tokens/sec\n", result.throughput_tokens_per_sec));
-        output.push_str(&format!("  Memory Usage: {:.2} MB\n", result.memory_usage_mb));
-        output.push_str(&format!("  Latency Std Dev: {:.2} ms\n", result.latency_std_dev_ms));
+        output.push_str(&format!(
+            "  Time to First Token: {:.2} ms\n",
+            result.time_to_first_token_ms
+        ));
+        output.push_str(&format!(
+            "  Time per Output Token: {:.2} ms\n",
+            result.time_per_output_token_ms
+        ));
+        output.push_str(&format!(
+            "  Total Latency: {:.2} ms\n",
+            result.total_latency_ms
+        ));
+        output.push_str(&format!(
+            "  Throughput: {:.2} tokens/sec\n",
+            result.throughput_tokens_per_sec
+        ));
+        output.push_str(&format!(
+            "  Memory Usage: {:.2} MB\n",
+            result.memory_usage_mb
+        ));
+        output.push_str(&format!(
+            "  Latency Std Dev: {:.2} ms\n",
+            result.latency_std_dev_ms
+        ));
         output.push_str("\n");
         output.push_str("────────────────────────────────────────────────────────────────\n\n");
     }
@@ -88,8 +106,12 @@ fn format_markdown(results: &[BenchmarkResult]) -> String {
     let mut output = String::new();
 
     output.push_str("# Rullur Benchmark Results\n\n");
-    output.push_str("| Benchmark | TTFT (ms) | TPOT (ms) | Latency (ms) | Throughput (tok/s) | Memory (MB) |\n");
-    output.push_str("|-----------|-----------|-----------|--------------|-------------------|-------------|\n");
+    output.push_str(
+        "| Benchmark | TTFT (ms) | TPOT (ms) | Latency (ms) | Throughput (tok/s) | Memory (MB) |\n",
+    );
+    output.push_str(
+        "|-----------|-----------|-----------|--------------|-------------------|-------------|\n",
+    );
 
     for result in results {
         output.push_str(&format!(
@@ -106,7 +128,10 @@ fn format_markdown(results: &[BenchmarkResult]) -> String {
     output.push_str("\n## Configuration\n\n");
     if let Some(first) = results.first() {
         output.push_str(&format!("- Input Length: {}\n", first.config.input_length));
-        output.push_str(&format!("- Output Length: {}\n", first.config.output_length));
+        output.push_str(&format!(
+            "- Output Length: {}\n",
+            first.config.output_length
+        ));
         output.push_str(&format!("- Batch Size: {}\n", first.config.batch_size));
         output.push_str(&format!("- Backend: {}\n", first.config.backend));
         output.push_str(&format!("- Iterations: {}\n", first.config.iterations));
@@ -158,21 +183,27 @@ pub fn print_comparison_table(comparisons: &[BenchmarkComparison]) {
     println!("║             PERFORMANCE COMPARISON SUMMARY                     ║");
     println!("╚════════════════════════════════════════════════════════════════╝\n");
 
-    println!("{:<30} {:>12} {:>12} {:>12} {:>12}",
-        "Comparison", "TTFT", "TPOT", "Throughput", "Memory");
+    println!(
+        "{:<30} {:>12} {:>12} {:>12} {:>12}",
+        "Comparison", "TTFT", "TPOT", "Throughput", "Memory"
+    );
     println!("{}", "─".repeat(80));
 
     for comp in comparisons {
-        let name = format!("{} vs {}",
+        let name = format!(
+            "{} vs {}",
             truncate(&comp.candidate_name, 15),
-            truncate(&comp.baseline_name, 12));
+            truncate(&comp.baseline_name, 12)
+        );
 
-        println!("{:<30} {:>11.2}x {:>11.2}x {:>11.2}x {:>11.2}x",
+        println!(
+            "{:<30} {:>11.2}x {:>11.2}x {:>11.2}x {:>11.2}x",
             name,
             comp.ttft_speedup,
             comp.tpot_speedup,
             comp.throughput_improvement,
-            comp.memory_ratio);
+            comp.memory_ratio
+        );
     }
 
     println!();
@@ -200,11 +231,7 @@ pub fn export_all_formats(
     )?;
 
     // CSV
-    save_report(
-        results,
-        ReportFormat::CSV,
-        &output_dir.join("results.csv"),
-    )?;
+    save_report(results, ReportFormat::CSV, &output_dir.join("results.csv"))?;
 
     println!("✅ Exported results to {}", output_dir.display());
     println!("   - results.json");

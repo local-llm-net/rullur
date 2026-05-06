@@ -111,10 +111,7 @@ pub fn silu_f32(x: ArrayView2<f32>) -> ndarray::Array2<f32> {
 }
 
 /// SwiGLU with automatic SIMD dispatch
-pub fn swiglu_f32(
-    gate: ArrayView2<f32>,
-    up: ArrayView2<f32>,
-) -> ndarray::Array2<f32> {
+pub fn swiglu_f32(gate: ArrayView2<f32>, up: ArrayView2<f32>) -> ndarray::Array2<f32> {
     match simd_level() {
         #[cfg(target_arch = "aarch64")]
         SimdLevel::Neon => unsafe { super::neon::swiglu_f32_neon(gate, up) },

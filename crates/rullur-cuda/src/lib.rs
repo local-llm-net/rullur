@@ -27,11 +27,13 @@
 #![allow(dead_code)]
 
 #[cfg(feature = "cuda")]
+use half;
+#[cfg(feature = "cuda")]
 use parking_lot::RwLock;
 #[cfg(feature = "cuda")]
 use rullur_core::{
-    Backend, BackendType, BufferId, BufferMap, DataType, MicroOpTrait,
-    Result as RullurResult, RullurError, TensorShape,
+    Backend, BackendType, BufferId, BufferMap, DataType, MicroOpTrait, Result as RullurResult,
+    RullurError, TensorShape,
 };
 #[cfg(feature = "cuda")]
 use rullur_cpu::CpuBackend;
@@ -43,11 +45,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[cfg(feature = "cuda")]
 use std::sync::Arc;
-#[cfg(feature = "cuda")]
-use half;
 
 pub mod ffi;
 
+#[cfg(feature = "cuda")]
+pub mod cuda_context;
 #[cfg(feature = "cuda")]
 pub mod flash_attention;
 #[cfg(feature = "cuda")]
@@ -56,8 +58,6 @@ pub mod fused;
 pub mod fused_ops;
 #[cfg(feature = "cuda")]
 pub mod rope;
-#[cfg(feature = "cuda")]
-pub mod cuda_context;
 
 // New micro-ops for feature parity
 #[cfg(feature = "cuda")]
@@ -65,15 +65,15 @@ pub mod awq;
 
 // Hardware-specific accelerations
 #[cfg(feature = "cuda")]
-pub mod tensor_cores;
-#[cfg(feature = "cuda")]
 pub mod flash_attention_v2;
+#[cfg(feature = "cuda")]
+pub mod tensor_cores;
 
 // Advanced memory management
 #[cfg(feature = "cuda")]
-pub mod paged_attention;
-#[cfg(feature = "cuda")]
 pub mod gptq_kernels;
+#[cfg(feature = "cuda")]
+pub mod paged_attention;
 
 // CUDA Graph capture and replay
 #[cfg(feature = "cuda")]
@@ -94,6 +94,10 @@ pub mod custom_kernels;
 pub mod mamba;
 
 #[cfg(feature = "cuda")]
+pub use awq::{AwqDequantize, AwqGemm};
+#[cfg(feature = "cuda")]
+pub use cuda_context::{CudaContext, CudaStream};
+#[cfg(feature = "cuda")]
 pub use flash_attention::{FlashAttention, FlashAttentionConfig};
 #[cfg(feature = "cuda")]
 pub use fused::{FusedGemmBiasGelu, LayerNorm, RmsNorm};
@@ -101,24 +105,20 @@ pub use fused::{FusedGemmBiasGelu, LayerNorm, RmsNorm};
 pub use fused_ops::{FusedGemmBias, FusedQkvProjection, FusedRmsNormGemm};
 #[cfg(feature = "cuda")]
 pub use rope::{RoPE, RoPECache};
-#[cfg(feature = "cuda")]
-pub use cuda_context::{CudaContext, CudaStream};
-#[cfg(feature = "cuda")]
-pub use awq::{AwqDequantize, AwqGemm};
 
 // Tensor Core exports
 #[cfg(feature = "cuda")]
 pub use tensor_cores::{
-    TensorCoreCapability, TensorCoreGemm, TensorCoreGemmBiasGelu, init_tensor_cores,
+    init_tensor_cores, TensorCoreCapability, TensorCoreGemm, TensorCoreGemmBiasGelu,
 };
 
 // Flash Attention V2 exports
 #[cfg(feature = "cuda")]
-pub use flash_attention_v2::{FlashAttentionV2, FlashAttentionV2Config, FlashAttentionComparison};
+pub use flash_attention_v2::{FlashAttentionComparison, FlashAttentionV2, FlashAttentionV2Config};
 
 // PagedAttention exports
 #[cfg(feature = "cuda")]
-pub use paged_attention::{PagedAttention, PagedAttentionV2, PagedAttentionComparison};
+pub use paged_attention::{PagedAttention, PagedAttentionComparison, PagedAttentionV2};
 
 // KV Cache exports
 #[cfg(feature = "cuda")]
@@ -224,7 +224,9 @@ impl CudaBackend {
         unsafe {
             let result = ffi::cudaStreamCreate(&mut stream);
             if result != ffi::CUDA_SUCCESS {
-                return Err(CudaError::Runtime("Failed to create CUDA stream".to_string()));
+                return Err(CudaError::Runtime(
+                    "Failed to create CUDA stream".to_string(),
+                ));
             }
         }
 
@@ -233,14 +235,18 @@ impl CudaBackend {
             let result = ffi::cublasCreate_v2(&mut cublas_handle);
             if result != ffi::CUBLAS_STATUS_SUCCESS {
                 ffi::cudaStreamDestroy(stream);
-                return Err(CudaError::Cublas("Failed to create cuBLAS handle".to_string()));
+                return Err(CudaError::Cublas(
+                    "Failed to create cuBLAS handle".to_string(),
+                ));
             }
 
             let result = ffi::cublasSetStream_v2(cublas_handle, stream);
             if result != ffi::CUBLAS_STATUS_SUCCESS {
                 ffi::cublasDestroy_v2(cublas_handle);
                 ffi::cudaStreamDestroy(stream);
-                return Err(CudaError::Cublas("Failed to bind cuBLAS handle to stream".to_string()));
+                return Err(CudaError::Cublas(
+                    "Failed to bind cuBLAS handle to stream".to_string(),
+                ));
             }
         }
 
@@ -285,7 +291,9 @@ impl CudaBackend {
         unsafe {
             let result = ffi::cudaStreamSynchronize(self.stream);
             if result != ffi::CUDA_SUCCESS {
-                return Err(RullurError::Cuda("CUDA stream synchronization failed".to_string()));
+                return Err(RullurError::Cuda(
+                    "CUDA stream synchronization failed".to_string(),
+                ));
             }
         }
         Ok(())
@@ -379,10 +387,7 @@ impl CudaBackend {
     /// # Arguments
     /// * `key` - Unique identifier for this graph (typically op name + shape hash)
     /// * `f` - Closure that launches the CUDA operations to capture
-    pub fn run_with_graph<F>(&self,
-        key: &str,
-        f: F,
-    ) -> CudaResult<bool>
+    pub fn run_with_graph<F>(&self, key: &str, f: F) -> CudaResult<bool>
     where
         F: FnOnce() -> CudaResult<()>,
     {
@@ -431,11 +436,7 @@ impl CudaBackend {
     ///
     /// Returns `Ok(true)` if the op was handled via graph capture/replay,
     /// `Ok(false)` if normal execution should proceed.
-    pub fn maybe_capture_graph(
-        &self,
-        op: &MicroOp,
-        _buffers: &BufferMap,
-    ) -> RullurResult<bool> {
+    pub fn maybe_capture_graph(&self, op: &MicroOp, _buffers: &BufferMap) -> RullurResult<bool> {
         if !self.use_cuda_graphs() {
             return Ok(false);
         }
@@ -558,10 +559,12 @@ impl CudaBackend {
         }
 
         let cache = Arc::new(
-            RoPECache::new(max_seq_len, head_dim, theta, dtype).map_err(cuda_to_rullur_error)?
+            RoPECache::new(max_seq_len, head_dim, theta, dtype).map_err(cuda_to_rullur_error)?,
         );
         let mut caches = self.rope_caches.write();
-        Ok(Arc::clone(caches.entry(key).or_insert_with(|| Arc::clone(&cache))))
+        Ok(Arc::clone(
+            caches.entry(key).or_insert_with(|| Arc::clone(&cache)),
+        ))
     }
 
     fn execute_micro_op_native(&self, op: &MicroOp, buffers: &BufferMap) -> RullurResult<bool> {
@@ -618,24 +621,23 @@ impl CudaBackend {
                     num_kv_heads.unwrap_or(num_heads),
                 )
                 .map(|_| true),
-            MicroOpType::EmbeddingLookup { vocab_size, hidden_size } => {
-                self.execute_embedding_lookup_native(op, buffers, vocab_size, hidden_size)
-                    .map(|_| true)
-            }
-            MicroOpType::ElementwiseBinary { op: binary_op } if matches!(binary_op, BinaryOp::Add | BinaryOp::Mul) => {
+            MicroOpType::EmbeddingLookup {
+                vocab_size,
+                hidden_size,
+            } => self
+                .execute_embedding_lookup_native(op, buffers, vocab_size, hidden_size)
+                .map(|_| true),
+            MicroOpType::ElementwiseBinary { op: binary_op }
+                if matches!(binary_op, BinaryOp::Add | BinaryOp::Mul) =>
+            {
                 self.execute_elementwise_binary_native(op, buffers, binary_op)
                     .map(|_| true)
             }
-            MicroOpType::Swiglu => {
-                self.execute_swiglu_native(op, buffers).map(|_| true)
-            }
-            MicroOpType::Geglu => {
-                self.execute_geglu_native(op, buffers).map(|_| true)
-            }
-            MicroOpType::LayerNorm { eps, hidden_size } => {
-                self.execute_layernorm_native(op, buffers, eps, hidden_size)
-                    .map(|_| true)
-            }
+            MicroOpType::Swiglu => self.execute_swiglu_native(op, buffers).map(|_| true),
+            MicroOpType::Geglu => self.execute_geglu_native(op, buffers).map(|_| true),
+            MicroOpType::LayerNorm { eps, hidden_size } => self
+                .execute_layernorm_native(op, buffers, eps, hidden_size)
+                .map(|_| true),
             MicroOpType::PartialRoPE {
                 theta,
                 max_seq_len,
@@ -647,26 +649,36 @@ impl CudaBackend {
                 ..
             } => self
                 .execute_partial_rope_native(
-                    op, buffers, theta, max_seq_len, rotary_dim,
-                    num_q_heads, num_kv_heads, head_dim, start_pos,
+                    op,
+                    buffers,
+                    theta,
+                    max_seq_len,
+                    rotary_dim,
+                    num_q_heads,
+                    num_kv_heads,
+                    head_dim,
+                    start_pos,
                 )
                 .map(|_| true),
-            MicroOpType::ALiBi { num_heads, max_seq_len } => {
-                self.execute_alibi_native(op, buffers, num_heads, max_seq_len)
-                    .map(|_| true)
-            }
-            MicroOpType::MoeRouting { num_experts, top_k, .. } => {
-                self.execute_moe_routing_native(op, buffers, num_experts, top_k)
-                    .map(|_| true)
-            }
-            MicroOpType::MoeCombine { num_experts, top_k } => {
-                self.execute_moe_combine_native(op, buffers, num_experts, top_k)
-                    .map(|_| true)
-            }
-            MicroOpType::DeepSeekMoeRouting { num_experts, top_k, .. } => {
-                self.execute_deepseek_moe_routing_native(op, buffers, num_experts, top_k)
-                    .map(|_| true)
-            }
+            MicroOpType::ALiBi {
+                num_heads,
+                max_seq_len,
+            } => self
+                .execute_alibi_native(op, buffers, num_heads, max_seq_len)
+                .map(|_| true),
+            MicroOpType::MoeRouting {
+                num_experts, top_k, ..
+            } => self
+                .execute_moe_routing_native(op, buffers, num_experts, top_k)
+                .map(|_| true),
+            MicroOpType::MoeCombine { num_experts, top_k } => self
+                .execute_moe_combine_native(op, buffers, num_experts, top_k)
+                .map(|_| true),
+            MicroOpType::DeepSeekMoeRouting {
+                num_experts, top_k, ..
+            } => self
+                .execute_deepseek_moe_routing_native(op, buffers, num_experts, top_k)
+                .map(|_| true),
             MicroOpType::PagedAttentionV2 {
                 num_heads,
                 num_kv_heads,
@@ -692,7 +704,13 @@ impl CudaBackend {
                     num_splits,
                 )
                 .map(|_| true),
-            MicroOpType::AwqGemm { m, n, k, bits, group_size } => self
+            MicroOpType::AwqGemm {
+                m,
+                n,
+                k,
+                bits,
+                group_size,
+            } => self
                 .execute_awq_gemm_native(op, buffers, m, n, k, bits, group_size)
                 .map(|_| true),
             MicroOpType::GptqGemmInt4 {
@@ -701,7 +719,14 @@ impl CudaBackend {
                 group_size,
                 symmetric,
             } => self
-                .execute_gptq_gemm_int4_native(op, buffers, in_features, out_features, group_size, symmetric)
+                .execute_gptq_gemm_int4_native(
+                    op,
+                    buffers,
+                    in_features,
+                    out_features,
+                    group_size,
+                    symmetric,
+                )
                 .map(|_| true),
             MicroOpType::Bf16FlashAttention {
                 num_heads,
@@ -730,7 +755,9 @@ impl CudaBackend {
                 beta,
                 is_e4m3,
             } => self
-                .execute_fp8_gemm_native(op, buffers, trans_a, trans_b, m, n, k, alpha, beta, is_e4m3)
+                .execute_fp8_gemm_native(
+                    op, buffers, trans_a, trans_b, m, n, k, alpha, beta, is_e4m3,
+                )
                 .map(|_| true),
             MicroOpType::Fp8FlashAttention {
                 num_heads,
@@ -773,7 +800,10 @@ impl CudaBackend {
         let table_shape = self.buffer_shape(table_buffer)?;
         let out_shape = self.buffer_shape(out_buffer)?;
 
-        if token_shape.dtype != DataType::U32 || table_shape.dtype != DataType::F32 || out_shape.dtype != DataType::F32 {
+        if token_shape.dtype != DataType::U32
+            || table_shape.dtype != DataType::F32
+            || out_shape.dtype != DataType::F32
+        {
             return Err(RullurError::UnsupportedOp(
                 "CUDA native EmbeddingLookup currently supports U32 token IDs and F32 embeddings only".to_string(),
             ));
@@ -857,8 +887,16 @@ impl CudaBackend {
 
         // cuBLAS uses column-major layout; we swap trans_a/trans_b
         // and map row-major B/A to column-major A/B conventions
-        let cublas_trans_a = if trans_b { ffi::CUBLAS_OP_T } else { ffi::CUBLAS_OP_N };
-        let cublas_trans_b = if trans_a { ffi::CUBLAS_OP_T } else { ffi::CUBLAS_OP_N };
+        let cublas_trans_a = if trans_b {
+            ffi::CUBLAS_OP_T
+        } else {
+            ffi::CUBLAS_OP_N
+        };
+        let cublas_trans_b = if trans_a {
+            ffi::CUBLAS_OP_T
+        } else {
+            ffi::CUBLAS_OP_N
+        };
         let lda = if trans_b { k } else { n } as i32;
         let ldb = if trans_a { m } else { k } as i32;
         let ldc = n as i32;
@@ -1345,8 +1383,13 @@ impl CudaBackend {
             let layer_idx = {
                 let num_layers = self.kv_cache.read().as_ref().unwrap().layers.len();
                 let counter = self.attn_layer_counter.load(Ordering::SeqCst);
-                let idx = if counter as usize >= num_layers { 0 } else { counter as usize };
-                self.attn_layer_counter.store(idx as u64 + 1, Ordering::SeqCst);
+                let idx = if counter as usize >= num_layers {
+                    0
+                } else {
+                    counter as usize
+                };
+                self.attn_layer_counter
+                    .store(idx as u64 + 1, Ordering::SeqCst);
                 idx
             };
 
@@ -1624,7 +1667,10 @@ impl CudaBackend {
         let b_shape = self.buffer_shape(b_buffer)?;
         let out_shape = self.buffer_shape(out_buffer)?;
 
-        if a_shape.dtype != DataType::F32 || b_shape.dtype != DataType::F32 || out_shape.dtype != DataType::F32 {
+        if a_shape.dtype != DataType::F32
+            || b_shape.dtype != DataType::F32
+            || out_shape.dtype != DataType::F32
+        {
             return Err(RullurError::UnsupportedOp(
                 "CUDA native ElementwiseBinary currently supports F32 only".to_string(),
             ));
@@ -1675,7 +1721,10 @@ impl CudaBackend {
         let up_shape = self.buffer_shape(up_buffer)?;
         let out_shape = self.buffer_shape(out_buffer)?;
 
-        if gate_shape.dtype != DataType::F32 || up_shape.dtype != DataType::F32 || out_shape.dtype != DataType::F32 {
+        if gate_shape.dtype != DataType::F32
+            || up_shape.dtype != DataType::F32
+            || out_shape.dtype != DataType::F32
+        {
             return Err(RullurError::UnsupportedOp(
                 "CUDA native Swiglu currently supports F32 only".to_string(),
             ));
@@ -1708,11 +1757,7 @@ impl CudaBackend {
         check_cuda_error().map_err(cuda_to_rullur_error)
     }
 
-    fn execute_geglu_native(
-        &self,
-        op: &MicroOp,
-        buffers: &BufferMap,
-    ) -> RullurResult<()> {
+    fn execute_geglu_native(&self, op: &MicroOp, buffers: &BufferMap) -> RullurResult<()> {
         let gate_buffer = buffers[&op.inputs[0]];
         let up_buffer = buffers[&op.inputs[1]];
         let out_buffer = buffers[&op.outputs[0]];
@@ -1721,7 +1766,10 @@ impl CudaBackend {
         let up_shape = self.buffer_shape(up_buffer)?;
         let out_shape = self.buffer_shape(out_buffer)?;
 
-        if gate_shape.dtype != DataType::F32 || up_shape.dtype != DataType::F32 || out_shape.dtype != DataType::F32 {
+        if gate_shape.dtype != DataType::F32
+            || up_shape.dtype != DataType::F32
+            || out_shape.dtype != DataType::F32
+        {
             return Err(RullurError::UnsupportedOp(
                 "CUDA native Geglu currently supports F32 only".to_string(),
             ));
@@ -1980,11 +2028,7 @@ impl CudaBackend {
         };
 
         unsafe {
-            ffi::launch_alibi_precompute_slopes_fp32(
-                slopes,
-                num_heads as i32,
-                self.stream,
-            );
+            ffi::launch_alibi_precompute_slopes_fp32(slopes, num_heads as i32, self.stream);
         }
 
         let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
@@ -2034,14 +2078,16 @@ impl CudaBackend {
         if idx_shape.num_elements() != num_tokens * top_k {
             return Err(RullurError::UnsupportedOp(format!(
                 "CUDA MoE routing indices shape mismatch: expected {}, got {:?}",
-                num_tokens * top_k, idx_shape.dims
+                num_tokens * top_k,
+                idx_shape.dims
             )));
         }
 
         if weight_shape.num_elements() != num_tokens * top_k {
             return Err(RullurError::UnsupportedOp(format!(
                 "CUDA MoE routing weights shape mismatch: expected {}, got {:?}",
-                num_tokens * top_k, weight_shape.dims
+                num_tokens * top_k,
+                weight_shape.dims
             )));
         }
 
@@ -2158,14 +2204,16 @@ impl CudaBackend {
         if idx_shape.num_elements() != num_tokens * top_k {
             return Err(RullurError::UnsupportedOp(format!(
                 "CUDA DeepSeek MoE routing indices shape mismatch: expected {}, got {:?}",
-                num_tokens * top_k, idx_shape.dims
+                num_tokens * top_k,
+                idx_shape.dims
             )));
         }
 
         if weight_shape.num_elements() != num_tokens * top_k {
             return Err(RullurError::UnsupportedOp(format!(
                 "CUDA DeepSeek MoE routing weights shape mismatch: expected {}, got {:?}",
-                num_tokens * top_k, weight_shape.dims
+                num_tokens * top_k,
+                weight_shape.dims
             )));
         }
 
@@ -2189,9 +2237,9 @@ impl CudaBackend {
 
     fn copy_buffer_to_host(&self, buffer_id: BufferId) -> RullurResult<Vec<u8>> {
         let buffers = self.buffers.read();
-        let record = buffers.get(&buffer_id).ok_or_else(|| {
-            RullurError::Backend(format!("Unknown CUDA buffer {:?}", buffer_id))
-        })?;
+        let record = buffers
+            .get(&buffer_id)
+            .ok_or_else(|| RullurError::Backend(format!("Unknown CUDA buffer {:?}", buffer_id)))?;
 
         let mut host = vec![0u8; record.shape.size_bytes()];
         record
@@ -2203,9 +2251,9 @@ impl CudaBackend {
 
     fn copy_host_into_buffer(&self, buffer_id: BufferId, data: &[u8]) -> RullurResult<()> {
         let mut buffers = self.buffers.write();
-        let record = buffers.get_mut(&buffer_id).ok_or_else(|| {
-            RullurError::Backend(format!("Unknown CUDA buffer {:?}", buffer_id))
-        })?;
+        let record = buffers
+            .get_mut(&buffer_id)
+            .ok_or_else(|| RullurError::Backend(format!("Unknown CUDA buffer {:?}", buffer_id)))?;
 
         if data.len() != record.shape.size_bytes() {
             return Err(RullurError::Backend(format!(
@@ -2222,7 +2270,11 @@ impl CudaBackend {
             .map_err(cuda_to_rullur_error)
     }
 
-    fn execute_via_cpu_bridge(&self, op: &dyn MicroOpTrait, buffers: &BufferMap) -> RullurResult<()> {
+    fn execute_via_cpu_bridge(
+        &self,
+        op: &dyn MicroOpTrait,
+        buffers: &BufferMap,
+    ) -> RullurResult<()> {
         self.ensure_cpu_bridge_warning();
 
         let cpu_backend = CpuBackend::new();
@@ -2267,10 +2319,16 @@ impl CudaBackend {
 
         for tensor_id in &micro_op.outputs {
             let cpu_buffer_id = *cpu_buffer_map.get(tensor_id).ok_or_else(|| {
-                RullurError::Backend(format!("Missing CPU output buffer for tensor {:?}", tensor_id))
+                RullurError::Backend(format!(
+                    "Missing CPU output buffer for tensor {:?}",
+                    tensor_id
+                ))
             })?;
             let gpu_buffer_id = *buffers.get(tensor_id).ok_or_else(|| {
-                RullurError::Backend(format!("Missing GPU output buffer for tensor {:?}", tensor_id))
+                RullurError::Backend(format!(
+                    "Missing GPU output buffer for tensor {:?}",
+                    tensor_id
+                ))
             })?;
 
             let shape = {
@@ -2549,7 +2607,8 @@ impl CudaBackend {
             || out_shape.dtype != DataType::F32
         {
             return Err(RullurError::UnsupportedOp(
-                "CUDA native FP8 FlashAttention currently supports FP8 inputs and F32 output only".to_string(),
+                "CUDA native FP8 FlashAttention currently supports FP8 inputs and F32 output only"
+                    .to_string(),
             ));
         }
 
@@ -2656,7 +2715,11 @@ impl CudaBackend {
         let b_shape = self.buffer_shape(b_buffer)?;
         let out_shape = self.buffer_shape(out_buffer)?;
 
-        let expected_fp8_dtype = if is_e4m3 { DataType::FP8E4M3 } else { DataType::FP8E5M2 };
+        let expected_fp8_dtype = if is_e4m3 {
+            DataType::FP8E4M3
+        } else {
+            DataType::FP8E5M2
+        };
         if a_shape.dtype != expected_fp8_dtype || b_shape.dtype != expected_fp8_dtype {
             return Err(RullurError::UnsupportedOp(format!(
                 "CUDA FP8 GEMM dtype mismatch: expected A={:?}, B={:?}, got A={:?}, B={:?}",
@@ -2674,7 +2737,11 @@ impl CudaBackend {
         let b_ptr = self.buffer_ptr(b_buffer)? as *const std::ffi::c_void;
         let out_ptr = self.buffer_ptr(out_buffer)? as *mut std::ffi::c_void;
 
-        let a_type = if is_e4m3 { ffi::CUDA_R_8F_E4M3 } else { ffi::CUDA_R_8F_E5M2 };
+        let a_type = if is_e4m3 {
+            ffi::CUDA_R_8F_E4M3
+        } else {
+            ffi::CUDA_R_8F_E5M2
+        };
         let b_type = a_type;
         let c_type = ffi::CUDA_R_32F;
 
@@ -2682,7 +2749,9 @@ impl CudaBackend {
         unsafe {
             let result = ffi::cublasLtCreate(&mut cublaslt_handle);
             if result != ffi::CUBLAS_STATUS_SUCCESS {
-                return Err(RullurError::Cuda("Failed to create cuBLAS-Lt handle".to_string()));
+                return Err(RullurError::Cuda(
+                    "Failed to create cuBLAS-Lt handle".to_string(),
+                ));
             }
         }
 
@@ -2745,7 +2814,9 @@ impl Backend for CudaBackend {
         let buffer_id = BufferId(self.next_buffer_id.fetch_add(1, Ordering::Relaxed));
         let mut buffer = CudaBuffer::<u8>::new(shape.size_bytes()).map_err(cuda_to_rullur_error)?;
         let zeros = vec![0u8; shape.size_bytes()];
-        buffer.copy_from_host(&zeros).map_err(cuda_to_rullur_error)?;
+        buffer
+            .copy_from_host(&zeros)
+            .map_err(cuda_to_rullur_error)?;
 
         self.buffers.write().insert(
             buffer_id,
@@ -2770,7 +2841,9 @@ impl Backend for CudaBackend {
         unsafe {
             let result = ffi::cudaStreamSynchronize(self.stream);
             if result != ffi::CUDA_SUCCESS {
-                return Err(RullurError::Cuda("CUDA stream synchronization failed".to_string()));
+                return Err(RullurError::Cuda(
+                    "CUDA stream synchronization failed".to_string(),
+                ));
             }
         }
         Ok(())
@@ -2814,7 +2887,9 @@ impl Backend for CudaBackend {
                 ffi::CUDA_MEMCPY_DEVICE_TO_DEVICE,
             );
             if result != ffi::CUDA_SUCCESS {
-                return Err(RullurError::Cuda("CUDA device-to-device copy failed".to_string()));
+                return Err(RullurError::Cuda(
+                    "CUDA device-to-device copy failed".to_string(),
+                ));
             }
         }
 
@@ -2827,9 +2902,9 @@ impl Backend for CudaBackend {
 
     fn copy_device_to_host(&self, src: BufferId, dst: &mut [u8]) -> RullurResult<()> {
         let buffers = self.buffers.read();
-        let record = buffers.get(&src).ok_or_else(|| {
-            RullurError::Backend(format!("Unknown CUDA buffer {:?}", src))
-        })?;
+        let record = buffers
+            .get(&src)
+            .ok_or_else(|| RullurError::Backend(format!("Unknown CUDA buffer {:?}", src)))?;
 
         if dst.len() < record.shape.size_bytes() {
             return Err(RullurError::Backend(format!(
@@ -2854,7 +2929,8 @@ impl Backend for CudaBackend {
     }
 
     fn free_memory(&self) -> usize {
-        self.total_memory_bytes.saturating_sub(self.allocated_bytes())
+        self.total_memory_bytes
+            .saturating_sub(self.allocated_bytes())
     }
 
     fn init_kv_cache(
@@ -2918,9 +2994,7 @@ fn detect_backend_type() -> BackendType {
         "sm_89" | "sm89" | "sm_86" | "sm86" | "cuda-ada" | "ada" | "4090" | "l40s" => {
             BackendType::CudaAda
         }
-        "sm_90" | "sm90" | "cuda-hopper" | "hopper" | "h100" | "h200" => {
-            BackendType::CudaHopper
-        }
+        "sm_90" | "sm90" | "cuda-hopper" | "hopper" | "h100" | "h200" => BackendType::CudaHopper,
         "sm_100" | "sm100" | "cuda-blackwell" | "blackwell" | "b100" | "b200" => {
             BackendType::CudaBlackwell
         }
@@ -3133,10 +3207,14 @@ mod tests {
         let mut buffer: CudaBuffer<f32> = CudaBuffer::new(10).expect("Failed to allocate");
 
         let host_data = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
-        buffer.copy_from_host(&host_data).expect("Failed to copy to device");
+        buffer
+            .copy_from_host(&host_data)
+            .expect("Failed to copy to device");
 
         let mut result = vec![0.0; 10];
-        buffer.copy_to_host(&mut result).expect("Failed to copy from device");
+        buffer
+            .copy_to_host(&mut result)
+            .expect("Failed to copy from device");
 
         assert_eq!(host_data, result);
     }

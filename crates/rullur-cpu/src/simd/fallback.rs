@@ -106,10 +106,7 @@ pub fn silu_f32_scalar(x: ArrayView2<f32>) -> ndarray::Array2<f32> {
 }
 
 /// Scalar SwiGLU activation
-pub fn swiglu_f32_scalar(
-    gate: ArrayView2<f32>,
-    up: ArrayView2<f32>,
-) -> ndarray::Array2<f32> {
+pub fn swiglu_f32_scalar(gate: ArrayView2<f32>, up: ArrayView2<f32>) -> ndarray::Array2<f32> {
     let mut output = ndarray::Array2::zeros(gate.dim());
     for ((i, j), &g) in gate.indexed_iter() {
         let sigmoid = 1.0 / (1.0 + (-g).exp());

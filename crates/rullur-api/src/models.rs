@@ -198,12 +198,15 @@ impl CompletionRequest {
     }
 
     /// Build a constraint from the request's regex/json_schema fields
-    pub fn build_constraint(&self, _vocab: &rullur_executor::Vocabulary) -> Option<rullur_executor::ConstraintType> {
+    pub fn build_constraint(
+        &self,
+        _vocab: &rullur_executor::Vocabulary,
+    ) -> Option<rullur_executor::ConstraintType> {
         if let Some(ref regex_pattern) = self.regex {
             if let Ok(regex) = regex::Regex::new(regex_pattern) {
-                return Some(rullur_executor::ConstraintType::Regex(
-                    std::sync::Arc::new(regex),
-                ));
+                return Some(rullur_executor::ConstraintType::Regex(std::sync::Arc::new(
+                    regex,
+                )));
             }
         }
         if let Some(ref schema) = self.json_schema {
@@ -377,12 +380,15 @@ impl ChatCompletionRequest {
     }
 
     /// Build a constraint from the request's regex/json_schema fields
-    pub fn build_constraint(&self, _vocab: &rullur_executor::Vocabulary) -> Option<rullur_executor::ConstraintType> {
+    pub fn build_constraint(
+        &self,
+        _vocab: &rullur_executor::Vocabulary,
+    ) -> Option<rullur_executor::ConstraintType> {
         if let Some(ref regex_pattern) = self.regex {
             if let Ok(regex) = regex::Regex::new(regex_pattern) {
-                return Some(rullur_executor::ConstraintType::Regex(
-                    std::sync::Arc::new(regex),
-                ));
+                return Some(rullur_executor::ConstraintType::Regex(std::sync::Arc::new(
+                    regex,
+                )));
             }
         }
         if let Some(ref schema) = self.json_schema {

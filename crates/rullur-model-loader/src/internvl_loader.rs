@@ -273,9 +273,15 @@ mod tests {
     fn test_internvl_weight_names() {
         let names = InternVLWeightNames::new(24, 32);
 
-        assert_eq!(names.vision.patch_embed, "vision_model.embeddings.patch_embedding.weight");
+        assert_eq!(
+            names.vision.patch_embed,
+            "vision_model.embeddings.patch_embedding.weight"
+        );
         assert_eq!(names.projector.linear1_weight, "mlp1.0.weight");
-        assert_eq!(names.language.embed_tokens, "language_model.model.embed_tokens.weight");
+        assert_eq!(
+            names.language.embed_tokens,
+            "language_model.model.embed_tokens.weight"
+        );
     }
 
     #[test]
@@ -291,8 +297,14 @@ mod tests {
     fn test_internvl_llm_layer_names() {
         let layer = InternVLLLMLayerWeightNames::new(0);
 
-        assert_eq!(layer.input_layernorm, "language_model.model.layers.0.input_layernorm.weight");
-        assert_eq!(layer.q_proj, "language_model.model.layers.0.self_attn.q_proj.weight");
+        assert_eq!(
+            layer.input_layernorm,
+            "language_model.model.layers.0.input_layernorm.weight"
+        );
+        assert_eq!(
+            layer.q_proj,
+            "language_model.model.layers.0.self_attn.q_proj.weight"
+        );
     }
 
     #[test]

@@ -74,18 +74,9 @@ impl WhisperWeightNames {
         let mut enc_layers = Vec::with_capacity(encoder_layers);
         for layer_idx in 0..encoder_layers {
             enc_layers.push(WhisperEncoderLayerWeightNames {
-                self_attn_q: format!(
-                    "model.encoder.layers.{}.self_attn.q_proj.weight",
-                    layer_idx
-                ),
-                self_attn_k: format!(
-                    "model.encoder.layers.{}.self_attn.k_proj.weight",
-                    layer_idx
-                ),
-                self_attn_v: format!(
-                    "model.encoder.layers.{}.self_attn.v_proj.weight",
-                    layer_idx
-                ),
+                self_attn_q: format!("model.encoder.layers.{}.self_attn.q_proj.weight", layer_idx),
+                self_attn_k: format!("model.encoder.layers.{}.self_attn.k_proj.weight", layer_idx),
+                self_attn_v: format!("model.encoder.layers.{}.self_attn.v_proj.weight", layer_idx),
                 self_attn_out: format!(
                     "model.encoder.layers.{}.self_attn.out_proj.weight",
                     layer_idx
@@ -106,18 +97,9 @@ impl WhisperWeightNames {
         let mut dec_layers = Vec::with_capacity(decoder_layers);
         for layer_idx in 0..decoder_layers {
             dec_layers.push(WhisperDecoderLayerWeightNames {
-                self_attn_q: format!(
-                    "model.decoder.layers.{}.self_attn.q_proj.weight",
-                    layer_idx
-                ),
-                self_attn_k: format!(
-                    "model.decoder.layers.{}.self_attn.k_proj.weight",
-                    layer_idx
-                ),
-                self_attn_v: format!(
-                    "model.decoder.layers.{}.self_attn.v_proj.weight",
-                    layer_idx
-                ),
+                self_attn_q: format!("model.decoder.layers.{}.self_attn.q_proj.weight", layer_idx),
+                self_attn_k: format!("model.decoder.layers.{}.self_attn.k_proj.weight", layer_idx),
+                self_attn_v: format!("model.decoder.layers.{}.self_attn.v_proj.weight", layer_idx),
                 self_attn_out: format!(
                     "model.decoder.layers.{}.self_attn.out_proj.weight",
                     layer_idx
@@ -238,7 +220,10 @@ mod tests {
             names.decoder_layers[0].encoder_attn_q,
             "model.decoder.layers.0.encoder_attn.q_proj.weight"
         );
-        assert_eq!(names.decoder_embed_tokens, "model.decoder.embed_tokens.weight");
+        assert_eq!(
+            names.decoder_embed_tokens,
+            "model.decoder.embed_tokens.weight"
+        );
         assert_eq!(names.decoder_layer_norm, "model.decoder.layer_norm.weight");
         assert_eq!(names.proj_out, "proj_out.weight");
     }

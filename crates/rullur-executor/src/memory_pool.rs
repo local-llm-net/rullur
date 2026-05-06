@@ -21,11 +21,11 @@
 //! └─────────────────┘
 //! ```
 
-use parking_lot::{RwLock, Mutex};
+use parking_lot::{Mutex, RwLock};
 use rullur_core::{Result, RullurError};
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
 
 /// Pool type for different usage patterns
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -284,11 +284,11 @@ impl MemoryPoolManager {
         // Update global stats
         self.total_allocated.store(
             pools.values().map(|p| p.total_allocated).sum(),
-            Ordering::Relaxed
+            Ordering::Relaxed,
         );
         self.total_in_use.store(
             pools.values().map(|p| p.bytes_in_use).sum(),
-            Ordering::Relaxed
+            Ordering::Relaxed,
         );
 
         Ok(handle)
@@ -307,7 +307,7 @@ impl MemoryPoolManager {
         // Update global stats
         self.total_in_use.store(
             pools.values().map(|p| p.bytes_in_use).sum(),
-            Ordering::Relaxed
+            Ordering::Relaxed,
         );
 
         Ok(())
@@ -377,7 +377,11 @@ impl MemoryPoolManager {
                 println!("    In use: {} bytes", stats.bytes_in_use);
                 println!("    Blocks: {}", stats.num_blocks);
                 println!("    Allocations: {}", stats.num_allocs);
-                println!("    Hits: {} ({:.1}% hit rate)", stats.num_hits, stats.hit_rate * 100.0);
+                println!(
+                    "    Hits: {} ({:.1}% hit rate)",
+                    stats.num_hits,
+                    stats.hit_rate * 100.0
+                );
                 println!();
             }
         }
@@ -481,11 +485,17 @@ mod tests {
 
         // Allocate first block
         let h1 = manager.allocate(PoolType::KVCache, block_size).unwrap();
-        println!("Allocated h1: pool_id={:?}, block_id={}", h1.pool_id, h1.block_id);
+        println!(
+            "Allocated h1: pool_id={:?}, block_id={}",
+            h1.pool_id, h1.block_id
+        );
 
         // Allocate second block
         let h2 = manager.allocate(PoolType::KVCache, block_size).unwrap();
-        println!("Allocated h2: pool_id={:?}, block_id={}", h2.pool_id, h2.block_id);
+        println!(
+            "Allocated h2: pool_id={:?}, block_id={}",
+            h2.pool_id, h2.block_id
+        );
 
         // Free first block
         println!("Freeing h1...");

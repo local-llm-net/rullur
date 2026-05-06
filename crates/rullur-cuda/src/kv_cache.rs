@@ -156,7 +156,10 @@ impl CudaKVCache {
         let dst_offset = (batch_idx * layer.max_seq_len + current_len) * kv_hidden;
 
         // Copy K
-        let k_dst = layer.key_cache.as_raw_ptr().add(dst_offset * std::mem::size_of::<f32>()) as *mut f32;
+        let k_dst = layer
+            .key_cache
+            .as_raw_ptr()
+            .add(dst_offset * std::mem::size_of::<f32>()) as *mut f32;
         crate::ffi::cudaMemcpyAsync(
             k_dst as *mut std::ffi::c_void,
             k_ptr as *const std::ffi::c_void,
@@ -166,7 +169,10 @@ impl CudaKVCache {
         );
 
         // Copy V
-        let v_dst = layer.value_cache.as_raw_ptr().add(dst_offset * std::mem::size_of::<f32>()) as *mut f32;
+        let v_dst = layer
+            .value_cache
+            .as_raw_ptr()
+            .add(dst_offset * std::mem::size_of::<f32>()) as *mut f32;
         crate::ffi::cudaMemcpyAsync(
             v_dst as *mut std::ffi::c_void,
             v_ptr as *const std::ffi::c_void,
@@ -194,15 +200,26 @@ impl CudaKVCache {
 
         let offset = (batch_idx * layer.max_seq_len) * kv_hidden;
 
-        let k_ptr = unsafe { layer.key_cache.as_raw_ptr().add(offset * std::mem::size_of::<f32>()) } as *const f32;
-        let v_ptr = unsafe { layer.value_cache.as_raw_ptr().add(offset * std::mem::size_of::<f32>()) } as *const f32;
+        let k_ptr = unsafe {
+            layer
+                .key_cache
+                .as_raw_ptr()
+                .add(offset * std::mem::size_of::<f32>())
+        } as *const f32;
+        let v_ptr = unsafe {
+            layer
+                .value_cache
+                .as_raw_ptr()
+                .add(offset * std::mem::size_of::<f32>())
+        } as *const f32;
 
         Ok((k_ptr, v_ptr, seq_len))
     }
 
     /// Total GPU memory consumed by the cache, in bytes.
     pub fn memory_bytes(&self) -> usize {
-        let layer_bytes = self.batch_size * self.max_seq_len * self.kv_hidden * std::mem::size_of::<f32>();
+        let layer_bytes =
+            self.batch_size * self.max_seq_len * self.kv_hidden * std::mem::size_of::<f32>();
         2 * self.layers.len() * layer_bytes // key + value
     }
 }

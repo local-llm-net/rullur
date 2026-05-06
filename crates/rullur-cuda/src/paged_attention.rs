@@ -2,11 +2,10 @@
 //!
 //! Efficient attention with block-based KV cache layout.
 
-use crate::{CudaResult, CudaError};
 #[cfg(feature = "cuda")]
 use crate::CudaBackend;
+use crate::{CudaError, CudaResult};
 use std::os::raw::c_int;
-
 
 /// PagedAttention operator (v1 fallback)
 #[cfg(feature = "cuda")]
@@ -20,12 +19,7 @@ pub struct PagedAttention {
 
 #[cfg(feature = "cuda")]
 impl PagedAttention {
-    pub fn new(
-        num_heads: usize,
-        head_dim: usize,
-        num_blocks: usize,
-        block_size: usize,
-    ) -> Self {
+    pub fn new(num_heads: usize, head_dim: usize, num_blocks: usize, block_size: usize) -> Self {
         let scale = 1.0 / (head_dim as f32).sqrt();
         Self {
             num_heads,
@@ -172,12 +166,7 @@ pub struct PagedAttentionV2 {
 
 #[cfg(feature = "cuda")]
 impl PagedAttentionV2 {
-    pub fn new(
-        num_heads: usize,
-        head_dim: usize,
-        num_blocks: usize,
-        block_size: usize,
-    ) -> Self {
+    pub fn new(num_heads: usize, head_dim: usize, num_blocks: usize, block_size: usize) -> Self {
         let scale = 1.0 / (head_dim as f32).sqrt();
         Self {
             num_heads,
@@ -465,7 +454,9 @@ impl PagedAttentionComparison {
                 backend,
             )?;
         }
-        backend.synchronize().map_err(|e| CudaError::Runtime(e.to_string()))?;
+        backend
+            .synchronize()
+            .map_err(|e| CudaError::Runtime(e.to_string()))?;
         let v1_time = start.elapsed() / 10;
 
         // Benchmark v2
@@ -484,7 +475,9 @@ impl PagedAttentionComparison {
                 backend,
             )?;
         }
-        backend.synchronize().map_err(|e| CudaError::Runtime(e.to_string()))?;
+        backend
+            .synchronize()
+            .map_err(|e| CudaError::Runtime(e.to_string()))?;
         let v2_time = start.elapsed() / 10;
 
         Ok((v1_time, v2_time))

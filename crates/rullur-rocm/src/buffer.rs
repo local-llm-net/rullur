@@ -2,8 +2,8 @@
 //!
 //! Provides safe wrappers around hipMalloc/hipFree with typed device buffers.
 
-use crate::ffi::{self, HipError};
 use crate::backend::RocmError;
+use crate::ffi::{self, HipError};
 
 /// HIP device buffer
 pub struct HipBuffer<T> {
@@ -36,7 +36,8 @@ impl<T> HipBuffer<T> {
         if src.len() != self.len {
             return Err(RocmError::InvalidArgument(format!(
                 "Source length {} doesn't match buffer length {}",
-                src.len(), self.len
+                src.len(),
+                self.len
             )));
         }
 
@@ -63,7 +64,8 @@ impl<T> HipBuffer<T> {
         if dst.len() != self.len {
             return Err(RocmError::InvalidArgument(format!(
                 "Destination length {} doesn't match buffer length {}",
-                dst.len(), self.len
+                dst.len(),
+                self.len
             )));
         }
 

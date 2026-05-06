@@ -202,9 +202,9 @@ mod tests {
         assert!(!names.layers[0].is_global_attention);
         assert!(!names.layers[1].is_global_attention);
         assert!(!names.layers[2].is_global_attention);
-        assert!(names.layers[3].is_global_attention);  // 4th layer (index 3)
+        assert!(names.layers[3].is_global_attention); // 4th layer (index 3)
         assert!(!names.layers[4].is_global_attention);
-        assert!(names.layers[7].is_global_attention);  // 8th layer (index 7)
+        assert!(names.layers[7].is_global_attention); // 8th layer (index 7)
         assert!(names.layers[11].is_global_attention); // 12th layer (index 11)
         assert!(names.layers[15].is_global_attention); // 16th layer (index 15)
     }

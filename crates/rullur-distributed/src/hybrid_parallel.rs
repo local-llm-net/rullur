@@ -152,12 +152,16 @@ impl HybridProcessGroups {
 
     /// Get the tensor-parallel group that contains `rank`.
     pub fn tp_group_for_rank(&self, rank: usize) -> Option<&ProcessGroup> {
-        self.tensor_parallel.iter().find(|g| g.ranks.contains(&rank))
+        self.tensor_parallel
+            .iter()
+            .find(|g| g.ranks.contains(&rank))
     }
 
     /// Get the pipeline-parallel group that contains `rank`.
     pub fn pp_group_for_rank(&self, rank: usize) -> Option<&ProcessGroup> {
-        self.pipeline_parallel.iter().find(|g| g.ranks.contains(&rank))
+        self.pipeline_parallel
+            .iter()
+            .find(|g| g.ranks.contains(&rank))
     }
 
     /// Get the data-parallel group that contains `rank`.
@@ -180,16 +184,11 @@ pub struct HybridParallelManager {
 
 impl HybridParallelManager {
     /// Create a new hybrid parallel manager.
-    pub fn new(
-        config: ParallelConfig,
-        backend: Arc<dyn DistributedBackend>,
-    ) -> Self {
+    pub fn new(config: ParallelConfig, backend: Arc<dyn DistributedBackend>) -> Self {
         let groups = HybridProcessGroups::from_config(&config);
         info!(
             "HybridParallelManager: tp={}, pp={}, dp={}",
-            config.tensor_parallel_size,
-            config.pipeline_parallel_size,
-            config.data_parallel_size
+            config.tensor_parallel_size, config.pipeline_parallel_size, config.data_parallel_size
         );
         Self {
             config,

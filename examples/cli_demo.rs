@@ -76,7 +76,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Now you can test the CLI:");
     println!();
     println!("  # Convert to .rullur");
-    println!("  cargo run -p rullur-cli -- convert -i {} -o /tmp/test_model.rullur -v", test_file);
+    println!(
+        "  cargo run -p rullur-cli -- convert -i {} -o /tmp/test_model.rullur -v",
+        test_file
+    );
     println!();
     println!("  # Show info");
     println!("  cargo run -p rullur-cli -- info /tmp/test_model.rullur");

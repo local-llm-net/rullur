@@ -2,7 +2,7 @@
 
 use crate::{
     passes::PassManager,
-    template::{TemplateCache, GraphTemplate},
+    template::{GraphTemplate, TemplateCache},
     CompilationStats, Result,
 };
 use rullur_decomposer::graph::ComputeGraph;
@@ -240,7 +240,10 @@ impl GraphCompiler {
     fn detect_architecture(&self, graph: &ComputeGraph) -> Option<ModelArchitecture> {
         // Simple heuristic: check for sliding window attention
         let has_sliding_window = graph.ops.iter().any(|op| {
-            matches!(op.op_type, rullur_micro_ops::MicroOpType::SlidingWindowAttention { .. })
+            matches!(
+                op.op_type,
+                rullur_micro_ops::MicroOpType::SlidingWindowAttention { .. }
+            )
         });
 
         if has_sliding_window {
@@ -248,9 +251,10 @@ impl GraphCompiler {
         }
 
         // Check for standard attention (likely LLaMA)
-        let has_attention = graph.ops.iter().any(|op| {
-            matches!(op.op_type, rullur_micro_ops::MicroOpType::Attention { .. })
-        });
+        let has_attention = graph
+            .ops
+            .iter()
+            .any(|op| matches!(op.op_type, rullur_micro_ops::MicroOpType::Attention { .. }));
 
         if has_attention {
             return Some(ModelArchitecture::Llama);
@@ -260,7 +264,11 @@ impl GraphCompiler {
     }
 
     /// Apply a cached template to a graph
-    fn apply_template(&self, graph: &ComputeGraph, template: &GraphTemplate) -> Result<ComputeGraph> {
+    fn apply_template(
+        &self,
+        graph: &ComputeGraph,
+        template: &GraphTemplate,
+    ) -> Result<ComputeGraph> {
         // For now, just return the original graph
         // In a full implementation, this would:
         // 1. Map the template structure to the new graph
@@ -304,6 +312,9 @@ mod tests {
     #[test]
     fn test_compiler_creation() {
         let compiler = GraphCompiler::new(CompilerConfig::default());
-        assert_eq!(compiler.config.optimization_level, OptimizationLevel::Standard);
+        assert_eq!(
+            compiler.config.optimization_level,
+            OptimizationLevel::Standard
+        );
     }
 }

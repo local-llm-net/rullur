@@ -13,9 +13,9 @@ use super::block_manager::{BlockAllocator, RequestId};
 use super::cache::PagedKVCache;
 use super::scheduler::Request;
 use parking_lot::Mutex;
+use rullur_core::{Result, RullurError};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use rullur_core::{Result, RullurError};
 
 /// Configuration for chunked prefill
 #[derive(Debug, Clone)]
@@ -274,8 +274,9 @@ impl ChunkedPrefillScheduler {
                 continue;
             }
 
-            if self.config.enable_mixed_batch &&
-               batch.total_prefill_tokens + chunk_size > self.config.max_prefill_tokens_mixed {
+            if self.config.enable_mixed_batch
+                && batch.total_prefill_tokens + chunk_size > self.config.max_prefill_tokens_mixed
+            {
                 continue;
             }
 
@@ -311,14 +312,16 @@ impl ChunkedPrefillScheduler {
                 break;
             }
 
-            if self.config.enable_mixed_batch &&
-               batch.total_prefill_tokens + chunk_size > self.config.max_prefill_tokens_mixed {
+            if self.config.enable_mixed_batch
+                && batch.total_prefill_tokens + chunk_size > self.config.max_prefill_tokens_mixed
+            {
                 waiting.push_front(chunked_req);
                 break;
             }
 
             // Allocate cache
-            let total_len = chunked_req.request.prompt_tokens.len() + chunked_req.request.max_tokens;
+            let total_len =
+                chunked_req.request.prompt_tokens.len() + chunked_req.request.max_tokens;
             self.kv_cache.allocate(chunked_req.request.id, total_len)?;
 
             batch.add_prefill(chunked_req.clone());
@@ -356,10 +359,9 @@ impl ChunkedPrefillScheduler {
     /// Complete a request
     pub fn complete_request(&self, request_id: RequestId) -> Result<()> {
         let mut active_decode = self.active_decode.lock();
-        active_decode.remove(&request_id)
-            .ok_or_else(|| RullurError::Backend(
-                format!("Request {:?} not found", request_id)
-            ))?;
+        active_decode
+            .remove(&request_id)
+            .ok_or_else(|| RullurError::Backend(format!("Request {:?} not found", request_id)))?;
 
         self.kv_cache.free(request_id)?;
 
@@ -386,7 +388,9 @@ impl ChunkedPrefillScheduler {
     /// Get generated tokens for an active decode request
     pub fn get_generated_tokens(&self, request_id: RequestId) -> Option<Vec<u32>> {
         let active_decode = self.active_decode.lock();
-        active_decode.get(&request_id).map(|r| r.generated_tokens.clone())
+        active_decode
+            .get(&request_id)
+            .map(|r| r.generated_tokens.clone())
     }
 
     /// Number of waiting requests
@@ -409,8 +413,8 @@ impl ChunkedPrefillScheduler {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::cache::CacheConfig;
+    use super::*;
 
     #[test]
     fn test_chunked_request() {
@@ -477,12 +481,7 @@ mod tests {
 
         let allocator = Arc::new(BlockAllocator::new(16, 1000));
         let cache = Arc::new(PagedKVCache::new(cache_config, allocator.clone()).unwrap());
-        let scheduler = ChunkedPrefillScheduler::new(
-            chunk_config,
-            2048,
-            allocator,
-            cache,
-        );
+        let scheduler = ChunkedPrefillScheduler::new(chunk_config, 2048, allocator, cache);
 
         // Add a long request
         let request = Request::new(

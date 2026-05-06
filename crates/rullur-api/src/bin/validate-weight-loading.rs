@@ -67,7 +67,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("✓ Weight file exists: {}", config.weights.path);
 
     if !std::path::Path::new(&config.tokenizer.path).exists() {
-        eprintln!("❌ ERROR: Tokenizer file not found: {}", config.tokenizer.path);
+        eprintln!(
+            "❌ ERROR: Tokenizer file not found: {}",
+            config.tokenizer.path
+        );
         eprintln!("   Please download a tokenizer. See instructions below.");
         print_download_instructions();
         return Err("Tokenizer file not found".into());
@@ -82,7 +85,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("  - Layers: {}", metadata.num_layers);
     println!("  - Hidden size: {}", metadata.hidden_size);
     println!("  - Vocab size: {}", metadata.vocab_size);
-    println!("  - Expected weights: {}", 1 + (metadata.num_layers * 9) + 1 + 1);
+    println!(
+        "  - Expected weights: {}",
+        1 + (metadata.num_layers * 9) + 1 + 1
+    );
 
     // Step 4: Create model loader
     println!("\n⚙️  Step 4: Creating model loader");
@@ -100,13 +106,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let start = std::time::Instant::now();
     let engine = match loader.load().await {
         Ok(engine) => {
-            println!("✓ Model loaded successfully in {:.2}s", start.elapsed().as_secs_f32());
+            println!(
+                "✓ Model loaded successfully in {:.2}s",
+                start.elapsed().as_secs_f32()
+            );
             engine
         }
         Err(e) => {
             eprintln!("❌ ERROR: Failed to load model: {}", e);
             eprintln!("\nCommon issues:");
-            eprintln!("  1. Wrong weight format (expected: {})", config.weights.format);
+            eprintln!(
+                "  1. Wrong weight format (expected: {})",
+                config.weights.format
+            );
             eprintln!("  2. Incompatible model architecture");
             eprintln!("  3. Corrupted weight file");
             eprintln!("  4. Missing weights in the file");
@@ -133,14 +145,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("{}", "=".repeat(60));
     println!("\nModel is ready to serve. You can now:");
     println!("  1. Start the server:");
-    println!("     cargo run --bin rullur-server -- --config {}", args.config);
+    println!(
+        "     cargo run --bin rullur-server -- --config {}",
+        args.config
+    );
     println!("\n  2. Test with curl:");
-    println!("     curl -X POST http://localhost:{}/v1/completions \\", config.server.port);
+    println!(
+        "     curl -X POST http://localhost:{}/v1/completions \\",
+        config.server.port
+    );
     println!("       -H \"Content-Type: application/json\" \\");
     println!("       -d '{{");
     println!("         \"model\": \"{}\",", config.model.name);
     println!("         \"prompt\": \"{}\",", args.prompt);
-    println!("         \"max_tokens\": {}",  args.max_tokens);
+    println!("         \"max_tokens\": {}", args.max_tokens);
     println!("       }}'");
 
     Ok(())

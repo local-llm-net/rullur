@@ -1,7 +1,7 @@
 //! Full E5-Mistral embedding model decomposition
 
-use crate::graph::GraphBuilder;
 use crate::e5_mistral::E5MistralDecomposer;
+use crate::graph::GraphBuilder;
 use crate::mistral::TransformerLayerWeights;
 use rullur_core::{DataType, Result, TensorId, TensorShape};
 use rullur_model_loader::ModelMetadata;
@@ -26,7 +26,10 @@ impl E5MistralModel {
     /// Create a new E5-Mistral model
     pub fn new(metadata: ModelMetadata) -> Self {
         let decomposer = E5MistralDecomposer::new(metadata.clone());
-        Self { metadata, decomposer }
+        Self {
+            metadata,
+            decomposer,
+        }
     }
 
     /// Get metadata
@@ -64,20 +67,26 @@ impl E5MistralModel {
         let mut x = embeddings;
         for layer_weights in &weights.layers {
             x = mistral.decompose_transformer_layer(
-                builder, x, layer_weights, batch_size, seq_len,
+                builder,
+                x,
+                layer_weights,
+                batch_size,
+                seq_len,
             )?;
         }
 
         // 3. Final normalization
-        x = mistral.decompose_rms_norm(
-            builder, x, weights.final_norm, batch_size, seq_len,
-        )?;
+        x = mistral.decompose_rms_norm(builder, x, weights.final_norm, batch_size, seq_len)?;
 
         // 4. Last token pooling
-        x = self.decomposer.decompose_last_token_pooling(builder, x, batch_size)?;
+        x = self
+            .decomposer
+            .decompose_last_token_pooling(builder, x, batch_size)?;
 
         // 5. L2 normalize
-        let output = self.decomposer.decompose_l2_normalize(builder, x, batch_size)?;
+        let output = self
+            .decomposer
+            .decompose_l2_normalize(builder, x, batch_size)?;
 
         Ok(output)
     }
@@ -97,15 +106,24 @@ impl E5MistralModel {
 
         let layers: Vec<TransformerLayerWeights> = (0..self.metadata.num_layers)
             .map(|_| TransformerLayerWeights {
-                attn_norm_weight: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-                q_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
-                k_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, kv_dim], DataType::F32)),
-                v_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, kv_dim], DataType::F32)),
-                o_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
-                mlp_norm_weight: builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
-                gate_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
-                up_weight: builder.alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
-                down_weight: builder.alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
+                attn_norm_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
+                q_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
+                k_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, kv_dim], DataType::F32)),
+                v_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, kv_dim], DataType::F32)),
+                o_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32)),
+                mlp_norm_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden], DataType::F32)),
+                gate_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
+                up_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![hidden, intermediate], DataType::F32)),
+                down_weight: builder
+                    .alloc_tensor(TensorShape::new(vec![intermediate, hidden], DataType::F32)),
             })
             .collect();
 
@@ -167,8 +185,9 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-tie_word_embeddings: false,
-eos_token_id: None,        };
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        };
 
         let model = E5MistralModel::new(metadata);
         let mut builder = GraphBuilder::new();

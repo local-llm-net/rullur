@@ -128,11 +128,11 @@ impl MfmaCapability {
     /// TFLOPS for FP16 matrix ops (approximate)
     pub fn peak_tflops_fp16(&self) -> f32 {
         match self {
-            Self::MI300X => 1300.0,  // MI300X
-            Self::MI300A => 1000.0,  // MI300A
-            Self::MI300 => 1300.0,   // MI300
-            Self::MI200 => 362.0,    // MI250X
-            Self::MI100 => 184.6,    // MI100
+            Self::MI300X => 1300.0, // MI300X
+            Self::MI300A => 1000.0, // MI300A
+            Self::MI300 => 1300.0,  // MI300
+            Self::MI200 => 362.0,   // MI250X
+            Self::MI100 => 184.6,   // MI100
             Self::None => 0.0,
         }
     }

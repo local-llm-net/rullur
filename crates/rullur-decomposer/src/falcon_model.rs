@@ -32,19 +32,28 @@ impl FalconModel {
     /// Create a new Falcon 7B model decomposer
     pub fn falcon_7b(metadata: ModelMetadata) -> Self {
         let decomposer = FalconDecomposer::falcon_7b(metadata.clone());
-        Self { metadata, decomposer }
+        Self {
+            metadata,
+            decomposer,
+        }
     }
 
     /// Create a new Falcon 40B model decomposer
     pub fn falcon_40b(metadata: ModelMetadata) -> Self {
         let decomposer = FalconDecomposer::falcon_40b(metadata.clone());
-        Self { metadata, decomposer }
+        Self {
+            metadata,
+            decomposer,
+        }
     }
 
     /// Create with custom settings
     pub fn new(metadata: ModelMetadata, new_decoder_arch: bool) -> Self {
         let decomposer = FalconDecomposer::new(metadata.clone(), new_decoder_arch);
-        Self { metadata, decomposer }
+        Self {
+            metadata,
+            decomposer,
+        }
     }
 
     /// Decompose the full Falcon model

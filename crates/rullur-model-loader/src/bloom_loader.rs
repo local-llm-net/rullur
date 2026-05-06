@@ -82,10 +82,7 @@ impl BloomWeightNames {
 
         for layer_idx in 0..num_layers {
             layers.push(BloomLayerWeightNames {
-                input_norm_weight: format!(
-                    "transformer.h.{}.input_layernorm.weight",
-                    layer_idx
-                ),
+                input_norm_weight: format!("transformer.h.{}.input_layernorm.weight", layer_idx),
                 input_norm_bias: format!("transformer.h.{}.input_layernorm.bias", layer_idx),
                 qkv_weight: format!(
                     "transformer.h.{}.self_attention.query_key_value.weight",
@@ -95,10 +92,7 @@ impl BloomWeightNames {
                     "transformer.h.{}.self_attention.query_key_value.bias",
                     layer_idx
                 ),
-                o_proj_weight: format!(
-                    "transformer.h.{}.self_attention.dense.weight",
-                    layer_idx
-                ),
+                o_proj_weight: format!("transformer.h.{}.self_attention.dense.weight", layer_idx),
                 o_proj_bias: format!("transformer.h.{}.self_attention.dense.bias", layer_idx),
                 post_attn_norm_weight: format!(
                     "transformer.h.{}.post_attention_layernorm.weight",

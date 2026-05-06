@@ -138,15 +138,27 @@ mod tests {
     fn test_dbrx_layer_weight_names() {
         let layer = DbrxLayerWeightNames::new(0, 16);
 
-        assert_eq!(layer.attn_norm, "transformer.blocks.0.norm_attn_norm.weight");
+        assert_eq!(
+            layer.attn_norm,
+            "transformer.blocks.0.norm_attn_norm.weight"
+        );
         assert_eq!(layer.wqkv, "transformer.blocks.0.attn.Wqkv.weight");
         assert_eq!(layer.out_proj, "transformer.blocks.0.attn.out_proj.weight");
         assert_eq!(layer.mlp_norm, "transformer.blocks.0.norm_mlp_norm.weight");
         assert_eq!(layer.router, "transformer.blocks.0.ffn.router.weight");
         assert_eq!(layer.experts.len(), 16);
-        assert_eq!(layer.experts[0].w1, "transformer.blocks.0.ffn.experts.mlp.0.w1.weight");
-        assert_eq!(layer.experts[0].v1, "transformer.blocks.0.ffn.experts.mlp.0.v1.weight");
-        assert_eq!(layer.experts[0].w2, "transformer.blocks.0.ffn.experts.mlp.0.w2.weight");
+        assert_eq!(
+            layer.experts[0].w1,
+            "transformer.blocks.0.ffn.experts.mlp.0.w1.weight"
+        );
+        assert_eq!(
+            layer.experts[0].v1,
+            "transformer.blocks.0.ffn.experts.mlp.0.v1.weight"
+        );
+        assert_eq!(
+            layer.experts[0].w2,
+            "transformer.blocks.0.ffn.experts.mlp.0.w2.weight"
+        );
     }
 
     #[test]
@@ -164,8 +176,17 @@ mod tests {
         let layer = DbrxLayerWeightNames::new(5, 16);
         let expert = &layer.experts[7];
 
-        assert_eq!(expert.w1, "transformer.blocks.5.ffn.experts.mlp.7.w1.weight");
-        assert_eq!(expert.v1, "transformer.blocks.5.ffn.experts.mlp.7.v1.weight");
-        assert_eq!(expert.w2, "transformer.blocks.5.ffn.experts.mlp.7.w2.weight");
+        assert_eq!(
+            expert.w1,
+            "transformer.blocks.5.ffn.experts.mlp.7.w1.weight"
+        );
+        assert_eq!(
+            expert.v1,
+            "transformer.blocks.5.ffn.experts.mlp.7.v1.weight"
+        );
+        assert_eq!(
+            expert.w2,
+            "transformer.blocks.5.ffn.experts.mlp.7.w2.weight"
+        );
     }
 }

@@ -296,9 +296,12 @@ impl SpeculativeGenerator {
             if !draft_seq.is_empty() {
                 let positions: Vec<u32> = (0..draft_seq.len()).map(|p| p as u32).collect();
                 let input = Array2::from_shape_vec((1, draft_seq.len()), draft_seq.clone())
-                    .map_err(|e| RullurError::Backend(format!("Draft prefill shape error: {}", e)))?;
-                let pos = Array2::from_shape_vec((1, positions.len()), positions)
-                    .map_err(|e| RullurError::Backend(format!("Draft prefill positions error: {}", e)))?;
+                    .map_err(|e| {
+                        RullurError::Backend(format!("Draft prefill shape error: {}", e))
+                    })?;
+                let pos = Array2::from_shape_vec((1, positions.len()), positions).map_err(|e| {
+                    RullurError::Backend(format!("Draft prefill positions error: {}", e))
+                })?;
                 let _ = draft_model.forward(
                     &input,
                     &pos,
@@ -315,8 +318,9 @@ impl SpeculativeGenerator {
                 let position = draft_seq.len() as u32;
                 let input = Array2::from_shape_vec((1, 1), vec![last_token])
                     .map_err(|e| RullurError::Backend(format!("Draft input shape error: {}", e)))?;
-                let pos = Array2::from_shape_vec((1, 1), vec![position])
-                    .map_err(|e| RullurError::Backend(format!("Draft positions shape error: {}", e)))?;
+                let pos = Array2::from_shape_vec((1, 1), vec![position]).map_err(|e| {
+                    RullurError::Backend(format!("Draft positions shape error: {}", e))
+                })?;
 
                 let logits = draft_model.forward(
                     &input,
@@ -341,10 +345,12 @@ impl SpeculativeGenerator {
                 // Fallback to standard generation
                 let last_token = *tokens.last().unwrap_or(&0);
                 let position = tokens.len() as u32;
-                let input = Array2::from_shape_vec((1, 1), vec![last_token])
-                    .map_err(|e| RullurError::Backend(format!("Target input shape error: {}", e)))?;
-                let pos = Array2::from_shape_vec((1, 1), vec![position])
-                    .map_err(|e| RullurError::Backend(format!("Target positions shape error: {}", e)))?;
+                let input = Array2::from_shape_vec((1, 1), vec![last_token]).map_err(|e| {
+                    RullurError::Backend(format!("Target input shape error: {}", e))
+                })?;
+                let pos = Array2::from_shape_vec((1, 1), vec![position]).map_err(|e| {
+                    RullurError::Backend(format!("Target positions shape error: {}", e))
+                })?;
                 let logits = target.forward(
                     &input,
                     &pos,
@@ -373,10 +379,12 @@ impl SpeculativeGenerator {
                     accepted.last().copied().unwrap_or(0)
                 };
                 let position = (tokens.len() + accepted.len()) as u32;
-                let input = Array2::from_shape_vec((1, 1), vec![input_token])
-                    .map_err(|e| RullurError::Backend(format!("Verify input shape error: {}", e)))?;
-                let pos = Array2::from_shape_vec((1, 1), vec![position])
-                    .map_err(|e| RullurError::Backend(format!("Verify positions shape error: {}", e)))?;
+                let input = Array2::from_shape_vec((1, 1), vec![input_token]).map_err(|e| {
+                    RullurError::Backend(format!("Verify input shape error: {}", e))
+                })?;
+                let pos = Array2::from_shape_vec((1, 1), vec![position]).map_err(|e| {
+                    RullurError::Backend(format!("Verify positions shape error: {}", e))
+                })?;
 
                 let logits = target.forward(
                     &input,
@@ -423,8 +431,9 @@ impl SpeculativeGenerator {
                 let position = (tokens.len() + accepted.len() - 1) as u32;
                 let input = Array2::from_shape_vec((1, 1), vec![last_token])
                     .map_err(|e| RullurError::Backend(format!("Bonus input shape error: {}", e)))?;
-                let pos = Array2::from_shape_vec((1, 1), vec![position])
-                    .map_err(|e| RullurError::Backend(format!("Bonus positions shape error: {}", e)))?;
+                let pos = Array2::from_shape_vec((1, 1), vec![position]).map_err(|e| {
+                    RullurError::Backend(format!("Bonus positions shape error: {}", e))
+                })?;
 
                 if let Ok(logits) = target.forward(
                     &input,
@@ -533,7 +542,10 @@ impl SpeculativeGenerator {
                             dist
                         })
                         .collect();
-                    return Ok(DraftResult { tokens: draft, probs });
+                    return Ok(DraftResult {
+                        tokens: draft,
+                        probs,
+                    });
                 }
             }
 
@@ -543,8 +555,7 @@ impl SpeculativeGenerator {
             for _ in 0..n_tokens {
                 let token = ((context.len() + tokens.len()) % 1000) as u32;
                 tokens.push(token);
-                let prob_dist =
-                    vec![1.0 / self.config.vocab_size as f32; self.config.vocab_size];
+                let prob_dist = vec![1.0 / self.config.vocab_size as f32; self.config.vocab_size];
                 probs.push(prob_dist);
             }
             return Ok(DraftResult { tokens, probs });
@@ -822,9 +833,7 @@ impl NgramCache {
     }
 
     /// Update the cache with a new token sequence.
-    pub fn update(&mut self,
-        tokens: &[u32],
-    ) {
+    pub fn update(&mut self, tokens: &[u32]) {
         if tokens.len() <= self.n {
             return;
         }
@@ -851,10 +860,7 @@ impl NgramCache {
     /// Look up the current suffix in the cache and return draft tokens.
     ///
     /// Proposes up to `max_draft` continuation tokens by following cached n-grams.
-    pub fn lookup(&self,
-        tokens: &[u32],
-        max_draft: usize,
-    ) -> Vec<u32> {
+    pub fn lookup(&self, tokens: &[u32], max_draft: usize) -> Vec<u32> {
         if tokens.len() < self.n {
             return Vec::new();
         }

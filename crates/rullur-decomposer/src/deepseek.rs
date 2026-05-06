@@ -55,7 +55,8 @@ impl DeepSeekDecomposer {
 
         // Query path: down-projection then up-projection
         // q_a_proj: [batch, seq, hidden] @ [hidden, q_lora_rank] -> [batch, seq, q_lora_rank]
-        let q_latent_shape = TensorShape::new(vec![batch_size, seq_len, q_lora_rank], DataType::F32);
+        let q_latent_shape =
+            TensorShape::new(vec![batch_size, seq_len, q_lora_rank], DataType::F32);
         let q_latent = builder.alloc_tensor(q_latent_shape);
 
         builder.add_op(
@@ -74,7 +75,10 @@ impl DeepSeekDecomposer {
         )?;
 
         // q_b_proj: [batch, seq, q_lora_rank] @ [q_lora_rank, num_heads * head_dim] -> [batch, seq, num_heads * head_dim]
-        let q_proj_shape = TensorShape::new(vec![batch_size, seq_len, num_heads * head_dim], DataType::F32);
+        let q_proj_shape = TensorShape::new(
+            vec![batch_size, seq_len, num_heads * head_dim],
+            DataType::F32,
+        );
         let q_proj = builder.alloc_tensor(q_proj_shape.clone());
 
         builder.add_op(
@@ -96,7 +100,8 @@ impl DeepSeekDecomposer {
         // kv_a_proj: [batch, seq, hidden] @ [hidden, kv_lora_rank + rope_head_dim] -> [batch, seq, kv_lora_rank + rope_head_dim]
         // The extra rope_head_dim is for the decoupled RoPE
         let kv_compressed_dim = kv_lora_rank + rope_head_dim;
-        let kv_compressed_shape = TensorShape::new(vec![batch_size, seq_len, kv_compressed_dim], DataType::F32);
+        let kv_compressed_shape =
+            TensorShape::new(vec![batch_size, seq_len, kv_compressed_dim], DataType::F32);
         let kv_compressed = builder.alloc_tensor(kv_compressed_shape);
 
         builder.add_op(
@@ -117,7 +122,10 @@ impl DeepSeekDecomposer {
         // kv_b_proj: [batch, seq, kv_lora_rank] @ [kv_lora_rank, num_heads * (head_dim - rope_head_dim) * 2] -> K, V
         let kv_nope_dim = head_dim - rope_head_dim;
         let kv_decompressed_dim = num_heads * kv_nope_dim * 2; // K and V without RoPE dims
-        let kv_decompressed_shape = TensorShape::new(vec![batch_size, seq_len, kv_decompressed_dim], DataType::F32);
+        let kv_decompressed_shape = TensorShape::new(
+            vec![batch_size, seq_len, kv_decompressed_dim],
+            DataType::F32,
+        );
         let kv_decompressed = builder.alloc_tensor(kv_decompressed_shape);
 
         builder.add_op(
@@ -136,7 +144,10 @@ impl DeepSeekDecomposer {
         )?;
 
         // Apply MLA attention operation
-        let attn_output_shape = TensorShape::new(vec![batch_size, seq_len, num_heads * head_dim], DataType::F32);
+        let attn_output_shape = TensorShape::new(
+            vec![batch_size, seq_len, num_heads * head_dim],
+            DataType::F32,
+        );
         let attn_output = builder.alloc_tensor(attn_output_shape);
 
         builder.add_op(
@@ -198,7 +209,8 @@ impl DeepSeekDecomposer {
 
         // Router: compute expert selection
         let router_weight = weights.router.expect("MoE layer must have router weight");
-        let router_output_shape = TensorShape::new(vec![batch_size * seq_len, num_experts], DataType::F32);
+        let router_output_shape =
+            TensorShape::new(vec![batch_size * seq_len, num_experts], DataType::F32);
         let router_output = builder.alloc_tensor(router_output_shape);
 
         builder.add_op(
@@ -219,7 +231,8 @@ impl DeepSeekDecomposer {
 
         if let Some(ref shared_weights) = weights.shared_experts {
             // Gate projection for shared experts
-            let gate_shape = TensorShape::new(vec![batch_size, seq_len, intermediate], DataType::F32);
+            let gate_shape =
+                TensorShape::new(vec![batch_size, seq_len, intermediate], DataType::F32);
             let gate_proj = builder.alloc_tensor(gate_shape.clone());
 
             builder.add_op(
@@ -266,7 +279,8 @@ impl DeepSeekDecomposer {
             )?;
 
             // Down projection for shared experts
-            let shared_output_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
+            let shared_output_shape =
+                TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
             let shared_output = builder.alloc_tensor(shared_output_shape);
 
             builder.add_op(
@@ -292,7 +306,8 @@ impl DeepSeekDecomposer {
 
         for (expert_id, expert_weight) in weights.experts.iter().enumerate() {
             // Gate projection
-            let gate_shape = TensorShape::new(vec![batch_size, seq_len, intermediate], DataType::F32);
+            let gate_shape =
+                TensorShape::new(vec![batch_size, seq_len, intermediate], DataType::F32);
             let gate_proj = builder.alloc_tensor(gate_shape.clone());
 
             builder.add_op(
@@ -329,7 +344,8 @@ impl DeepSeekDecomposer {
             )?;
 
             // Down projection
-            let expert_output_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
+            let expert_output_shape =
+                TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
             let expert_output = builder.alloc_tensor(expert_output_shape);
 
             builder.add_op(
@@ -346,7 +362,8 @@ impl DeepSeekDecomposer {
         }
 
         // Combine routed expert outputs
-        let routed_output_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
+        let routed_output_shape =
+            TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
         let routed_output = builder.alloc_tensor(routed_output_shape);
 
         let mut combine_inputs = vec![router_output];
@@ -391,9 +408,15 @@ impl DeepSeekDecomposer {
         let hidden = self.metadata.hidden_size;
         let intermediate = self.metadata.intermediate_size;
 
-        let gate_proj = weights.dense_gate_proj.expect("Dense layer must have gate_proj");
-        let up_proj = weights.dense_up_proj.expect("Dense layer must have up_proj");
-        let down_proj = weights.dense_down_proj.expect("Dense layer must have down_proj");
+        let gate_proj = weights
+            .dense_gate_proj
+            .expect("Dense layer must have gate_proj");
+        let up_proj = weights
+            .dense_up_proj
+            .expect("Dense layer must have up_proj");
+        let down_proj = weights
+            .dense_down_proj
+            .expect("Dense layer must have down_proj");
 
         // Gate projection
         let gate_shape = TensorShape::new(vec![batch_size, seq_len, intermediate], DataType::F32);
@@ -504,13 +527,8 @@ impl DeepSeekDecomposer {
         let is_moe = self.metadata.is_moe_layer(layer_idx);
 
         // 1. Attention block with pre-normalization
-        let attn_norm_output = self.decompose_rms_norm(
-            builder,
-            input,
-            layer_weights.attn_norm,
-            batch_size,
-            seq_len,
-        )?;
+        let attn_norm_output =
+            self.decompose_rms_norm(builder, input, layer_weights.attn_norm, batch_size, seq_len)?;
 
         let attn_output = self.decompose_mla_attention(
             builder,
@@ -549,13 +567,7 @@ impl DeepSeekDecomposer {
                 seq_len,
             )?
         } else {
-            self.decompose_dense_mlp(
-                builder,
-                mlp_norm_output,
-                layer_weights,
-                batch_size,
-                seq_len,
-            )?
+            self.decompose_dense_mlp(builder, mlp_norm_output, layer_weights, batch_size, seq_len)?
         };
 
         // Residual connection: residual1 + mlp_output
@@ -621,7 +633,10 @@ mod tests {
         let metadata = rullur_model_loader::ModelMetadata::deepseek_v2_lite();
         let decomposer = DeepSeekDecomposer::new(metadata.clone());
 
-        assert_eq!(decomposer.metadata.architecture, ModelArchitecture::DeepSeekV2);
+        assert_eq!(
+            decomposer.metadata.architecture,
+            ModelArchitecture::DeepSeekV2
+        );
         assert_eq!(decomposer.metadata.num_layers, 27);
         assert!(decomposer.metadata.uses_mla());
         assert!(decomposer.metadata.is_moe());

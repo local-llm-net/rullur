@@ -52,19 +52,13 @@ fn test_cpu_matrix_multiply() {
     // A = [[1, 2, 3],
     //      [4, 5, 6]]
     let a_data: Vec<f32> = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
-    let a_bytes: Vec<u8> = a_data
-        .iter()
-        .flat_map(|&f| f.to_le_bytes())
-        .collect();
+    let a_bytes: Vec<u8> = a_data.iter().flat_map(|&f| f.to_le_bytes()).collect();
 
     // B = [[1, 2],
     //      [3, 4],
     //      [5, 6]]
     let b_data: Vec<f32> = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
-    let b_bytes: Vec<u8> = b_data
-        .iter()
-        .flat_map(|&f| f.to_le_bytes())
-        .collect();
+    let b_bytes: Vec<u8> = b_data.iter().flat_map(|&f| f.to_le_bytes()).collect();
 
     // Set inputs
     session.set_input(0, &a_bytes).unwrap();
@@ -88,10 +82,26 @@ fn test_cpu_matrix_multiply() {
     //  [4*1 + 5*3 + 6*5, 4*2 + 5*4 + 6*6]]
     // = [[22, 28],
     //    [49, 64]]
-    assert!((c_result[0] - 22.0).abs() < 1e-4, "C[0,0] = {}", c_result[0]);
-    assert!((c_result[1] - 28.0).abs() < 1e-4, "C[0,1] = {}", c_result[1]);
-    assert!((c_result[2] - 49.0).abs() < 1e-4, "C[1,0] = {}", c_result[2]);
-    assert!((c_result[3] - 64.0).abs() < 1e-4, "C[1,1] = {}", c_result[3]);
+    assert!(
+        (c_result[0] - 22.0).abs() < 1e-4,
+        "C[0,0] = {}",
+        c_result[0]
+    );
+    assert!(
+        (c_result[1] - 28.0).abs() < 1e-4,
+        "C[0,1] = {}",
+        c_result[1]
+    );
+    assert!(
+        (c_result[2] - 49.0).abs() < 1e-4,
+        "C[1,0] = {}",
+        c_result[2]
+    );
+    assert!(
+        (c_result[3] - 64.0).abs() < 1e-4,
+        "C[1,1] = {}",
+        c_result[3]
+    );
 
     println!("✓ CPU matrix multiply test passed!");
     println!("  Result: {:?}", c_result);
@@ -134,10 +144,7 @@ fn test_cpu_rms_norm() {
     // Input: [[1, 2, 3, 4],
     //         [2, 4, 6, 8]]
     let input_data: Vec<f32> = vec![1.0, 2.0, 3.0, 4.0, 2.0, 4.0, 6.0, 8.0];
-    let input_bytes: Vec<u8> = input_data
-        .iter()
-        .flat_map(|&f| f.to_le_bytes())
-        .collect();
+    let input_bytes: Vec<u8> = input_data.iter().flat_map(|&f| f.to_le_bytes()).collect();
 
     session.set_input(0, &input_bytes).unwrap();
 
@@ -204,10 +211,7 @@ fn test_cpu_swiglu() {
     // Gate: [[0, 1, 2],
     //        [3, 4, 5]]
     let gate_data: Vec<f32> = vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
-    let gate_bytes: Vec<u8> = gate_data
-        .iter()
-        .flat_map(|&f| f.to_le_bytes())
-        .collect();
+    let gate_bytes: Vec<u8> = gate_data.iter().flat_map(|&f| f.to_le_bytes()).collect();
 
     // Up: [[1, 1, 1],
     //      [1, 1, 1]]
@@ -233,7 +237,11 @@ fn test_cpu_swiglu() {
     // swish(x) = x * sigmoid(x)
     // All values should be reasonable (between 0 and up values)
     for &val in &output {
-        assert!(val >= 0.0 && val <= 6.0, "Output value {} out of range", val);
+        assert!(
+            val >= 0.0 && val <= 6.0,
+            "Output value {} out of range",
+            val
+        );
     }
 
     println!("✓ CPU SwiGLU test passed!");

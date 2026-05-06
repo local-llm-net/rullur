@@ -71,10 +71,7 @@ impl GraphAnalyzer {
         deps
     }
 
-    fn find_longest_path_from(
-        start: usize,
-        deps: &HashMap<usize, Vec<usize>>,
-    ) -> Vec<usize> {
+    fn find_longest_path_from(start: usize, deps: &HashMap<usize, Vec<usize>>) -> Vec<usize> {
         let mut path = vec![start];
         let mut current = start;
 
@@ -167,7 +164,7 @@ pub struct MemoryUsage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rullur_micro_ops::{MicroOp, MicroOpType, BinaryOp};
+    use rullur_micro_ops::{BinaryOp, MicroOp, MicroOpType};
 
     #[test]
     fn test_count_flops() {

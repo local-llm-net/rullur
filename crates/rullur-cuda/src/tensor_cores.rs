@@ -5,10 +5,10 @@
 //!
 //! Performance: 8-16x faster than regular CUDA cores for matrix operations.
 
-#[cfg(feature = "cuda")]
-use crate::{CudaBuffer, CudaResult, check_cuda_error, CudaError};
 #[cfg(not(feature = "cuda"))]
 use crate::CudaError;
+#[cfg(feature = "cuda")]
+use crate::{check_cuda_error, CudaBuffer, CudaError, CudaResult};
 #[cfg(feature = "cuda")]
 use std::ptr;
 
@@ -176,7 +176,7 @@ impl TensorCoreGemm {
     /// * `beta` - Scale factor for existing C (0.0 to overwrite)
     pub fn forward(
         &self,
-        A: &CudaBuffer<u16>,  // FP16 stored as u16
+        A: &CudaBuffer<u16>, // FP16 stored as u16
         B: &CudaBuffer<u16>,
         C: &mut CudaBuffer<f32>,
         m: usize,
@@ -248,9 +248,7 @@ impl TensorCoreGemmBiasGelu {
         k: usize,
         alpha: f32,
     ) -> CudaResult<()> {
-        let bias_ptr = bias
-            .map(|b| b.as_ptr())
-            .unwrap_or(ptr::null());
+        let bias_ptr = bias.map(|b| b.as_ptr()).unwrap_or(ptr::null());
 
         unsafe {
             tensor_core_gemm_bias_gelu(
@@ -330,8 +328,14 @@ mod tests {
         let b_f32 = vec![0.5f32; k * n];
 
         // Convert to FP16 (simplified - in practice use proper FP16 conversion)
-        let a_fp16: Vec<u16> = a_f32.iter().map(|&x| half::f16::from_f32(x).to_bits()).collect();
-        let b_fp16: Vec<u16> = b_f32.iter().map(|&x| half::f16::from_f32(x).to_bits()).collect();
+        let a_fp16: Vec<u16> = a_f32
+            .iter()
+            .map(|&x| half::f16::from_f32(x).to_bits())
+            .collect();
+        let b_fp16: Vec<u16> = b_f32
+            .iter()
+            .map(|&x| half::f16::from_f32(x).to_bits())
+            .collect();
 
         let mut a_dev = CudaBuffer::new(m * k).unwrap();
         let mut b_dev = CudaBuffer::new(k * n).unwrap();
@@ -349,6 +353,11 @@ mod tests {
 
         // Expected: 0.5 * 0.5 * k = 0.25 * 128 = 32.0
         let expected = 32.0;
-        assert!((c_host[0] - expected).abs() < 1.0, "Got {}, expected {}", c_host[0], expected);
+        assert!(
+            (c_host[0] - expected).abs() < 1.0,
+            "Got {}, expected {}",
+            c_host[0],
+            expected
+        );
     }
 }

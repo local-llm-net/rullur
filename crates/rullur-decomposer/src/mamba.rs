@@ -198,10 +198,8 @@ impl MambaDecomposer {
         )?;
 
         // 6. SSM Discretize: compute A_bar, B_bar from continuous params
-        let a_bar_shape = TensorShape::new(
-            vec![batch_size, seq_len, d_inner, d_state],
-            DataType::F32,
-        );
+        let a_bar_shape =
+            TensorShape::new(vec![batch_size, seq_len, d_inner, d_state], DataType::F32);
         let b_bar_shape = a_bar_shape.clone();
         let a_bar = builder.alloc_tensor(a_bar_shape);
         let b_bar = builder.alloc_tensor(b_bar_shape);
@@ -212,7 +210,12 @@ impl MambaDecomposer {
                 d_inner,
                 dt_rank,
             },
-            vec![x_proj_out, weights.a_log, weights.dt_proj_weight, weights.dt_proj_bias],
+            vec![
+                x_proj_out,
+                weights.a_log,
+                weights.dt_proj_weight,
+                weights.dt_proj_bias,
+            ],
             vec![a_bar, b_bar],
             (batch_size * seq_len * d_inner * d_state * 2) as u64,
         )?;
@@ -307,16 +310,15 @@ impl MambaDecomposer {
         let normed = self.decompose_rms_norm(builder, input, weights.norm, batch_size, seq_len)?;
 
         // 2. Mamba block
-        let mamba_out = self.decompose_mamba_block(builder, normed, weights, batch_size, seq_len)?;
+        let mamba_out =
+            self.decompose_mamba_block(builder, normed, weights, batch_size, seq_len)?;
 
         // 3. Residual connection
         let output_shape = TensorShape::new(vec![batch_size, seq_len, d_model], DataType::F32);
         let output = builder.alloc_tensor(output_shape);
 
         builder.add_op(
-            MicroOpType::ElementwiseBinary {
-                op: BinaryOp::Add,
-            },
+            MicroOpType::ElementwiseBinary { op: BinaryOp::Add },
             vec![input, mamba_out],
             vec![output],
             (batch_size * seq_len * d_model) as u64,
@@ -352,8 +354,9 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-tie_word_embeddings: false,
-eos_token_id: None,        }
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        }
     }
 
     #[test]
@@ -377,11 +380,15 @@ eos_token_id: None,        }
         let input = builder.alloc_tensor(input_shape);
 
         let weights = MambaLayerWeights {
-            in_proj: builder.alloc_tensor(TensorShape::new(vec![d_model, 2 * d_inner], DataType::F32)),
-            conv1d_weight: builder.alloc_tensor(TensorShape::new(vec![d_inner, 1, d_conv], DataType::F32)),
+            in_proj: builder
+                .alloc_tensor(TensorShape::new(vec![d_model, 2 * d_inner], DataType::F32)),
+            conv1d_weight: builder
+                .alloc_tensor(TensorShape::new(vec![d_inner, 1, d_conv], DataType::F32)),
             conv1d_bias: builder.alloc_tensor(TensorShape::new(vec![d_inner], DataType::F32)),
-            x_proj: builder.alloc_tensor(TensorShape::new(vec![d_inner, x_proj_dim], DataType::F32)),
-            dt_proj_weight: builder.alloc_tensor(TensorShape::new(vec![dt_rank, d_inner], DataType::F32)),
+            x_proj: builder
+                .alloc_tensor(TensorShape::new(vec![d_inner, x_proj_dim], DataType::F32)),
+            dt_proj_weight: builder
+                .alloc_tensor(TensorShape::new(vec![dt_rank, d_inner], DataType::F32)),
             dt_proj_bias: builder.alloc_tensor(TensorShape::new(vec![d_inner], DataType::F32)),
             a_log: builder.alloc_tensor(TensorShape::new(vec![d_inner, d_state], DataType::F32)),
             d: builder.alloc_tensor(TensorShape::new(vec![d_inner], DataType::F32)),
@@ -418,11 +425,15 @@ eos_token_id: None,        }
         let input = builder.alloc_tensor(input_shape);
 
         let weights = MambaLayerWeights {
-            in_proj: builder.alloc_tensor(TensorShape::new(vec![d_model, 2 * d_inner], DataType::F32)),
-            conv1d_weight: builder.alloc_tensor(TensorShape::new(vec![d_inner, 1, d_conv], DataType::F32)),
+            in_proj: builder
+                .alloc_tensor(TensorShape::new(vec![d_model, 2 * d_inner], DataType::F32)),
+            conv1d_weight: builder
+                .alloc_tensor(TensorShape::new(vec![d_inner, 1, d_conv], DataType::F32)),
             conv1d_bias: builder.alloc_tensor(TensorShape::new(vec![d_inner], DataType::F32)),
-            x_proj: builder.alloc_tensor(TensorShape::new(vec![d_inner, x_proj_dim], DataType::F32)),
-            dt_proj_weight: builder.alloc_tensor(TensorShape::new(vec![dt_rank, d_inner], DataType::F32)),
+            x_proj: builder
+                .alloc_tensor(TensorShape::new(vec![d_inner, x_proj_dim], DataType::F32)),
+            dt_proj_weight: builder
+                .alloc_tensor(TensorShape::new(vec![dt_rank, d_inner], DataType::F32)),
             dt_proj_bias: builder.alloc_tensor(TensorShape::new(vec![d_inner], DataType::F32)),
             a_log: builder.alloc_tensor(TensorShape::new(vec![d_inner, d_state], DataType::F32)),
             d: builder.alloc_tensor(TensorShape::new(vec![d_inner], DataType::F32)),

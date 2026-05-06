@@ -19,7 +19,10 @@ impl E5MistralDecomposer {
     /// Create a new E5-Mistral decomposer
     pub fn new(metadata: ModelMetadata) -> Self {
         let mistral_decomposer = MistralDecomposer::new(metadata.clone());
-        Self { mistral_decomposer, metadata }
+        Self {
+            mistral_decomposer,
+            metadata,
+        }
     }
 
     /// Get metadata
@@ -106,8 +109,9 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-tie_word_embeddings: false,
-eos_token_id: None,        }
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        }
     }
 
     #[test]

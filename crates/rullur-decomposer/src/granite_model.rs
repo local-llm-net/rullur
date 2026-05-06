@@ -1,7 +1,7 @@
 //! Full Granite model decomposition
 
-use crate::graph::GraphBuilder;
 use crate::granite::{GraniteDecomposer, GraniteLayerWeights};
+use crate::graph::GraphBuilder;
 use rullur_core::{DataType, Result, TensorId, TensorShape};
 use rullur_model_loader::ModelMetadata;
 
@@ -78,9 +78,13 @@ impl GraniteModel {
         }
 
         // 3. Final RMS normalization
-        x = self
-            .decomposer
-            .decompose_rms_norm(builder, x, weights.final_norm, batch_size, seq_len)?;
+        x = self.decomposer.decompose_rms_norm(
+            builder,
+            x,
+            weights.final_norm,
+            batch_size,
+            seq_len,
+        )?;
 
         // 4. LM head projection
         let lm_head_output_shape = TensorShape::new(
@@ -143,9 +147,7 @@ impl GraniteModel {
     }
 
     /// Allocate weights for a single transformer layer
-    fn allocate_layer_weights(&self,
-        builder: &mut GraphBuilder,
-    ) -> GraniteLayerWeights {
+    fn allocate_layer_weights(&self, builder: &mut GraphBuilder) -> GraniteLayerWeights {
         let attn_norm_shape = TensorShape::new(vec![self.metadata.hidden_size], DataType::F32);
         let q_weight_shape = TensorShape::new(
             vec![self.metadata.hidden_size, self.metadata.hidden_size],

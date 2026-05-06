@@ -67,7 +67,11 @@ impl Profiler {
     pub fn start(&self, name: &str) -> ProfilingScope {
         ProfilingScope {
             name: name.to_string(),
-            start_time: if self.enabled { Some(Instant::now()) } else { None },
+            start_time: if self.enabled {
+                Some(Instant::now())
+            } else {
+                None
+            },
         }
     }
 
@@ -108,8 +112,10 @@ impl Profiler {
             return;
         }
 
-        println!("{:<30} {:>10} {:>12} {:>12} {:>12}",
-            "Operation", "Count", "Total (ms)", "Avg (ms)", "Max (ms)");
+        println!(
+            "{:<30} {:>10} {:>12} {:>12} {:>12}",
+            "Operation", "Count", "Total (ms)", "Avg (ms)", "Max (ms)"
+        );
         println!("{}", "─".repeat(80));
 
         for profile in &profiles {
@@ -129,7 +135,10 @@ impl Profiler {
         println!("🔥 Top Hotspots:");
         for (i, profile) in profiles.iter().take(5).enumerate() {
             let pct = profile.total_time.as_secs_f64()
-                / profiles.iter().map(|p| p.total_time.as_secs_f64()).sum::<f64>()
+                / profiles
+                    .iter()
+                    .map(|p| p.total_time.as_secs_f64())
+                    .sum::<f64>()
                 * 100.0;
             println!(
                 "   {}. {} - {:.2}ms ({:.1}% of total)",
@@ -239,7 +248,8 @@ impl MemoryProfiler {
         // Group by pool type
         let mut by_pool: HashMap<String, Vec<&MemorySnapshot>> = HashMap::new();
         for snapshot in &self.snapshots {
-            by_pool.entry(snapshot.pool_type.clone())
+            by_pool
+                .entry(snapshot.pool_type.clone())
                 .or_insert_with(Vec::new)
                 .push(snapshot);
         }
@@ -247,10 +257,8 @@ impl MemoryProfiler {
         if !by_pool.is_empty() {
             println!("By Pool Type:");
             for (pool_type, snapshots) in by_pool {
-                let peak = snapshots.iter()
-                    .map(|s| s.in_use_bytes)
-                    .max()
-                    .unwrap_or(0) as f64 / (1024.0 * 1024.0);
+                let peak = snapshots.iter().map(|s| s.in_use_bytes).max().unwrap_or(0) as f64
+                    / (1024.0 * 1024.0);
                 println!("  {}: {:.2} MB peak", pool_type, peak);
             }
             println!();
@@ -308,9 +316,7 @@ impl BottleneckAnalyzer {
         }
 
         // Identify top bottlenecks
-        let total_time: f64 = profiles.iter()
-            .map(|p| p.total_time.as_secs_f64())
-            .sum();
+        let total_time: f64 = profiles.iter().map(|p| p.total_time.as_secs_f64()).sum();
 
         println!("Recommendations:");
         for (i, profile) in profiles.iter().take(3).enumerate() {
@@ -318,7 +324,9 @@ impl BottleneckAnalyzer {
             if pct > 20.0 {
                 println!(
                     " {}. Optimize '{}' ({:.1}% of total time)",
-                    i + 1, profile.name, pct
+                    i + 1,
+                    profile.name,
+                    pct
                 );
             }
         }

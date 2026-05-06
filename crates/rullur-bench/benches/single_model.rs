@@ -2,7 +2,7 @@
 //!
 //! Run with: cargo bench --package rullur-bench --bench single_model
 
-use criterion::{black_box, criterion_group, criterion_main, Criterion, BenchmarkId};
+use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use rullur_bench::{BenchmarkConfig, BenchmarkSuite};
 
 fn benchmark_single_model(c: &mut Criterion) {
@@ -21,16 +21,12 @@ fn benchmark_single_model(c: &mut Criterion) {
             backend: "cpu".to_string(),
         };
 
-        group.bench_with_input(
-            BenchmarkId::new("prefill", input_len),
-            &config,
-            |b, cfg| {
-                b.iter(|| {
-                    let result = suite.single_model.benchmark_prefill(black_box(cfg));
-                    black_box(result)
-                });
-            },
-        );
+        group.bench_with_input(BenchmarkId::new("prefill", input_len), &config, |b, cfg| {
+            b.iter(|| {
+                let result = suite.single_model.benchmark_prefill(black_box(cfg));
+                black_box(result)
+            });
+        });
     }
 
     // Test different output lengths
@@ -44,16 +40,12 @@ fn benchmark_single_model(c: &mut Criterion) {
             backend: "cpu".to_string(),
         };
 
-        group.bench_with_input(
-            BenchmarkId::new("decode", output_len),
-            &config,
-            |b, cfg| {
-                b.iter(|| {
-                    let result = suite.single_model.benchmark_decode(black_box(cfg));
-                    black_box(result)
-                });
-            },
-        );
+        group.bench_with_input(BenchmarkId::new("decode", output_len), &config, |b, cfg| {
+            b.iter(|| {
+                let result = suite.single_model.benchmark_decode(black_box(cfg));
+                black_box(result)
+            });
+        });
     }
 
     // Test different batch sizes
@@ -67,16 +59,12 @@ fn benchmark_single_model(c: &mut Criterion) {
             backend: "cpu".to_string(),
         };
 
-        group.bench_with_input(
-            BenchmarkId::new("batch", batch_size),
-            &config,
-            |b, cfg| {
-                b.iter(|| {
-                    let result = suite.single_model.benchmark_end_to_end(black_box(cfg));
-                    black_box(result)
-                });
-            },
-        );
+        group.bench_with_input(BenchmarkId::new("batch", batch_size), &config, |b, cfg| {
+            b.iter(|| {
+                let result = suite.single_model.benchmark_end_to_end(black_box(cfg));
+                black_box(result)
+            });
+        });
     }
 
     group.finish();

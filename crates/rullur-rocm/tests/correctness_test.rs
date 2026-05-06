@@ -21,9 +21,7 @@ fn generate_random_f32(size: usize) -> Vec<f32> {
 
 fn copy_to_device(data: &[f32]) -> HipDeviceMemory {
     let mut d_mem = HipDeviceMemory::allocate(data.len() * 4).unwrap();
-    d_mem
-        .copy_from_host(bytemuck::cast_slice(data))
-        .unwrap();
+    d_mem.copy_from_host(bytemuck::cast_slice(data)).unwrap();
     d_mem
 }
 
@@ -114,7 +112,8 @@ fn test_flash_attention_correctness() {
     let v = generate_random_f32(size);
 
     // CPU reference
-    let cpu_output = flash_attention_cpu(&q, &k, &v, batch_size, num_heads, seq_len, head_dim, true);
+    let cpu_output =
+        flash_attention_cpu(&q, &k, &v, batch_size, num_heads, seq_len, head_dim, true);
 
     // ROCm
     let ctx = HipContext::new(1).unwrap();
@@ -284,7 +283,9 @@ fn test_rope_correctness() {
     let sin_cache = generate_random_f32(seq_len * (head_dim / 2));
 
     // CPU reference
-    let cpu_output = rope_cpu(&input, &cos_cache, &sin_cache, batch_size, seq_len, num_heads, head_dim);
+    let cpu_output = rope_cpu(
+        &input, &cos_cache, &sin_cache, batch_size, seq_len, num_heads, head_dim,
+    );
 
     // ROCm
     let ctx = HipContext::new(1).unwrap();

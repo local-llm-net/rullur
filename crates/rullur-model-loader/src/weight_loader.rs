@@ -84,14 +84,12 @@ pub struct ModelWeights {
 impl ModelWeights {
     /// Load weights from a SafeTensors file
     pub fn from_safetensors<P: AsRef<Path>>(path: P, metadata: ModelMetadata) -> Result<Self> {
-        let mut file = File::open(path.as_ref()).map_err(|e| {
-            RullurError::ModelLoadError(format!("Failed to open file: {}", e))
-        })?;
+        let mut file = File::open(path.as_ref())
+            .map_err(|e| RullurError::ModelLoadError(format!("Failed to open file: {}", e)))?;
 
         let mut buffer = Vec::new();
-        file.read_to_end(&mut buffer).map_err(|e| {
-            RullurError::ModelLoadError(format!("Failed to read file: {}", e))
-        })?;
+        file.read_to_end(&mut buffer)
+            .map_err(|e| RullurError::ModelLoadError(format!("Failed to read file: {}", e)))?;
 
         let safetensors = SafeTensors::deserialize(&buffer).map_err(|e| {
             RullurError::ModelLoadError(format!("Failed to parse SafeTensors: {}", e))
@@ -123,10 +121,7 @@ impl ModelWeights {
             tensors.insert(name.to_string(), converted_data);
         }
 
-        tracing::info!(
-            "Loaded {} tensors from SafeTensors file",
-            tensors.len()
-        );
+        tracing::info!("Loaded {} tensors from SafeTensors file", tensors.len());
 
         Ok(Self { tensors, metadata })
     }
@@ -172,9 +167,9 @@ impl ModelWeights {
         })?;
 
         // Get unique shard files from weight_map
-        let weight_map = index["weight_map"]
-            .as_object()
-            .ok_or_else(|| RullurError::ModelLoadError("Invalid index: missing weight_map".into()))?;
+        let weight_map = index["weight_map"].as_object().ok_or_else(|| {
+            RullurError::ModelLoadError("Invalid index: missing weight_map".into())
+        })?;
 
         let mut shard_files: std::collections::HashSet<String> = std::collections::HashSet::new();
         for file in weight_map.values() {
@@ -250,7 +245,8 @@ impl ModelWeights {
         let mut tensors = HashMap::new();
 
         // Collect tensor names first to avoid borrow issues
-        let tensor_names: Vec<String> = reader.tensor_names()
+        let tensor_names: Vec<String> = reader
+            .tensor_names()
             .iter()
             .map(|s| s.to_string())
             .collect();

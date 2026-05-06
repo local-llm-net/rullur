@@ -32,13 +32,19 @@ impl Mamba2Model {
     /// Create a new Mamba2 model decomposer
     pub fn new(metadata: ModelMetadata) -> Self {
         let decomposer = Mamba2Decomposer::new(metadata.clone());
-        Self { metadata, decomposer }
+        Self {
+            metadata,
+            decomposer,
+        }
     }
 
     /// Create with custom config
     pub fn with_config(metadata: ModelMetadata, config: Mamba2Config) -> Self {
         let decomposer = Mamba2Decomposer::with_config(metadata.clone(), config);
-        Self { metadata, decomposer }
+        Self {
+            metadata,
+            decomposer,
+        }
     }
 
     /// Get metadata
@@ -79,14 +85,18 @@ impl Mamba2Model {
         // 2. Pass through all Mamba2 layers
         let mut x = embeddings;
         for layer_weights in &weights.layers {
-            x = self.decomposer.decompose_layer(
-                builder, x, layer_weights, batch_size, seq_len,
-            )?;
+            x = self
+                .decomposer
+                .decompose_layer(builder, x, layer_weights, batch_size, seq_len)?;
         }
 
         // 3. Final layer normalization
         x = self.decomposer.decompose_rms_norm(
-            builder, x, weights.final_norm, batch_size, seq_len,
+            builder,
+            x,
+            weights.final_norm,
+            batch_size,
+            seq_len,
         )?;
 
         // 4. LM head projection
@@ -134,14 +144,20 @@ impl Mamba2Model {
         let mut layers = Vec::with_capacity(self.metadata.num_layers);
         for _ in 0..self.metadata.num_layers {
             layers.push(Mamba2LayerWeights {
-                in_proj: builder.alloc_tensor(TensorShape::new(vec![d_model, in_proj_dim], DataType::F32)),
-                conv1d_weight: builder.alloc_tensor(TensorShape::new(vec![d_inner / 2, 1, d_conv], DataType::F32)),
-                conv1d_bias: builder.alloc_tensor(TensorShape::new(vec![d_inner / 2], DataType::F32)),
+                in_proj: builder
+                    .alloc_tensor(TensorShape::new(vec![d_model, in_proj_dim], DataType::F32)),
+                conv1d_weight: builder.alloc_tensor(TensorShape::new(
+                    vec![d_inner / 2, 1, d_conv],
+                    DataType::F32,
+                )),
+                conv1d_bias: builder
+                    .alloc_tensor(TensorShape::new(vec![d_inner / 2], DataType::F32)),
                 a_log: builder.alloc_tensor(TensorShape::new(vec![nheads], DataType::F32)),
                 d: builder.alloc_tensor(TensorShape::new(vec![nheads], DataType::F32)),
                 dt_bias: builder.alloc_tensor(TensorShape::new(vec![nheads], DataType::F32)),
                 norm: builder.alloc_tensor(TensorShape::new(vec![d_model], DataType::F32)),
-                out_proj: builder.alloc_tensor(TensorShape::new(vec![d_model, d_model], DataType::F32)),
+                out_proj: builder
+                    .alloc_tensor(TensorShape::new(vec![d_model, d_model], DataType::F32)),
                 layer_norm: builder.alloc_tensor(TensorShape::new(vec![d_model], DataType::F32)),
             });
         }
@@ -214,8 +230,9 @@ mod tests {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-tie_word_embeddings: false,
-eos_token_id: None,        };
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        };
 
         let model = Mamba2Model::new(metadata);
         let mut builder = GraphBuilder::new();
