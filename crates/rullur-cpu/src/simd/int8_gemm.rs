@@ -294,6 +294,9 @@ unsafe fn _mm256_castsi256_si128_workaround(
 /// - Blocked computation for cache efficiency
 /// - SIMD horizontal sum
 /// - Proper INT32 accumulation
+///
+/// # Safety
+/// Requires AVX2 support. Caller must ensure valid slice bounds.
 #[allow(clippy::too_many_arguments)]
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]

@@ -145,9 +145,9 @@ unsafe fn exp_avx2(x: __m256) -> __m256 {
     // p(x) ≈ 2^x for x in [0, 1]
     let c0 = _mm256_set1_ps(1.0);
     let c1 = _mm256_set1_ps(std::f32::consts::LN_2);
-    let c2 = _mm256_set1_ps(0.240_2265); // ln(2)^2 / 2
-    let c3 = _mm256_set1_ps(0.055_5041); // ln(2)^3 / 6
-    let c4 = _mm256_set1_ps(0.009_6181); // ln(2)^4 / 24
+    let c2 = _mm256_set1_ps(0.240_226_51); // ln(2)^2 / 2
+    let c3 = _mm256_set1_ps(0.055_504_11); // ln(2)^3 / 6
+    let c4 = _mm256_set1_ps(0.009_618_13); // ln(2)^4 / 24
 
     // Horner's method: c0 + x*(c1 + x*(c2 + x*(c3 + x*c4)))
     let mut poly = _mm256_fmadd_ps(t_frac, c4, c3);
