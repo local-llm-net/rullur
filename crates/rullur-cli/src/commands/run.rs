@@ -175,7 +175,6 @@ pub fn run(
     // Generate new tokens
     pb.set_message("decode");
     let mut generated_tokens = Vec::new();
-    let mut pos = num_prompt_tokens;
 
     let decode_start = Instant::now();
 
