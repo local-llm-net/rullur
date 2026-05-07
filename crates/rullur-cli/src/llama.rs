@@ -394,8 +394,7 @@ impl LlamaModel {
         }
 
         // Generate new tokens
-        let mut pos = input_ids.len();
-        for _ in 0..max_new_tokens {
+        for pos in input_ids.len()..(input_ids.len() + max_new_tokens) {
             // Sample next token
             let next_token = self.sample(&last_logits, temperature, top_p);
 
@@ -408,7 +407,6 @@ impl LlamaModel {
 
             // Forward pass for next token
             last_logits = self.forward(next_token, pos, &mut kv_cache);
-            pos += 1;
         }
 
         generated

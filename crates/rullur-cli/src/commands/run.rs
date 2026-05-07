@@ -179,7 +179,8 @@ pub fn run(
 
     let decode_start = Instant::now();
 
-    for i in 0..max_tokens {
+    for pos in num_prompt_tokens..(num_prompt_tokens + max_tokens) {
+        let i = pos - num_prompt_tokens;
         // Sample next token
         let next_token = sample_token(&last_logits, temperature, top_p);
 
@@ -201,7 +202,6 @@ pub fn run(
 
         // Forward pass for next token
         last_logits = model.forward(next_token, pos, &mut kv_cache);
-        pos += 1;
     }
 
     pb.finish_and_clear();

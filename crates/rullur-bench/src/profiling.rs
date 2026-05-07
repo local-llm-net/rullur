@@ -95,7 +95,7 @@ impl Profiler {
     /// Get all profiles
     pub fn get_all_profiles(&self) -> Vec<&OperationProfile> {
         let mut profiles: Vec<_> = self.profiles.values().collect();
-        profiles.sort_by(|a, b| b.total_time.cmp(&a.total_time));
+        profiles.sort_by_key(|p| std::cmp::Reverse(p.total_time));
         profiles
     }
 
