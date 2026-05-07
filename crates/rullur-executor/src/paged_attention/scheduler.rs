@@ -200,7 +200,7 @@ impl ContinuousBatcher {
         let mut waiting = self.waiting.lock();
         {
             let mut waiting_vec: Vec<Request> = waiting.drain(..).collect();
-            waiting_vec.sort_by(|a, b| b.prefix_len.cmp(&a.prefix_len));
+            waiting_vec.sort_by_key(|r| std::cmp::Reverse(r.prefix_len));
             for req in waiting_vec {
                 waiting.push_back(req);
             }
