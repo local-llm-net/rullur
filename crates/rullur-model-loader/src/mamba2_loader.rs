@@ -43,9 +43,7 @@ pub struct Mamba2LayerWeightNames {
 impl Mamba2WeightNames {
     /// Create weight names for Mamba2 model
     pub fn new(num_layers: usize) -> Self {
-        let layers = (0..num_layers)
-            .map(Mamba2LayerWeightNames::new)
-            .collect();
+        let layers = (0..num_layers).map(Mamba2LayerWeightNames::new).collect();
 
         Self {
             embedding: "backbone.embedding.weight".to_string(),

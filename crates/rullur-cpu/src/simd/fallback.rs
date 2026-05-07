@@ -83,7 +83,11 @@ pub fn rmsnorm_f32_fallback(input: &[f32], weight: &[f32], output: &mut [f32], e
     }
     let rms = (sum_sq / n as f32).sqrt();
     let scale = 1.0 / (rms + eps);
-    for (out, (inp, w)) in output.iter_mut().zip(input.iter().zip(weight.iter())).take(n) {
+    for (out, (inp, w)) in output
+        .iter_mut()
+        .zip(input.iter().zip(weight.iter()))
+        .take(n)
+    {
         *out = *inp * *w * scale;
     }
 }

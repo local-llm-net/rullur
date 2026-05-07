@@ -9,11 +9,10 @@ use rullur_core::{Backend, DataType, TensorId, TensorShape};
 use rullur_cpu::CpuBackend;
 use rullur_decomposer::{
     AquilaModel, BaichuanModel, BgeModel, BloomModel, ChatGLMModel, CommandRModel, ComputeGraph,
-    DbrxModel, DeepSeekModel, E5MistralModel, FalconModel, Gemma2Model,
-    GemmaModel, GptJModel, GptNeoXModel, GraniteModel, GraphBuilder, GteQwenModel, InternLMModel,
-    Llama4Model, LlamaModel, Mamba2Model, MambaModel,
-    MistralModel, MixtralModel, MptModel, Phi4Model, PhiModel, Qwen25Model,
-    QwenModel, StableLMModel, StarCoderModel, WhisperModel,
+    DbrxModel, DeepSeekModel, E5MistralModel, FalconModel, Gemma2Model, GemmaModel, GptJModel,
+    GptNeoXModel, GraniteModel, GraphBuilder, GteQwenModel, InternLMModel, Llama4Model, LlamaModel,
+    Mamba2Model, MambaModel, MistralModel, MixtralModel, MptModel, Phi4Model, PhiModel,
+    Qwen25Model, QwenModel, StableLMModel, StarCoderModel, WhisperModel,
 };
 use rullur_executor::InferenceSession;
 use rullur_model_loader::{

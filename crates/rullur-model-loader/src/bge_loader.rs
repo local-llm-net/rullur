@@ -62,9 +62,7 @@ pub struct BgeLayerWeightNames {
 impl BgeWeightNames {
     /// Create weight names for BGE model
     pub fn new(num_layers: usize) -> Self {
-        let layers = (0..num_layers)
-            .map(BgeLayerWeightNames::new)
-            .collect();
+        let layers = (0..num_layers).map(BgeLayerWeightNames::new).collect();
 
         Self {
             word_embeddings: "embeddings.word_embeddings.weight".to_string(),

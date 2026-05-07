@@ -173,7 +173,9 @@ pub struct AwqGemmMetal {
 
 impl AwqGemmMetal {
     pub fn new(group_size: usize) -> Self {
-        Self { _group_size: group_size }
+        Self {
+            _group_size: group_size,
+        }
     }
 
     /// Fused dequantize + GEMM

@@ -79,8 +79,14 @@ impl CompilerConfig {
             enable_fusion: !matches!(level, OptimizationLevel::None | OptimizationLevel::Basic),
             enable_constant_folding: !matches!(level, OptimizationLevel::None),
             enable_dead_code_elimination: !matches!(level, OptimizationLevel::None),
-            enable_memory_optimization: !matches!(level, OptimizationLevel::None | OptimizationLevel::Basic),
-            enable_operation_reordering: !matches!(level, OptimizationLevel::None | OptimizationLevel::Basic),
+            enable_memory_optimization: !matches!(
+                level,
+                OptimizationLevel::None | OptimizationLevel::Basic
+            ),
+            enable_operation_reordering: !matches!(
+                level,
+                OptimizationLevel::None | OptimizationLevel::Basic
+            ),
             print_stats: false,
         }
     }

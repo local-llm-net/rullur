@@ -20,10 +20,7 @@
 //! 5. Decode node deserializes and injects blocks into its KV cache.
 //! 6. Decode node runs decode loop until completion.
 
-use crate::paged_attention::{
-    block_manager::RequestId,
-    cache::PagedKVCache,
-};
+use crate::paged_attention::{block_manager::RequestId, cache::PagedKVCache};
 use ndarray::Array3;
 use parking_lot::Mutex;
 use rullur_core::{Result, RullurError};

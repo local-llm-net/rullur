@@ -200,7 +200,9 @@ pub fn gemm_int8_optimized(
     let n = b_int8.ncols();
 
     if b_int8.nrows() != k {
-        return Err(RullurError::Backend("Matrix dimension mismatch".to_string()));
+        return Err(RullurError::Backend(
+            "Matrix dimension mismatch".to_string(),
+        ));
     }
 
     let mut output = Array2::<f32>::zeros((m, n));

@@ -628,14 +628,16 @@ impl PagedKVCache {
 
                         // Compressed size: indices (num_tokens * dim * bits / 8) + norms (num_tokens * 4)
                         let bits = k.config.bits.bits();
-                        let indices_size = (k.num_tokens * self.config.num_heads * self.config.head_dim * bits)
-                            .div_ceil(8);
+                        let indices_size =
+                            (k.num_tokens * self.config.num_heads * self.config.head_dim * bits)
+                                .div_ceil(8);
                         let norms_size = k.num_tokens * 4;
                         let residual_size = k.residual.len() * 2; // F16Compat = u16
 
                         compressed_bytes += indices_size + norms_size + residual_size + overhead;
-                        let v_indices_size = (v.num_tokens * self.config.num_heads * self.config.head_dim * bits)
-                            .div_ceil(8);
+                        let v_indices_size =
+                            (v.num_tokens * self.config.num_heads * self.config.head_dim * bits)
+                                .div_ceil(8);
                         let v_norms_size = v.num_tokens * 4;
                         let v_residual_size = v.residual.len() * 2;
                         let v_overhead = v.codebook.levels.len() * 4 + v.rotation.matrix.len() * 4;

@@ -2,7 +2,6 @@
 //!
 //! Provides utilities for working with FP16 (half precision) tensors
 
-
 /// Convert F32 slice to F16 (stored as u16)
 pub fn f32_to_f16(data: &[f32]) -> Vec<u16> {
     data.iter().map(|&x| f32_to_f16_bits(x)).collect()

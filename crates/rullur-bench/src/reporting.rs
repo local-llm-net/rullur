@@ -97,8 +97,7 @@ fn format_console(results: &[BenchmarkResult]) -> String {
 
 /// Format results as JSON
 fn format_json(results: &[BenchmarkResult]) -> Result<String, std::io::Error> {
-    serde_json::to_string_pretty(results)
-        .map_err(std::io::Error::other)
+    serde_json::to_string_pretty(results).map_err(std::io::Error::other)
 }
 
 /// Format results as Markdown table

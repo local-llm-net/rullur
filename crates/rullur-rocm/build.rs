@@ -152,4 +152,3 @@ fn detect_gpu_architecture() -> Option<String> {
         .ok()
         .or_else(|| env::var("HIP_PLATFORM").ok())
 }
-

@@ -29,8 +29,7 @@
 //! ```
 
 use crate::disaggregated::{
-    deserialize_kv_blocks, serialize_kv_blocks, DisaggregatedConfig,
-    KvTransferConnector, NodeRole,
+    deserialize_kv_blocks, serialize_kv_blocks, DisaggregatedConfig, KvTransferConnector, NodeRole,
 };
 use crate::lora::{LoRAAdapter, LoRAManager};
 use crate::paged_attention::block_manager::RequestId;
@@ -1145,11 +1144,7 @@ impl<M: ServableModel> ServingEngine<M> {
                         .lock()
                         .remove(&transfer.request_id)
                     {
-                        deserialize_kv_blocks(
-                            &transfer,
-                            &self.kv_cache,
-                            &self.block_allocator,
-                        )?;
+                        deserialize_kv_blocks(&transfer, &self.kv_cache, &self.block_allocator)?;
                         let mut request = Request::new(
                             transfer.request_id,
                             tokens.clone(),
@@ -1168,10 +1163,10 @@ impl<M: ServableModel> ServingEngine<M> {
                                 num_generated: 0,
                             },
                         );
+                    }
                 }
             }
         }
-    }
 
         // Schedule batch
         let batch = self.batcher.schedule()?;

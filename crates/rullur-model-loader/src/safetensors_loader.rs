@@ -34,7 +34,10 @@ impl SafeTensorsLoader {
             })?
         };
 
-        Ok(Self { _mmap: mmap, tensors })
+        Ok(Self {
+            _mmap: mmap,
+            tensors,
+        })
     }
 
     /// Get iterator over tensor names

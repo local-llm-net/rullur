@@ -168,10 +168,7 @@ impl TypedPool {
         self.total_allocated += alloc_size;
         self.bytes_in_use += alloc_size;
 
-        self.blocks
-            .entry(size_class)
-            .or_default()
-            .push_back(block);
+        self.blocks.entry(size_class).or_default().push_back(block);
 
         BlockHandle {
             pool_id: PoolId(0), // Will be set by caller

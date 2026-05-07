@@ -245,8 +245,7 @@ pub fn flash_attention_gqa(
 
     for (q_head, query) in queries.iter().enumerate().take(num_q_heads) {
         let kv_head = q_head / heads_per_group;
-        let output =
-            flash_attention_forward(query, &keys[kv_head], &values[kv_head], config)?;
+        let output = flash_attention_forward(query, &keys[kv_head], &values[kv_head], config)?;
         outputs.push(output);
     }
 

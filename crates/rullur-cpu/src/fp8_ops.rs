@@ -4,9 +4,8 @@
 
 use ndarray::{Array2, ArrayView2};
 use rullur_core::{
-    dequantize_block_fp8_e4m3, dequantize_block_fp8_e5m2,
-    fp8_e4m3_to_f32, fp8_e5m2_to_f32, quantize_block_fp8_e4m3, quantize_block_fp8_e5m2, Result,
-    RullurError,
+    dequantize_block_fp8_e4m3, dequantize_block_fp8_e5m2, fp8_e4m3_to_f32, fp8_e5m2_to_f32,
+    quantize_block_fp8_e4m3, quantize_block_fp8_e5m2, Result, RullurError,
 };
 
 /// Quantize F32 tensor to FP8 with block-wise scaling

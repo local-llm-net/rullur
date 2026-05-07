@@ -220,9 +220,7 @@ impl LlamaModel {
         let mut result = vec![0.0; out_dim];
         for (i, sum) in result.iter_mut().enumerate().take(out_dim) {
             let row_start = i * in_dim;
-            *sum = (0..in_dim)
-                .map(|j| w[row_start + j] * x[j])
-                .sum();
+            *sum = (0..in_dim).map(|j| w[row_start + j] * x[j]).sum();
         }
         result
     }

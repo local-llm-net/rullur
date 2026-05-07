@@ -175,10 +175,7 @@ impl DynamicBatcher {
 
         // Bucket by length
         let bucket = self.get_length_bucket(tokens.len());
-        let sequences = self
-            .pending_sequences
-            .entry(bucket)
-            .or_default();
+        let sequences = self.pending_sequences.entry(bucket).or_default();
         sequences.push(PendingSequence { tokens, request_id });
 
         Ok(())

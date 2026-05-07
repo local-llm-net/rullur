@@ -1,9 +1,6 @@
 //! Batched text generation for high throughput
 
-use crate::{
-    sample_token, Batch, ContinuousBatcher, InferenceSession, KVCache,
-    SamplingStrategy,
-};
+use crate::{sample_token, Batch, ContinuousBatcher, InferenceSession, KVCache, SamplingStrategy};
 use rullur_core::{Result, RullurError};
 use std::collections::HashMap;
 use std::sync::Arc;

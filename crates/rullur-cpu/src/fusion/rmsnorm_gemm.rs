@@ -3,7 +3,6 @@
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
 
-
 /// AVX2-optimized fused RMSNorm + GEMM
 ///
 /// This implementation:

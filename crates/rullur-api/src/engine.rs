@@ -12,10 +12,7 @@ use rullur_cpu::CpuBackend;
 use rullur_distributed::NcclBackend;
 #[cfg(feature = "cuda")]
 use rullur_distributed::NcclId;
-use rullur_distributed::{
-    DistributedBackend, HybridParallelManager, ParallelConfig,
-    ProcessGroup,
-};
+use rullur_distributed::{DistributedBackend, HybridParallelManager, ParallelConfig, ProcessGroup};
 use rullur_executor::serving_engine::StopReason as ServingStopReason;
 use rullur_executor::{
     InferenceSession, PagedKVCache, SamplingStrategy, ServableModel, ServingConfig, ServingEngine,

@@ -158,7 +158,6 @@ pub enum QuantizeOption {
     },
 }
 
-
 /// Statistics from conversion
 #[derive(Debug, Clone)]
 pub struct ConversionStats {

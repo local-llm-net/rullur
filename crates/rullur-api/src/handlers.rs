@@ -6,10 +6,10 @@ use crate::function_calling::{FunctionCallMode, FunctionPromptBuilder};
 use crate::models::{
     ChatCompletionChoice, ChatCompletionRequest, ChatCompletionResponse, ChatMessage,
     CompletionChoice, CompletionRequest, CompletionResponse, EmbeddingData, EmbeddingInput,
-    EmbeddingRequest, EmbeddingResponse, EmbeddingUsage, GenerateRequest,
-    GenerateResponse, HealthResponse, LoRAActivateRequest, LoRAActivateResponse, LoRAListResponse,
-    LoRALoadRequest, LoRALoadResponse, LoRAUnloadRequest, LoRAUnloadResponse, MetricsResponse,
-    ModelInfo, PromptInput, SamplingParams, Usage,
+    EmbeddingRequest, EmbeddingResponse, EmbeddingUsage, GenerateRequest, GenerateResponse,
+    HealthResponse, LoRAActivateRequest, LoRAActivateResponse, LoRAListResponse, LoRALoadRequest,
+    LoRALoadResponse, LoRAUnloadRequest, LoRAUnloadResponse, MetricsResponse, ModelInfo,
+    PromptInput, SamplingParams, Usage,
 };
 use axum::{
     extract::State,

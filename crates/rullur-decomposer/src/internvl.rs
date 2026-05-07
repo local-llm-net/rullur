@@ -130,12 +130,18 @@ impl InternVLDecomposer {
     /// Create a new InternVL decomposer
     pub fn new(metadata: ModelMetadata) -> Self {
         let config = InternVLConfig::default_config();
-        Self { _metadata: metadata, config }
+        Self {
+            _metadata: metadata,
+            config,
+        }
     }
 
     /// Create with custom config
     pub fn with_config(metadata: ModelMetadata, config: InternVLConfig) -> Self {
-        Self { _metadata: metadata, config }
+        Self {
+            _metadata: metadata,
+            config,
+        }
     }
 
     /// Get config
