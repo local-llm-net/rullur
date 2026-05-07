@@ -196,10 +196,10 @@ impl MemoryPlanner {
                 MicroOpType::Attention { .. }
                 | MicroOpType::FlashAttention { .. }
                 | MicroOpType::RingAttention { .. }
-                | MicroOpType::SlidingWindowAttention { .. } => {
-                    if op.inputs.contains(&tensor_id) || op.outputs.contains(&tensor_id) {
-                        return true;
-                    }
+                | MicroOpType::SlidingWindowAttention { .. }
+                    if op.inputs.contains(&tensor_id) || op.outputs.contains(&tensor_id) =>
+                {
+                    return true;
                 }
                 _ => {}
             }
