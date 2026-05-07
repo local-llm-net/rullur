@@ -84,6 +84,7 @@ pub unsafe fn gemm_f32_avx512(
 }
 
 /// Micro-kernel: optimized inner loop with register blocking
+#[allow(clippy::too_many_arguments)]
 #[target_feature(enable = "avx512f")]
 unsafe fn gemm_micro_kernel_avx512(
     a: ArrayView2<f32>,
@@ -171,6 +172,9 @@ unsafe fn scale_matrix_avx512(mut matrix: ArrayViewMut2<f32>, scale: f32) {
 }
 
 /// AVX-512 RMSNorm implementation
+///
+/// # Safety
+/// Requires AVX-512F support. Use `is_x86_feature_detected!("avx512f")` to check.
 #[target_feature(enable = "avx512f")]
 pub unsafe fn rmsnorm_f32_avx512(x: ArrayView2<f32>, eps: f32) -> ndarray::Array2<f32> {
     let (rows, cols) = x.dim();

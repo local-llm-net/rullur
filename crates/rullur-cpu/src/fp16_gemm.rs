@@ -131,6 +131,7 @@ fn gemm_fp16_scalar(
 /// Uses F16C instructions (_mm256_cvtph_ps) for fast FP16->FP32 conversion,
 /// FMA for fused multiply-add, and cache blocking for efficiency.
 #[cfg(target_arch = "x86_64")]
+#[allow(clippy::too_many_arguments)]
 #[target_feature(enable = "avx2", enable = "f16c", enable = "fma")]
 unsafe fn gemm_fp16_avx2_f16c(
     a: &[f16],
@@ -189,7 +190,7 @@ unsafe fn gemm_fp16_avx2_f16c(
                             // Note: f16 is 2 bytes, so we load 16 bytes = 8 f16 values
                             let a_ptr = a.as_ptr().add(i * k + l) as *const i16;
                             let a_i16 = _mm_loadu_si128(a_ptr as *const __m128i);
-                            let a_f32 = _mm256_cvtph_ps(a_i16);
+                            let _a_f32 = _mm256_cvtph_ps(a_i16);
 
                             // For each of the 8 k positions, accumulate B contributions
                             for kk in 0..8 {

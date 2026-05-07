@@ -19,6 +19,9 @@ use ndarray::{Array2, ArrayView2};
 /// * `zero_point` - Dequantization zero-point for B
 ///
 /// This is the most common pattern: activations in FP32, weights in INT8
+///
+/// # Safety
+/// Requires AVX2 support. Use `is_x86_feature_detected!("avx2")` to check.
 #[cfg(target_arch = "x86_64")]
 pub unsafe fn gemm_f32_int8_avx2(
     a: ArrayView2<f32>,
@@ -176,6 +179,9 @@ pub fn gemm_f32_int8_scalar(
 ///
 /// # Returns
 /// Output matrix (M x N) in FP32
+///
+/// # Safety
+/// Requires AVX2 support. Use `is_x86_feature_detected!("avx2")` to check.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 pub unsafe fn gemm_int8_int8_avx2(
@@ -191,7 +197,7 @@ pub unsafe fn gemm_int8_int8_avx2(
 
     let mut c = Array2::zeros((m, n));
     let scale_out = a_scale * b_scale;
-    let scale_vec = _mm256_set1_ps(scale_out);
+    let _scale_vec = _mm256_set1_ps(scale_out);
 
     const BLOCK_M: usize = 4;
     const BLOCK_N: usize = 4;
@@ -206,24 +212,21 @@ pub unsafe fn gemm_int8_int8_avx2(
             // Accumulate over K dimension
             let mut kk = 0;
             while kk + BLOCK_K <= k {
-                for di in 0..BLOCK_M.min(m - i_block) {
-                    let i = i_block + di;
+                for (di, i) in (i_block..(i_block + BLOCK_M).min(m)).enumerate() {
                     let a_ptr = a_int8.as_ptr().add(i * k + kk);
 
                     // Load 32 INT8 values from A
                     let a_vec = _mm256_loadu_si256(a_ptr as *const __m256i);
 
-                    for dj in 0..BLOCK_N.min(n - j_block) {
-                        let j = j_block + dj;
-
+                    for (dj, j) in (j_block..(j_block + BLOCK_N).min(n)).enumerate() {
                         // Load 32 INT8 values from B (column-major)
                         // Note: For row-major B, we need to gather or transpose
-                        let b_ptr = b_int8.as_ptr().add(kk * n + j);
+                        let _b_ptr = b_int8.as_ptr().add(kk * n + j);
 
                         // Gather B values (for row-major layout)
                         let mut b_vals = [0i8; 32];
-                        for l in 0..32 {
-                            b_vals[l] = *b_int8.get_unchecked((kk + l) * n + j);
+                        for (l, b_val) in b_vals.iter_mut().enumerate() {
+                            *b_val = *b_int8.get_unchecked((kk + l) * n + j);
                         }
                         let b_vec = _mm256_loadu_si256(b_vals.as_ptr() as *const __m256i);
 
@@ -253,11 +256,8 @@ pub unsafe fn gemm_int8_int8_avx2(
             }
 
             // Handle remaining K (scalar)
-            for di in 0..BLOCK_M.min(m - i_block) {
-                let i = i_block + di;
-                for dj in 0..BLOCK_N.min(n - j_block) {
-                    let j = j_block + dj;
-
+            for (di, i) in (i_block..(i_block + BLOCK_M).min(m)).enumerate() {
+                for (dj, j) in (j_block..(j_block + BLOCK_N).min(n)).enumerate() {
                     // Extract accumulated sum
                     let acc_array = std::mem::transmute::<__m256i, [i32; 8]>(accs[di][dj]);
                     let mut sum: i32 = acc_array.iter().sum();
@@ -294,6 +294,7 @@ unsafe fn _mm256_castsi256_si128_workaround(
 /// - Blocked computation for cache efficiency
 /// - SIMD horizontal sum
 /// - Proper INT32 accumulation
+#[allow(clippy::too_many_arguments)]
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 pub unsafe fn gemm_int8_tiled_avx2(
@@ -342,8 +343,8 @@ pub unsafe fn gemm_int8_tiled_avx2(
 
                             // Gather 32 INT8 values from B (row-major layout)
                             let mut b_vals = [0i8; 32];
-                            for l in 0..32 {
-                                b_vals[l] = *b_int8.get_unchecked((kk + l) * n + j);
+                            for (l, b_val) in b_vals.iter_mut().enumerate() {
+                                *b_val = *b_int8.get_unchecked((kk + l) * n + j);
                             }
                             let b_vec = _mm256_loadu_si256(b_vals.as_ptr() as *const __m256i);
 

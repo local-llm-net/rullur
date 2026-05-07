@@ -128,7 +128,7 @@ unsafe fn exp_avx2(x: __m256) -> __m256 {
     // exp(x) ≈ 2^(x / ln(2))
     // Using polynomial approximation
 
-    let ln2 = _mm256_set1_ps(std::f32::consts::LN_2);
+    let _ln2 = _mm256_set1_ps(std::f32::consts::LN_2);
     let inv_ln2 = _mm256_set1_ps(1.0 / std::f32::consts::LN_2);
 
     // t = x / ln(2)
@@ -144,10 +144,10 @@ unsafe fn exp_avx2(x: __m256) -> __m256 {
     // 2^frac using polynomial approximation (order 4)
     // p(x) ≈ 2^x for x in [0, 1]
     let c0 = _mm256_set1_ps(1.0);
-    let c1 = _mm256_set1_ps(0.6931472); // ln(2)
-    let c2 = _mm256_set1_ps(0.24022651); // ln(2)^2 / 2
-    let c3 = _mm256_set1_ps(0.05550411); // ln(2)^3 / 6
-    let c4 = _mm256_set1_ps(0.009618129); // ln(2)^4 / 24
+    let c1 = _mm256_set1_ps(std::f32::consts::LN_2);
+    let c2 = _mm256_set1_ps(0.240_2265); // ln(2)^2 / 2
+    let c3 = _mm256_set1_ps(0.055_5041); // ln(2)^3 / 6
+    let c4 = _mm256_set1_ps(0.009_6181); // ln(2)^4 / 24
 
     // Horner's method: c0 + x*(c1 + x*(c2 + x*(c3 + x*c4)))
     let mut poly = _mm256_fmadd_ps(t_frac, c4, c3);
@@ -210,7 +210,7 @@ fn gelu_scalar(input: ArrayView2<f32>, mut output: ArrayViewMut2<f32>) {
 unsafe fn gelu_avx2(input: ArrayView2<f32>, mut output: ArrayViewMut2<f32>) {
     let (batch, hidden) = input.dim();
 
-    let sqrt_2_over_pi = _mm256_set1_ps(0.7978845608);
+    let sqrt_2_over_pi = _mm256_set1_ps(0.797_884_6);
     let coef = _mm256_set1_ps(0.044715);
     let half = _mm256_set1_ps(0.5);
     let one = _mm256_set1_ps(1.0);

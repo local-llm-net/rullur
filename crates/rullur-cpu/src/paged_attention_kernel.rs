@@ -206,7 +206,7 @@ unsafe fn paged_attention_avx2(
     let heads_per_kv = num_heads / num_kv_heads;
     let block_size = config.block_size;
     let scale = config.scale;
-    let scale_vec = _mm256_set1_ps(scale);
+    let _scale_vec = _mm256_set1_ps(scale);
 
     for (req_idx, (block_table, &seq_len)) in block_tables.iter().zip(seq_lens.iter()).enumerate() {
         for head in 0..num_heads {
