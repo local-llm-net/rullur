@@ -34,13 +34,13 @@ jobs:
         run: cargo fmt --check --all
 
       - name: Run Clippy
-        run: cargo clippy --workspace -- -D warnings
+        run: cargo clippy --workspace --exclude rullur-metal -- -D warnings
 
       - name: Check workspace compilation
-        run: cargo check --workspace
+        run: cargo check --workspace --exclude rullur-metal
 
       - name: Run full workspace tests (CPU only)
-        run: cargo test --workspace --exclude rullur-cuda --exclude rullur-rocm
+        run: cargo test --workspace --exclude rullur-cuda --exclude rullur-rocm --exclude rullur-metal
 
       - name: Compile-check compat live test
         run: cargo test -p rullur-api --test compat_live_test --no-run
