@@ -45,7 +45,7 @@ jobs:
         run: cargo check --workspace --exclude rullur-metal
 
       - name: Run CPU tests (exclude GPU crates)
-        run: cargo test --workspace --exclude rullur-cuda --exclude rullur-rocm
+        run: cargo test --workspace --exclude rullur-cuda --exclude rullur-rocm --exclude rullur-metal
 
       - name: Compile-check compat live test
         run: cargo test -p rullur-api --test compat_live_test --no-run
