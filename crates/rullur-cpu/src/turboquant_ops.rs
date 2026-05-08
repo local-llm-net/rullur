@@ -6,9 +6,7 @@
 use ndarray::{Array2, ArrayView2};
 #[cfg(test)]
 use rullur_core::TurboQuantBits;
-use rullur_core::{
-    Result, RullurError, TurboQuantCodebook, TurboQuantConfig, TurboQuantRotation,
-};
+use rullur_core::{Result, RullurError, TurboQuantCodebook, TurboQuantConfig, TurboQuantRotation};
 
 /// CPU TurboQuant quantizer
 ///
