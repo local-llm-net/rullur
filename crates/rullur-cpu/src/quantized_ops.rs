@@ -1,7 +1,9 @@
 //! Quantized operations for CPU backend
 
 use ndarray::{Array2, ArrayView2};
-use rullur_core::{quantize_tensor, QuantizationParams, Result, RullurError};
+#[cfg(test)]
+use rullur_core::quantize_tensor;
+use rullur_core::{QuantizationParams, Result, RullurError};
 
 /// INT8 Quantized Matrix Multiplication
 /// Computes C = A_int8 @ B_int8, with dequantization to FP32
