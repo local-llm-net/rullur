@@ -362,7 +362,7 @@ impl Default for BackendRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rullur_core::{DataType, MicroOpTrait, TensorLayout};
+    use rullur_core::{BufferMap, DataType, MicroOpTrait, TensorLayout};
 
     // Mock backend for testing
     struct MockBackend {

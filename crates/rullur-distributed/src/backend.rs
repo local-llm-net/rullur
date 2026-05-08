@@ -91,7 +91,7 @@ pub trait DistributedBackend: Send + Sync {
     /// After this call, all ranks have the same value.
     ///
     /// # Example
-    /// ```
+    /// ```ignore
     /// // Rank 0: tensor = [1, 2, 3]
     /// // Rank 1: tensor = [4, 5, 6]
     /// backend.all_reduce(&mut tensor, CollectiveOp::Sum).await?;
@@ -118,7 +118,7 @@ pub trait DistributedBackend: Send + Sync {
     /// * `root` - Rank that provides the value
     ///
     /// # Example
-    /// ```
+    /// ```ignore
     /// // Rank 0: tensor = [1, 2, 3]
     /// // Rank 1: tensor = [0, 0, 0]
     /// backend.broadcast(&mut tensor, 0).await?;
@@ -143,7 +143,7 @@ pub trait DistributedBackend: Send + Sync {
     /// Gather tensors from all ranks and concatenate them.
     ///
     /// # Example
-    /// ```
+    /// ```ignore
     /// // Rank 0: tensor = [1, 2]
     /// // Rank 1: tensor = [3, 4]
     /// let result = backend.all_gather(&tensor).await?;

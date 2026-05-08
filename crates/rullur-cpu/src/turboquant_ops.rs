@@ -4,7 +4,7 @@
 //! Implements quantize, dequantize, and fused attention GEMM.
 
 use ndarray::{Array2, ArrayView2};
-use rullur_core::{Result, RullurError, TurboQuantCodebook, TurboQuantConfig, TurboQuantRotation};
+use rullur_core::{Result, RullurError, TurboQuantBits, TurboQuantCodebook, TurboQuantConfig, TurboQuantRotation};
 
 /// CPU TurboQuant quantizer
 ///

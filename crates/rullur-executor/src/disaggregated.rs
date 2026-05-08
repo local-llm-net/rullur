@@ -259,6 +259,7 @@ pub fn deserialize_kv_blocks(
 mod tests {
     use super::*;
     use crate::paged_attention::{BlockAllocator, CacheConfig, PagedKVCache};
+    use rullur_core::DataType;
 
     fn create_test_cache() -> (PagedKVCache, Arc<BlockAllocator>) {
         let config = CacheConfig {

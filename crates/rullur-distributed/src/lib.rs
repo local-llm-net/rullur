@@ -19,7 +19,7 @@
 //!
 //! # Example: Tensor Parallel Inference
 //!
-//! ```rust,no_run
+//! ```ignore
 //! use rullur_distributed::{BackendConfig, NngBackend, DistributedTensor};
 //!
 //! #[tokio::main]
