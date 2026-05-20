@@ -1,0 +1,462 @@
+//! Inference engine sub-module — split out of the original `engine.rs`.
+//!
+//! Each sub-file adds an `impl InferenceEngine` block. Private helpers are
+//! `pub(super)` so siblings and `mod.rs` can call them.
+
+#![allow(unused_imports)]
+
+use crate::errors::{ApiError, ApiResult};
+use crate::models::{GenerateOutput, SamplingParams};
+use ndarray::Array2;
+use rullur_core::{Backend, BackendType, DataType};
+use rullur_cpu::CpuBackend;
+#[cfg(feature = "cuda")]
+use rullur_distributed::NcclBackend;
+#[cfg(feature = "cuda")]
+use rullur_distributed::NcclId;
+use rullur_distributed::{DistributedBackend, HybridParallelManager, ParallelConfig, ProcessGroup};
+use rullur_executor::serving_engine::StopReason as ServingStopReason;
+use rullur_executor::{
+    EngineStats as ServingEngineStats, GenerationOutput, GenerationParams, InferenceSession,
+    LoRAAdapter, PagedKVCache, SamplingStrategy, ServableModel, ServingConfig, ServingEngine,
+    SpeculativeConfig, SpeculativeGenerator, StreamToken, Vocabulary,
+};
+use std::sync::Arc;
+use std::time::Instant;
+use tokenizers::Tokenizer;
+use tokio::sync::mpsc;
+
+use super::{
+    map_backend_selection, BackendSelection, DistributedInitResult, EngineStats,
+    ExecutorStreamEvent, GenerationRequest, GenerationResult, InferenceEngine, LayerBoundary,
+    PendingRequest, SessionBackedModel,
+};
+
+impl InferenceEngine {
+    /// Create a new inference engine without a loaded model
+    pub fn new(
+        model_name: String,
+        tokenizer_path: &str,
+        backend_type: BackendSelection,
+        allow_placeholder: bool,
+        dtype: DataType,
+    ) -> ApiResult<Self> {
+        let tokenizer_raw = Tokenizer::from_file(tokenizer_path)
+            .map_err(|e| ApiError::Internal(format!("Failed to load tokenizer: {}", e)))?;
+
+        let backend = Self::create_backend(backend_type)?;
+        let vocab_size = tokenizer_raw.get_vocab_size(true);
+
+        // Read EOS token: try Llama-3/3.1 tokens first, then legacy tokens
+        let eos_token_id = tokenizer_raw
+            .token_to_id("<|end_of_text|>")
+            .or_else(|| tokenizer_raw.token_to_id("</s>"))
+            .unwrap_or(2);
+
+        // Additional EOS tokens for multi-EOS models (e.g., Llama-3.1 has <|eot_id|>)
+        let additional_eos_token_ids: Vec<u32> = [tokenizer_raw.token_to_id("<|eot_id|>")]
+            .into_iter()
+            .flatten()
+            .collect();
+
+        // Read BOS token: try Llama-3/3.1 tokens first, then legacy tokens
+        let bos_token_id = tokenizer_raw
+            .token_to_id("<|begin_of_text|>")
+            .or_else(|| tokenizer_raw.token_to_id("<s>"));
+
+        if !additional_eos_token_ids.is_empty() {
+            tracing::info!(
+                "EOS token ID: {}, additional EOS tokens: {:?}, BOS token ID: {:?}",
+                eos_token_id,
+                additional_eos_token_ids,
+                bos_token_id
+            );
+        }
+
+        let tokenizer = Arc::new(tokenizer_raw);
+
+        let (distributed_backend, hybrid_manager, parallel_config, tp_rank, pp_rank) =
+            Self::try_init_distributed();
+
+        Ok(Self {
+            model_name,
+            tokenizer,
+            backend,
+            backend_type,
+            allow_placeholder,
+            stats: parking_lot::RwLock::new(EngineStats::default()),
+            vocab_size,
+            eos_token_id,
+            additional_eos_token_ids,
+            bos_token_id,
+            serving_engine: None,
+            request_tx: None,
+            step_loop_handle: None,
+            shutdown_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            session: None,
+            draft_session: None,
+            speculative: None,
+            parallel_config,
+            tp_rank,
+            pp_rank,
+            distributed_backend,
+            hybrid_manager,
+            dtype,
+        })
+    }
+
+    /// Create engine with a pre-loaded inference session
+    pub fn with_session(
+        model_name: String,
+        tokenizer_path: &str,
+        session: Arc<InferenceSession>,
+        max_seq_len: usize,
+        eos_token_id_override: Option<u32>,
+        dtype: DataType,
+    ) -> ApiResult<Self> {
+        Self::with_draft_session(
+            model_name,
+            tokenizer_path,
+            session,
+            None,
+            max_seq_len,
+            eos_token_id_override,
+            dtype,
+        )
+    }
+
+    /// Create engine with target and optional draft inference session
+    pub fn with_draft_session(
+        model_name: String,
+        tokenizer_path: &str,
+        session: Arc<InferenceSession>,
+        draft_session: Option<Arc<InferenceSession>>,
+        max_seq_len: usize,
+        eos_token_id_override: Option<u32>,
+        dtype: DataType,
+    ) -> ApiResult<Self> {
+        let tokenizer_raw = Tokenizer::from_file(tokenizer_path)
+            .map_err(|e| ApiError::Internal(format!("Failed to load tokenizer: {}", e)))?;
+
+        let vocab_size = tokenizer_raw.get_vocab_size(true);
+
+        // Read EOS token: use override if provided, otherwise try Llama-3/3.1 tokens, then legacy
+        let eos_token_id = eos_token_id_override
+            .or_else(|| tokenizer_raw.token_to_id("<|end_of_text|>"))
+            .or_else(|| tokenizer_raw.token_to_id("</s>"))
+            .unwrap_or(2);
+
+        // Additional EOS tokens for multi-EOS models (e.g., Llama-3.1 has <|eot_id|>)
+        let additional_eos_token_ids: Vec<u32> = [tokenizer_raw.token_to_id("<|eot_id|>")]
+            .into_iter()
+            .flatten()
+            .collect();
+
+        // Read BOS token: try Llama-3/3.1 tokens first, then legacy tokens
+        let bos_token_id = tokenizer_raw
+            .token_to_id("<|begin_of_text|>")
+            .or_else(|| tokenizer_raw.token_to_id("<s>"));
+
+        tracing::info!(
+            "Token config: EOS={}, additional EOS={:?}, BOS={:?}",
+            eos_token_id,
+            additional_eos_token_ids,
+            bos_token_id
+        );
+
+        let backend = session.backend();
+        let backend_type = map_backend_selection(session.backend_type());
+
+        let (distributed_backend, hybrid_manager, parallel_config, tp_rank, pp_rank) =
+            Self::try_init_distributed();
+        let tp_group = hybrid_manager
+            .as_ref()
+            .and_then(|m| m.groups().tp_group_for_rank(m.rank()).copied());
+
+        // Derive model config from the compute graph
+        let num_layers = Self::infer_num_layers(&session);
+        let num_heads = Self::infer_num_heads(&session);
+        let num_kv_heads = Self::infer_num_kv_heads(&session);
+        let head_dim = Self::infer_head_dim(&session);
+
+        // Analyze graph for layer boundaries (KV cache interception points)
+        let layer_boundaries = SessionBackedModel::analyze_graph(&session);
+        let hidden_size = num_heads * head_dim;
+
+        tracing::info!(
+            "Inferred model config: {} layers, {} heads, {} kv_heads, head_dim={}, hidden={}, {} layer boundaries found",
+            num_layers, num_heads, num_kv_heads, head_dim, hidden_size, layer_boundaries.len()
+        );
+
+        // Initialize GPU-resident KV cache for autoregressive generation.
+        // This eliminates host↔device copies on every attention layer.
+        backend
+            .init_kv_cache(num_layers, 32, max_seq_len, num_kv_heads, head_dim)
+            .map_err(|e| ApiError::Internal(format!("Failed to initialize KV cache: {}", e)))?;
+        tracing::info!(
+            "GPU-resident KV cache initialized: {} layers, batch=32, seq_len={}",
+            num_layers,
+            max_seq_len
+        );
+
+        // Enable CUDA graph capture on Ampere+ GPUs for static-shape decode steps.
+        #[cfg(feature = "cuda")]
+        {
+            if let Some(cuda_backend) = backend.as_any().downcast_ref::<rullur_cuda::CudaBackend>()
+            {
+                if cuda_backend.backend_type().is_cuda() && cuda_backend.sm_version() >= 80 {
+                    cuda_backend.set_graph_capture_enabled(true);
+                    tracing::info!(
+                        "CUDA graph capture enabled for decode steps (SM{}+)",
+                        cuda_backend.sm_version()
+                    );
+                }
+            }
+        }
+
+        let serving_config = ServingConfig {
+            max_batch_size: 32,
+            max_tokens_per_batch: 4096,
+            block_size: 16,
+            max_blocks: 1024,
+            num_layers,
+            num_heads,
+            num_kv_heads,
+            head_dim,
+            offload_config: Some(rullur_executor::OffloadConfig::default()),
+            max_seq_len,
+            request_timeout_secs: 600,
+            bos_token_id,
+            prepend_bos: bos_token_id.is_some(),
+            turboquant_config: None,
+            chunk_size: 512,
+            dtype,
+            draft_model_path: None,
+            use_cuda_graphs: {
+                #[cfg(feature = "cuda")]
+                {
+                    backend.backend_type().is_cuda()
+                }
+                #[cfg(not(feature = "cuda"))]
+                {
+                    false
+                }
+            },
+            multi_step_size: 3,
+            fp8_kv_cache: false,
+            n_speculate: 4,
+            disaggregated_config: None,
+        };
+
+        let model = SessionBackedModel {
+            session: session.clone(),
+            vocab_size,
+            eos_token_id,
+            additional_eos_token_ids: additional_eos_token_ids.clone(),
+            layer_boundaries,
+            num_layers,
+            num_heads,
+            num_kv_heads,
+            head_dim,
+            hidden_size,
+            distributed_backend: distributed_backend.clone(),
+            tp_group,
+            lora_manager: std::sync::Mutex::new(None),
+            current_adapter: std::sync::Mutex::new(None),
+        };
+
+        // Wrap draft session as a ServableModel if available
+        let draft_model: Option<Arc<dyn ServableModel>> = draft_session.as_ref().map(|draft| {
+            let draft_layer_boundaries = SessionBackedModel::analyze_graph(draft);
+            let draft_num_layers = Self::infer_num_layers(draft);
+            let draft_num_heads = Self::infer_num_heads(draft);
+            let draft_num_kv_heads = Self::infer_num_kv_heads(draft);
+            let draft_head_dim = Self::infer_head_dim(draft);
+            let draft_hidden_size = draft_num_heads * draft_head_dim;
+
+            Arc::new(SessionBackedModel {
+                session: draft.clone(),
+                vocab_size,
+                eos_token_id,
+                additional_eos_token_ids: additional_eos_token_ids.clone(),
+                layer_boundaries: draft_layer_boundaries,
+                num_layers: draft_num_layers,
+                num_heads: draft_num_heads,
+                num_kv_heads: draft_num_kv_heads,
+                head_dim: draft_head_dim,
+                hidden_size: draft_hidden_size,
+                distributed_backend: distributed_backend.clone(),
+                tp_group,
+                lora_manager: std::sync::Mutex::new(None),
+                current_adapter: std::sync::Mutex::new(None),
+            }) as Arc<dyn ServableModel>
+        });
+
+        let tokenizer = Arc::new(tokenizer_raw);
+        let serving_engine = Arc::new(
+            ServingEngine::new(model, tokenizer.clone(), serving_config, draft_model).map_err(
+                |e| ApiError::Internal(format!("Failed to create serving engine: {}", e)),
+            )?,
+        );
+
+        let (request_tx, request_rx) = mpsc::unbounded_channel::<GenerationRequest>();
+        let shutdown_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let shutdown_flag_clone = shutdown_flag.clone();
+
+        // Start the background step loop on a dedicated OS thread
+        // to avoid Tokio scheduler interference and enable true CPU-GPU overlap.
+        let engine_clone = serving_engine.clone();
+        let backend_clone = backend.clone();
+        let step_handle = tokio::task::spawn_blocking(move || {
+            Self::run_step_loop_blocking(engine_clone, backend_clone, request_rx, shutdown_flag_clone);
+        });
+
+        // Initialize speculative generator if draft model is available
+        let speculative = draft_session.as_ref().map(|draft| {
+            let spec_config = SpeculativeConfig {
+                n_speculate: 4,
+                draft_session: Some(draft.clone()),
+                min_acceptance_rate: 0.4,
+                adaptive: true,
+                vocab_size,
+                ngram_cache: None,
+            };
+            parking_lot::Mutex::new(SpeculativeGenerator::new(
+                session.clone(),
+                spec_config,
+                max_seq_len,
+            ))
+        });
+
+        Ok(Self {
+            model_name,
+            tokenizer,
+            backend,
+            backend_type,
+            allow_placeholder: false,
+            stats: parking_lot::RwLock::new(EngineStats::default()),
+            vocab_size,
+            eos_token_id,
+            additional_eos_token_ids,
+            bos_token_id,
+            serving_engine: Some(serving_engine),
+            request_tx: Some(request_tx),
+            step_loop_handle: Some(step_handle),
+            shutdown_flag,
+            session: Some(session),
+            draft_session,
+            speculative,
+            parallel_config,
+            tp_rank,
+            pp_rank,
+            distributed_backend,
+            hybrid_manager,
+            dtype,
+        })
+    }
+
+    /// Infer number of layers from the session graph
+    pub(super) fn infer_num_layers(session: &InferenceSession) -> usize {
+        let graph = session.graph();
+        let attn_count = graph
+            .ops
+            .iter()
+            .filter(|op| {
+                matches!(
+                    op.op_type,
+                    rullur_micro_ops::MicroOpType::FlashAttention { .. }
+                        | rullur_micro_ops::MicroOpType::Attention { .. }
+                )
+            })
+            .count();
+
+        if attn_count > 0 {
+            attn_count
+        } else {
+            32
+        }
+    }
+
+    /// Infer number of attention heads from the session graph
+    pub(super) fn infer_num_heads(session: &InferenceSession) -> usize {
+        let graph = session.graph();
+        for op in &graph.ops {
+            if let rullur_micro_ops::MicroOpType::FlashAttention { num_heads, .. } = op.op_type {
+                return num_heads;
+            }
+        }
+        32
+    }
+
+    /// Infer number of KV heads from the session graph
+    pub(super) fn infer_num_kv_heads(session: &InferenceSession) -> usize {
+        let graph = session.graph();
+        for op in &graph.ops {
+            if let rullur_micro_ops::MicroOpType::FlashAttention {
+                num_heads,
+                num_kv_heads,
+                ..
+            } = op.op_type
+            {
+                return num_kv_heads.unwrap_or(num_heads);
+            }
+        }
+        // Fallback: try RoPE ops
+        for op in &graph.ops {
+            if let rullur_micro_ops::MicroOpType::RoPE { num_kv_heads, .. } = op.op_type {
+                return num_kv_heads;
+            }
+        }
+        32
+    }
+
+    /// Infer head dimension from the session graph
+    pub(super) fn infer_head_dim(session: &InferenceSession) -> usize {
+        let graph = session.graph();
+        for op in &graph.ops {
+            if let rullur_micro_ops::MicroOpType::FlashAttention { head_dim, .. } = op.op_type {
+                return head_dim;
+            }
+        }
+        128
+    }
+
+    pub(super) fn create_backend(backend_type: BackendSelection) -> ApiResult<Arc<dyn Backend>> {
+        match backend_type {
+            BackendSelection::Cpu => Ok(Arc::new(CpuBackend::new()) as Arc<dyn Backend>),
+            #[cfg(feature = "cuda")]
+            BackendSelection::Cuda => {
+                use rullur_cuda::CudaBackend;
+                CudaBackend::new(0)
+                    .map(|b| Arc::new(b) as Arc<dyn Backend>)
+                    .map_err(|e| {
+                        ApiError::Internal(format!("Failed to create CUDA backend: {}", e))
+                    })
+            }
+            #[cfg(feature = "metal")]
+            BackendSelection::Metal => {
+                tracing::info!(
+                    "Metal backend selected, using CPU backend (Metal integration pending)"
+                );
+                Ok(Arc::new(CpuBackend::new()) as Arc<dyn Backend>)
+            }
+            BackendSelection::Auto => {
+                #[cfg(feature = "cuda")]
+                {
+                    use rullur_cuda::CudaBackend;
+                    if let Ok(cuda_backend) = CudaBackend::new(0) {
+                        tracing::info!("Using CUDA backend with temporary CPU execution bridge");
+                        return Ok(Arc::new(cuda_backend) as Arc<dyn Backend>);
+                    }
+                }
+                tracing::info!("Using CPU backend");
+                Ok(Arc::new(CpuBackend::new()) as Arc<dyn Backend>)
+            }
+            #[allow(unreachable_patterns)]
+            _ => Err(ApiError::Internal(format!(
+                "Backend {:?} not supported in this build",
+                backend_type
+            ))),
+        }
+    }
+}

@@ -52,7 +52,7 @@ fn dispatch_gemm_f32(
 ) -> Result<()> {
     #[cfg(feature = "cuda")]
     {
-        if matches!(device, Device::Cuda(_)) {
+        if matches!(_device, Device::Cuda(_)) {
             // TODO: When DistributedTensor carries a GPU buffer, extract the
             // device pointer directly and call cuBLAS without this H<->D copy.
             return cuda_gemm_f32(a, b, c, alpha, beta, trans_a, trans_b);

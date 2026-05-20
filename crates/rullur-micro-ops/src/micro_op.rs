@@ -214,8 +214,15 @@ pub enum MicroOpType {
     // ==========================================
     // NORMALIZATION OPS
     // ==========================================
-    /// RMS Normalization
+    /// RMS Normalization (unweighted). Inputs: [input]. Outputs: [normalized].
+    /// Weight is applied separately via ElementwiseBinary(Mul).
     RmsNorm { eps: f32, hidden_size: usize },
+
+    /// RMS Normalization fused with weight scaling. Inputs: [input, weight].
+    /// Outputs: [normalized * weight]. Backends with a weighted RmsNorm kernel
+    /// dispatch this in a single pass; otherwise the fusion pass leaves the
+    /// unfused RmsNorm + ElementwiseBinary(Mul) pair in place.
+    RmsNormWeighted { eps: f32, hidden_size: usize },
 
     /// Layer Normalization
     LayerNorm { eps: f32, hidden_size: usize },

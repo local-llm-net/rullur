@@ -793,3 +793,102 @@ async fn live_error_responses_have_consistent_schema() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// New: Streaming stop-sequence verification
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn live_stream_stops_before_stop_sequence_and_emits_done() {
+    let Some(config) = maybe_live_api_config() else {
+        return;
+    };
+
+    let payload = json!({
+        "model": "rullur",
+        "prompt": "Count to ten: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10",
+        "max_tokens": 64,
+        "temperature": 0.0,
+        "stop": ["7"],
+    });
+
+    let response = http_client()
+        .post(config.endpoint("/v1/completions/stream"))
+        .json(&payload)
+        .send()
+        .await
+        .expect("send stream with stop sequence");
+
+    assert!(response.status().is_success());
+
+    let body = response.text().await.expect("read stream body");
+    let events = parse_sse_events(&body);
+
+    let data_events: Vec<_> = events.iter().filter(|e| e.data != "[DONE]").collect();
+    let done_events: Vec<_> = events.iter().filter(|e| e.data == "[DONE]").collect();
+
+    assert!(!data_events.is_empty(), "should have at least one data chunk");
+    assert_eq!(done_events.len(), 1, "should have exactly one [DONE] marker");
+
+    // Concatenate all text chunks and verify the stop sequence does not appear
+    let full_text: String = data_events
+        .iter()
+        .filter_map(|e| {
+            serde_json::from_str::<Value>(&e.data)
+                .ok()
+                .and_then(|v| v["choices"][0]["text"].as_str().map(|s| s.to_string()))
+        })
+        .collect();
+
+    assert!(
+        !full_text.contains("7"),
+        "streamed output should not contain the stop sequence '7': {full_text}",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// New: Multi-stop-sequence test (first matching stop wins)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn live_multi_stop_sequence_first_match_wins() {
+    let Some(config) = maybe_live_api_config() else {
+        return;
+    };
+
+    let payload = json!({
+        "model": "rullur",
+        "prompt": "List letters: A, B, C, D, E, F, G, H, I, J",
+        "max_tokens": 64,
+        "temperature": 0.0,
+        "stop": ["E", "G"],
+    });
+
+    let response = http_client()
+        .post(config.endpoint("/v1/completions"))
+        .json(&payload)
+        .send()
+        .await
+        .expect("send completion with multiple stop sequences");
+
+    assert!(response.status().is_success());
+
+    let body: Value = response.json().await.expect("parse completion response");
+    let text = body["choices"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    assert!(
+        !text.contains("E"),
+        "output should not contain 'E' (first stop sequence match): {text}",
+    );
+
+    let finish_reason = body["choices"][0]["finish_reason"]
+        .as_str()
+        .unwrap_or_default();
+    assert_eq!(
+        finish_reason, "stop",
+        "finish_reason should be 'stop' when a stop sequence is hit"
+    );
+}

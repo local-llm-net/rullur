@@ -701,3 +701,190 @@ fn default_top_p() -> f32 {
 fn default_n() -> usize {
     1
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use rullur_executor::Vocabulary;
+
+    fn test_vocab() -> Vocabulary {
+        Vocabulary::new(vec![
+            "<unk>".to_string(),
+            "<s>".to_string(),
+            "</s>".to_string(),
+            "a".to_string(),
+            "b".to_string(),
+            "c".to_string(),
+            "{".to_string(),
+            "}".to_string(),
+            "\"".to_string(),
+            ":".to_string(),
+            ",".to_string(),
+            "0".to_string(),
+            "1".to_string(),
+            " ".to_string(),
+        ])
+    }
+
+    #[test]
+    fn test_build_constraint_regex() {
+        let vocab = test_vocab();
+        let req = CompletionRequest {
+            model: "test".to_string(),
+            prompt: PromptInput::Single("hello".to_string()),
+            max_tokens: 10,
+            temperature: 1.0,
+            top_p: 1.0,
+            top_k: None,
+            n: 1,
+            stream: false,
+            stop: None,
+            presence_penalty: 0.0,
+            frequency_penalty: 0.0,
+            user: None,
+            regex: Some(r"^[a-z]+$".to_string()),
+            json_schema: None,
+            logprobs: None,
+            stream_options: None,
+            lora_adapter: None,
+        };
+
+        let constraint = req.build_constraint(&vocab);
+        assert!(
+            constraint.is_some(),
+            "build_constraint should return Some for valid regex"
+        );
+        assert!(
+            matches!(constraint, Some(rullur_executor::ConstraintType::Regex(_))),
+            "constraint should be Regex variant"
+        );
+    }
+
+    #[test]
+    fn test_build_constraint_json_schema() {
+        let vocab = test_vocab();
+        let req = CompletionRequest {
+            model: "test".to_string(),
+            prompt: PromptInput::Single("hello".to_string()),
+            max_tokens: 10,
+            temperature: 1.0,
+            top_p: 1.0,
+            top_k: None,
+            n: 1,
+            stream: false,
+            stop: None,
+            presence_penalty: 0.0,
+            frequency_penalty: 0.0,
+            user: None,
+            regex: None,
+            json_schema: Some(json!({"type": "object"})),
+            logprobs: None,
+            stream_options: None,
+            lora_adapter: None,
+        };
+
+        let constraint = req.build_constraint(&vocab);
+        assert!(
+            constraint.is_some(),
+            "build_constraint should return Some for json_schema"
+        );
+        assert!(
+            matches!(
+                constraint,
+                Some(rullur_executor::ConstraintType::JsonSchema(_))
+            ),
+            "constraint should be JsonSchema variant"
+        );
+    }
+
+    #[test]
+    fn test_build_constraint_none() {
+        let vocab = test_vocab();
+        let req = CompletionRequest {
+            model: "test".to_string(),
+            prompt: PromptInput::Single("hello".to_string()),
+            max_tokens: 10,
+            temperature: 1.0,
+            top_p: 1.0,
+            top_k: None,
+            n: 1,
+            stream: false,
+            stop: None,
+            presence_penalty: 0.0,
+            frequency_penalty: 0.0,
+            user: None,
+            regex: None,
+            json_schema: None,
+            logprobs: None,
+            stream_options: None,
+            lora_adapter: None,
+        };
+
+        let constraint = req.build_constraint(&vocab);
+        assert!(
+            constraint.is_none(),
+            "build_constraint should return None when no constraint fields are set"
+        );
+    }
+
+    #[test]
+    fn test_build_constraint_invalid_regex_returns_none() {
+        let vocab = test_vocab();
+        let req = CompletionRequest {
+            model: "test".to_string(),
+            prompt: PromptInput::Single("hello".to_string()),
+            max_tokens: 10,
+            temperature: 1.0,
+            top_p: 1.0,
+            top_k: None,
+            n: 1,
+            stream: false,
+            stop: None,
+            presence_penalty: 0.0,
+            frequency_penalty: 0.0,
+            user: None,
+            regex: Some(r"[invalid".to_string()),
+            json_schema: None,
+            logprobs: None,
+            stream_options: None,
+            lora_adapter: None,
+        };
+
+        let constraint = req.build_constraint(&vocab);
+        assert!(
+            constraint.is_none(),
+            "build_constraint should return None for invalid regex"
+        );
+    }
+
+    #[test]
+    fn test_build_constraint_regex_takes_precedence_over_json() {
+        let vocab = test_vocab();
+        let req = CompletionRequest {
+            model: "test".to_string(),
+            prompt: PromptInput::Single("hello".to_string()),
+            max_tokens: 10,
+            temperature: 1.0,
+            top_p: 1.0,
+            top_k: None,
+            n: 1,
+            stream: false,
+            stop: None,
+            presence_penalty: 0.0,
+            frequency_penalty: 0.0,
+            user: None,
+            regex: Some(r"^abc$".to_string()),
+            json_schema: Some(json!({"type": "string"})),
+            logprobs: None,
+            stream_options: None,
+            lora_adapter: None,
+        };
+
+        let constraint = req.build_constraint(&vocab);
+        assert!(
+            matches!(constraint, Some(rullur_executor::ConstraintType::Regex(_))),
+            "regex should take precedence over json_schema"
+        );
+    }
+}

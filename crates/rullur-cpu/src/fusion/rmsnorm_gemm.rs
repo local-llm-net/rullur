@@ -1,5 +1,6 @@
 //! SIMD-optimized fused RMSNorm + GEMM implementations
 
+#[cfg(target_arch = "x86_64")]
 use ndarray::{ArrayView2, ArrayViewMut2};
 
 #[cfg(target_arch = "x86_64")]

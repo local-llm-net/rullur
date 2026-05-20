@@ -106,10 +106,11 @@ impl Bf16RoPECuda {
         seq_len: i32,
         num_heads: i32,
         head_dim: i32,
+        rotary_dim: i32,
         stream: ffi::CudaStreamT,
     ) {
         ffi::launch_bf16_rope(
-            input, output, cos_cache, sin_cache, batch_size, seq_len, num_heads, head_dim, stream,
+            input, output, cos_cache, sin_cache, batch_size, seq_len, num_heads, head_dim, rotary_dim, stream,
         );
     }
 }

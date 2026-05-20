@@ -22,7 +22,7 @@
 
 use crate::{fusion::FusionPattern, passes::OptimizationPass, Result};
 use rullur_decomposer::graph::ComputeGraph;
-use rullur_micro_ops::{MicroOp, MicroOpType};
+use rullur_micro_ops::{BinaryOp, MicroOp, MicroOpType};
 
 pub struct FusionDetectionPass {
     /// Enabled fusion patterns
@@ -64,6 +64,46 @@ impl FusionDetectionPass {
             pattern: FusionPattern::RmsNormGemm,
             ops: vec![i, i + 1],
             expected_speedup: 1.7,
+        })
+    }
+
+    /// Detect RmsNorm followed by ElementwiseBinary(Mul) where the multiply's
+    /// other input is the RmsNorm weight. Collapsing the pair into a single
+    /// `RmsNormWeighted` op eliminates a kernel launch per RmsNorm site
+    /// (2N+1 launches per forward pass on transformer models).
+    fn detect_rmsnorm_weighted(&self, ops: &[MicroOp], i: usize) -> Option<FusionOpportunity> {
+        if i + 1 >= ops.len() {
+            return None;
+        }
+
+        let op1 = &ops[i];
+        let op2 = &ops[i + 1];
+
+        if !matches!(op1.op_type, MicroOpType::RmsNorm { .. }) {
+            return None;
+        }
+
+        if !matches!(
+            op2.op_type,
+            MicroOpType::ElementwiseBinary { op: BinaryOp::Mul }
+        ) {
+            return None;
+        }
+
+        // op2 must consume op1's output as one of its two inputs. The other
+        // input is the weight.
+        if op2.inputs.len() != 2 || op1.outputs.len() != 1 {
+            return None;
+        }
+        let norm_out = op1.outputs[0];
+        if op2.inputs[0] != norm_out && op2.inputs[1] != norm_out {
+            return None;
+        }
+
+        Some(FusionOpportunity {
+            pattern: FusionPattern::RmsNormWeighted,
+            ops: vec![i, i + 1],
+            expected_speedup: FusionPattern::RmsNormWeighted.expected_speedup(),
         })
     }
 
@@ -121,6 +161,9 @@ impl FusionDetectionPass {
             match opp.pattern {
                 FusionPattern::RmsNormGemm => {
                     graph = self.apply_rmsnorm_gemm_fusion(graph, &opp.ops)?;
+                }
+                FusionPattern::RmsNormWeighted => {
+                    graph = self.apply_rmsnorm_weighted_fusion(graph, &opp.ops)?;
                 }
                 FusionPattern::ElementwiseChain => {
                     graph = self.apply_elementwise_chain_fusion(graph, &opp.ops)?;
@@ -208,6 +251,53 @@ impl FusionDetectionPass {
         Ok(graph)
     }
 
+    /// Apply RmsNorm + ElementwiseBinary(Mul) -> RmsNormWeighted fusion.
+    fn apply_rmsnorm_weighted_fusion(
+        &self,
+        mut graph: ComputeGraph,
+        op_indices: &[usize],
+    ) -> Result<ComputeGraph> {
+        if op_indices.len() != 2 {
+            return Ok(graph);
+        }
+
+        let rmsnorm_idx = op_indices[0];
+        let mul_idx = op_indices[1];
+
+        let rmsnorm_op = &graph.ops[rmsnorm_idx];
+        let mul_op = &graph.ops[mul_idx];
+
+        let (eps, hidden_size) = match &rmsnorm_op.op_type {
+            MicroOpType::RmsNorm { eps, hidden_size } => (*eps, *hidden_size),
+            _ => return Ok(graph),
+        };
+
+        let norm_out = rmsnorm_op.outputs[0];
+        let weight_id = if mul_op.inputs[0] == norm_out {
+            mul_op.inputs[1]
+        } else {
+            mul_op.inputs[0]
+        };
+
+        let fused_op = MicroOp {
+            id: rmsnorm_op.id,
+            op_type: MicroOpType::RmsNormWeighted { eps, hidden_size },
+            inputs: vec![rmsnorm_op.inputs[0], weight_id],
+            outputs: mul_op.outputs.clone(),
+            attributes: rmsnorm_op.attributes.clone(),
+            hardware_hint: rmsnorm_op.hardware_hint,
+            flops: rmsnorm_op.flops + mul_op.flops,
+            fusable: false,
+        };
+
+        graph.ops[rmsnorm_idx] = fused_op;
+        graph.ops.remove(mul_idx);
+
+        tracing::info!("Applied RmsNorm+Mul -> RmsNormWeighted fusion");
+
+        Ok(graph)
+    }
+
     /// Apply elementwise chain fusion
     fn apply_elementwise_chain_fusion(
         &self,
@@ -268,8 +358,15 @@ impl OptimizationPass for FusionDetectionPass {
 
         // Scan for fusion opportunities
         for i in 0..graph.ops.len() {
-            // Check RmsNorm+GEMM fusion
+            // Check RmsNorm+GEMM fusion (legacy unweighted-RmsNorm path)
             if let Some(opp) = self.detect_rmsnorm_gemm(&graph.ops, i) {
+                opportunities.push(opp);
+            }
+
+            // Check RmsNorm+Mul -> RmsNormWeighted fusion. The LLaMA-family
+            // decomposer emits this pair at every norm site; collapsing it
+            // is what actually eliminates kernel-launch overhead in practice.
+            if let Some(opp) = self.detect_rmsnorm_weighted(&graph.ops, i) {
                 opportunities.push(opp);
             }
 
@@ -432,6 +529,124 @@ mod tests {
 
         // Verify FLOP count is preserved
         assert_eq!(result.ops[0].flops, 1100); // 100 + 1000
+    }
+
+    #[test]
+    fn test_detect_rmsnorm_weighted() {
+        let pass = FusionDetectionPass::new();
+
+        let ops = vec![
+            MicroOp {
+                id: 0,
+                op_type: MicroOpType::RmsNorm {
+                    eps: 1e-5,
+                    hidden_size: 512,
+                },
+                inputs: vec![TensorId(0)],
+                outputs: vec![TensorId(1)],
+                flops: 100,
+                attributes: rullur_micro_ops::MicroOpAttributes::default(),
+                hardware_hint: rullur_micro_ops::HardwareHint::CudaCore,
+                fusable: true,
+            },
+            MicroOp {
+                id: 1,
+                op_type: MicroOpType::ElementwiseBinary { op: BinaryOp::Mul },
+                inputs: vec![TensorId(1), TensorId(2)], // norm_out, weight
+                outputs: vec![TensorId(3)],
+                flops: 50,
+                attributes: rullur_micro_ops::MicroOpAttributes::default(),
+                hardware_hint: rullur_micro_ops::HardwareHint::CudaCore,
+                fusable: true,
+            },
+        ];
+
+        let opp = pass.detect_rmsnorm_weighted(&ops, 0);
+        assert!(opp.is_some());
+        let opp = opp.unwrap();
+        assert_eq!(opp.ops, vec![0, 1]);
+        assert_eq!(opp.pattern, FusionPattern::RmsNormWeighted);
+    }
+
+    #[test]
+    fn test_detect_rmsnorm_weighted_negative_wrong_op() {
+        // RmsNorm followed by Add (not Mul) should NOT match.
+        let pass = FusionDetectionPass::new();
+        let ops = vec![
+            MicroOp {
+                id: 0,
+                op_type: MicroOpType::RmsNorm {
+                    eps: 1e-5,
+                    hidden_size: 512,
+                },
+                inputs: vec![TensorId(0)],
+                outputs: vec![TensorId(1)],
+                flops: 100,
+                attributes: rullur_micro_ops::MicroOpAttributes::default(),
+                hardware_hint: rullur_micro_ops::HardwareHint::CudaCore,
+                fusable: true,
+            },
+            MicroOp {
+                id: 1,
+                op_type: MicroOpType::ElementwiseBinary { op: BinaryOp::Add },
+                inputs: vec![TensorId(1), TensorId(2)],
+                outputs: vec![TensorId(3)],
+                flops: 50,
+                attributes: rullur_micro_ops::MicroOpAttributes::default(),
+                hardware_hint: rullur_micro_ops::HardwareHint::CudaCore,
+                fusable: true,
+            },
+        ];
+        assert!(pass.detect_rmsnorm_weighted(&ops, 0).is_none());
+    }
+
+    #[test]
+    fn test_apply_rmsnorm_weighted_fusion() {
+        let pass = FusionDetectionPass::new();
+
+        let graph = ComputeGraph {
+            ops: vec![
+                MicroOp {
+                    id: 0,
+                    op_type: MicroOpType::RmsNorm {
+                        eps: 1e-5,
+                        hidden_size: 512,
+                    },
+                    inputs: vec![TensorId(0)],
+                    outputs: vec![TensorId(1)],
+                    flops: 100,
+                    attributes: rullur_micro_ops::MicroOpAttributes::default(),
+                    hardware_hint: rullur_micro_ops::HardwareHint::CudaCore,
+                    fusable: true,
+                },
+                MicroOp {
+                    id: 1,
+                    op_type: MicroOpType::ElementwiseBinary { op: BinaryOp::Mul },
+                    inputs: vec![TensorId(1), TensorId(2)],
+                    outputs: vec![TensorId(3)],
+                    flops: 50,
+                    attributes: rullur_micro_ops::MicroOpAttributes::default(),
+                    hardware_hint: rullur_micro_ops::HardwareHint::CudaCore,
+                    fusable: true,
+                },
+            ],
+            tensor_shapes: std::collections::HashMap::new(),
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+        };
+
+        let result = pass.run(graph).unwrap();
+        assert_eq!(result.ops.len(), 1);
+        match &result.ops[0].op_type {
+            MicroOpType::RmsNormWeighted { eps, hidden_size } => {
+                assert_eq!(*eps, 1e-5);
+                assert_eq!(*hidden_size, 512);
+            }
+            other => panic!("Expected RmsNormWeighted, got {:?}", other),
+        }
+        assert_eq!(result.ops[0].inputs, vec![TensorId(0), TensorId(2)]);
+        assert_eq!(result.ops[0].outputs, vec![TensorId(3)]);
+        assert_eq!(result.ops[0].flops, 150);
     }
 
     #[test]

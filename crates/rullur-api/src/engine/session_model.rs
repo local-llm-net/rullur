@@ -1,0 +1,807 @@
+//! `SessionBackedModel` — split out of `engine.rs`.
+//!
+//! Holds the inherent impl + the `ServableModel` trait impl together,
+//! plus the struct definition.
+
+#![allow(unused_imports)]
+
+use crate::errors::{ApiError, ApiResult};
+use ndarray::Array2;
+use rullur_core::DataType;
+use rullur_distributed::{DistributedBackend, ProcessGroup};
+use rullur_executor::{
+    GenerationOutput, GenerationParams, InferenceSession, PagedKVCache, ServableModel,
+};
+use std::sync::Arc;
+
+use super::LayerBoundary;
+
+/// Inference model backed by an InferenceSession implementing ServableModel
+#[allow(dead_code)]
+pub struct SessionBackedModel {
+    pub(super) session: Arc<InferenceSession>,
+    pub(super) vocab_size: usize,
+    pub(super) eos_token_id: u32,
+    /// Additional EOS token IDs (e.g., Llama-3.1 has [128001, 128009])
+    pub(super) additional_eos_token_ids: Vec<u32>,
+    /// Pre-computed layer boundaries for KV cache interception
+    pub(super) layer_boundaries: Vec<LayerBoundary>,
+    /// Number of transformer layers (inferred from graph)
+    pub(super) num_layers: usize,
+    /// Number of query attention heads
+    pub(super) num_heads: usize,
+    /// Number of KV attention heads (for GQA)
+    pub(super) num_kv_heads: usize,
+    /// Head dimension
+    pub(super) head_dim: usize,
+    /// Hidden size
+    pub(super) hidden_size: usize,
+    /// Distributed backend for TP collectives
+    pub(super) distributed_backend: Option<Arc<dyn DistributedBackend>>,
+    /// Tensor-parallel process group
+    pub(super) tp_group: Option<ProcessGroup>,
+    /// LoRA manager for dynamic adapter application
+    pub(super) lora_manager:
+        std::sync::Mutex<Option<Arc<std::sync::RwLock<rullur_executor::LoRAManager>>>>,
+    /// Currently active LoRA adapter name
+    pub(super) current_adapter: std::sync::Mutex<Option<String>>,
+}
+
+#[allow(dead_code)]
+impl SessionBackedModel {
+    /// Analyze the compute graph to find layer boundaries for KV cache interception
+    pub(super) fn analyze_graph(session: &InferenceSession) -> Vec<LayerBoundary> {
+        let ops = &session.graph().ops;
+        let mut boundaries = Vec::new();
+
+        // Find all FlashAttention ops
+        let attn_ops: Vec<(usize, &rullur_micro_ops::MicroOp)> = ops
+            .iter()
+            .enumerate()
+            .filter(|(_, op)| {
+                matches!(
+                    op.op_type,
+                    rullur_micro_ops::MicroOpType::FlashAttention { .. }
+                )
+            })
+            .collect();
+
+        for (attn_idx, _attn_op) in &attn_ops {
+            let attn_op = &ops[*attn_idx];
+
+            // Extract attention parameters
+            let (num_kv_heads, head_dim) = match &attn_op.op_type {
+                rullur_micro_ops::MicroOpType::FlashAttention {
+                    num_kv_heads: Some(nkv),
+                    head_dim: hd,
+                    ..
+                } => (*nkv, *hd),
+                rullur_micro_ops::MicroOpType::FlashAttention {
+                    num_heads: nh,
+                    head_dim: hd,
+                    ..
+                } => (*nh, *hd),
+                _ => continue,
+            };
+
+            // FlashAttention inputs: [q_rope, k_rope, v_proj]
+            // The V input (index 2) is the v_proj output
+            let v_proj_output = attn_op.inputs[2];
+
+            // RoPE outputs: [q_rope, k_rope]
+            // RoPE inputs: [q_proj, k_proj]
+            // Find the RoPE op just before this attention
+            let rope_idx = ops[..*attn_idx]
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, op)| matches!(op.op_type, rullur_micro_ops::MicroOpType::RoPE { .. }))
+                .map(|(idx, _)| idx);
+
+            let (k_proj_output, k_rope_output, q_rope_output, rope_idx) = if let Some(ri) = rope_idx
+            {
+                let rope_op = &ops[ri];
+                let k_proj_output = rope_op.inputs[1]; // RoPE input[1] = k_proj
+                let k_rope_output = rope_op.outputs[1]; // RoPE output[1] = k_rope
+                let q_rope_output = rope_op.outputs[0]; // RoPE output[0] = q_rope
+                (k_proj_output, k_rope_output, q_rope_output, ri)
+            } else {
+                continue;
+            };
+
+            // Find K projection Gemm: its output is k_proj_output
+            let k_proj_op_idx = ops[..rope_idx]
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, op)| {
+                    if let rullur_micro_ops::MicroOpType::Gemm { .. } = op.op_type {
+                        op.outputs.contains(&k_proj_output)
+                    } else {
+                        false
+                    }
+                })
+                .map(|(idx, _)| idx)
+                .unwrap_or(0);
+
+            // Find V projection Gemm: its output is v_proj_output
+            let v_proj_op_idx = ops[..rope_idx]
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, op)| {
+                    if let rullur_micro_ops::MicroOpType::Gemm { .. } = op.op_type {
+                        op.outputs.contains(&v_proj_output)
+                    } else {
+                        false
+                    }
+                })
+                .map(|(idx, _)| idx)
+                .unwrap_or(0);
+
+            // Find pre-attention norm: walk backward from k_proj to find RmsNorm
+            let norm_op_idx = ops[..k_proj_op_idx]
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, op)| matches!(op.op_type, rullur_micro_ops::MicroOpType::RmsNorm { .. }))
+                .map(|(idx, _)| idx)
+                .unwrap_or(0);
+
+            // Attention output is the first output of the FlashAttention op
+            let attn_output = attn_op.outputs[0];
+
+            boundaries.push(LayerBoundary {
+                norm_op_idx,
+                k_proj_op_idx,
+                v_proj_op_idx,
+                rope_op_idx: rope_idx,
+                attention_op_idx: *attn_idx,
+                k_proj_output,
+                v_proj_output,
+                k_rope_output,
+                q_rope_output,
+                attn_output,
+                num_kv_heads,
+                head_dim,
+            });
+        }
+
+        boundaries
+    }
+
+    /// Extract K/V tensors from executor buffers after prefill and save to PagedKVCache
+    fn extract_and_save_kv(
+        &self,
+        kv_cache: &PagedKVCache,
+        request_ids: &[rullur_executor::paged_attention::block_manager::RequestId],
+        _seq_len: usize,
+    ) -> rullur_core::Result<()> {
+        let kv_hidden = self.num_kv_heads * self.head_dim;
+
+        for (layer_idx, boundary) in self.layer_boundaries.iter().enumerate() {
+            // Get the shape of K_rope and V projection outputs
+            let k_shape = self.session.tensor_shape(boundary.k_rope_output);
+            let v_shape = self.session.tensor_shape(boundary.v_proj_output);
+
+            if k_shape.is_none() || v_shape.is_none() {
+                tracing::warn!("Missing shape for K/V output at layer {}", layer_idx);
+                continue;
+            }
+            let k_shape = k_shape.unwrap();
+            let v_shape = v_shape.unwrap();
+
+            // Read K_rope output from executor
+            let k_size = k_shape.size_bytes();
+            let mut k_bytes = vec![0u8; k_size];
+            self.session
+                .get_tensor_data(boundary.k_rope_output, &mut k_bytes)
+                .map_err(|e| {
+                    rullur_core::RullurError::Backend(format!(
+                        "Failed to read K_rope layer {}: {}",
+                        layer_idx, e
+                    ))
+                })?;
+
+            let k_data: Vec<f32> = k_bytes
+                .chunks_exact(4)
+                .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                .collect();
+
+            // Read V proj output from executor
+            let v_size = v_shape.size_bytes();
+            let mut v_bytes = vec![0u8; v_size];
+            self.session
+                .get_tensor_data(boundary.v_proj_output, &mut v_bytes)
+                .map_err(|e| {
+                    rullur_core::RullurError::Backend(format!(
+                        "Failed to read V_proj layer {}: {}",
+                        layer_idx, e
+                    ))
+                })?;
+
+            let v_data: Vec<f32> = v_bytes
+                .chunks_exact(4)
+                .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                .collect();
+
+            // Reshape from flat -> [seq_len, num_kv_heads, head_dim]
+            let actual_k_seq = k_data.len() / kv_hidden;
+            let actual_v_seq = v_data.len() / kv_hidden;
+
+            let k_array = ndarray::Array3::from_shape_vec(
+                (actual_k_seq, self.num_kv_heads, self.head_dim),
+                k_data,
+            )
+            .map_err(|e| {
+                rullur_core::RullurError::Backend(format!(
+                    "Failed to reshape K layer {}: {}",
+                    layer_idx, e
+                ))
+            })?;
+
+            let v_array = ndarray::Array3::from_shape_vec(
+                (actual_v_seq, self.num_kv_heads, self.head_dim),
+                v_data,
+            )
+            .map_err(|e| {
+                rullur_core::RullurError::Backend(format!(
+                    "Failed to reshape V layer {}: {}",
+                    layer_idx, e
+                ))
+            })?;
+
+            // Save K/V to PagedKVCache for each request
+            for request_id in request_ids {
+                kv_cache
+                    .append(*request_id, layer_idx, &k_array, &v_array)
+                    .map_err(|e| {
+                        rullur_core::RullurError::Backend(format!(
+                            "Failed to append KV cache layer {}: {}",
+                            layer_idx, e
+                        ))
+                    })?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Legacy host-side KV cache decode path.
+    ///
+    /// Executes the model layer-by-layer, round-tripping K/V tensors between
+    /// device and host so they can be staged through the host-resident
+    /// `PagedKVCache`. Retained for backends that do not yet have a
+    /// GPU-resident KV cache (CPU, ROCm, Metal, Vulkan).
+    ///
+    /// **CUDA does not use this path.** The CUDA backend's
+    /// `execute_flash_attention_native` performs in-place GPU-resident
+    /// caching via `CudaKVCache`; the serving path calls `forward()` /
+    /// `forward_decode()` directly, which in turn invokes
+    /// `Backend::reset_request_state` and `Backend::begin_forward_pass`
+    /// to manage cache lifecycle.
+    fn decode_with_kv_cache(
+        &self,
+        kv_cache: &PagedKVCache,
+        request_ids: &[rullur_executor::paged_attention::block_manager::RequestId],
+        total_seq_len: usize,
+    ) -> rullur_core::Result<()> {
+        if self.layer_boundaries.is_empty() || request_ids.is_empty() {
+            self.session.run().map_err(|e| {
+                rullur_core::RullurError::Backend(format!("Decode run failed: {}", e))
+            })?;
+            return Ok(());
+        }
+
+        // First token: no past context, run normally and save K/V
+        if total_seq_len <= 1 {
+            self.session.run().map_err(|e| {
+                rullur_core::RullurError::Backend(format!("First token run failed: {}", e))
+            })?;
+            self.extract_and_save_kv(kv_cache, request_ids, 1)?;
+            return Ok(());
+        }
+
+        let request_id = request_ids[0];
+        let kv_hidden = self.num_kv_heads * self.head_dim;
+        let num_layers = self.layer_boundaries.len();
+        let num_ops = self.session.num_ops();
+
+        // For each layer, we execute in three phases:
+        // Phase 1: Run from layer_start through RoPE (produces q_rope, k_rope, v_proj)
+        // Phase 2: Inject cached K/V, resize buffers, set seq_len, run FlashAttention
+        // Phase 3: Resize K/V buffers back, run rest of layer (output proj + residual + MLP + residual)
+        let layer_ends: Vec<usize> = self
+            .layer_boundaries
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                if i + 1 < num_layers {
+                    self.layer_boundaries[i + 1].norm_op_idx
+                } else {
+                    num_ops
+                }
+            })
+            .collect();
+
+        for (layer_idx, boundary) in self.layer_boundaries.iter().enumerate() {
+            let layer_start = boundary.norm_op_idx;
+            let rope_end = boundary.rope_op_idx + 1; // inclusive end → exclusive: +1
+            let attn_idx = boundary.attention_op_idx;
+            let layer_end = layer_ends[layer_idx]; // exclusive
+
+            // Phase 1: Run ops from layer_start through RoPE
+            self.session.run_range(layer_start, rope_end).map_err(|e| {
+                rullur_core::RullurError::Backend(format!(
+                    "Decode phase1 layer {} run {}..{} failed: {}",
+                    layer_idx, layer_start, rope_end, e
+                ))
+            })?;
+
+            // Read new K_rope and V_proj from executor buffers
+            let new_k_data = {
+                let k_shape = self.session.tensor_shape(boundary.k_rope_output);
+                let k_size = k_shape.map(|s| s.size_bytes()).unwrap_or(kv_hidden * 4);
+                let mut k_bytes = vec![0u8; k_size];
+                self.session
+                    .get_tensor_data(boundary.k_rope_output, &mut k_bytes)
+                    .map_err(|e| {
+                        rullur_core::RullurError::Backend(format!(
+                            "Failed to read K_rope layer {}: {}",
+                            layer_idx, e
+                        ))
+                    })?;
+                k_bytes
+                    .chunks_exact(4)
+                    .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                    .collect::<Vec<f32>>()
+            };
+
+            let new_v_data = {
+                let v_shape = self.session.tensor_shape(boundary.v_proj_output);
+                let v_size = v_shape.map(|s| s.size_bytes()).unwrap_or(kv_hidden * 4);
+                let mut v_bytes = vec![0u8; v_size];
+                self.session
+                    .get_tensor_data(boundary.v_proj_output, &mut v_bytes)
+                    .map_err(|e| {
+                        rullur_core::RullurError::Backend(format!(
+                            "Failed to read V_proj layer {}: {}",
+                            layer_idx, e
+                        ))
+                    })?;
+                v_bytes
+                    .chunks_exact(4)
+                    .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                    .collect::<Vec<f32>>()
+            };
+
+            // Save new K/V to PagedKVCache
+            let new_k_seq = new_k_data.len() / kv_hidden;
+            let new_v_seq = new_v_data.len() / kv_hidden;
+            let new_k_array = ndarray::Array3::from_shape_vec(
+                (new_k_seq, self.num_kv_heads, self.head_dim),
+                new_k_data,
+            )
+            .map_err(|e| {
+                rullur_core::RullurError::Backend(format!(
+                    "Failed to reshape new K layer {}: {}",
+                    layer_idx, e
+                ))
+            })?;
+            let new_v_array = ndarray::Array3::from_shape_vec(
+                (new_v_seq, self.num_kv_heads, self.head_dim),
+                new_v_data,
+            )
+            .map_err(|e| {
+                rullur_core::RullurError::Backend(format!(
+                    "Failed to reshape new V layer {}: {}",
+                    layer_idx, e
+                ))
+            })?;
+            kv_cache
+                .append(request_id, layer_idx, &new_k_array, &new_v_array)
+                .map_err(|e| {
+                    rullur_core::RullurError::Backend(format!(
+                        "Failed to append KV cache layer {}: {}",
+                        layer_idx, e
+                    ))
+                })?;
+
+            // Load full cached K/V from PagedKVCache
+            let (cached_k, cached_v) = kv_cache.get(request_id, layer_idx).map_err(|e| {
+                rullur_core::RullurError::Backend(format!(
+                    "Failed to get KV cache layer {}: {}",
+                    layer_idx, e
+                ))
+            })?;
+
+            // Concatenate cached + new K/V into flat f32 buffers
+            // cached_k shape: [total_seq_len, num_kv_heads, head_dim]
+            // After append above, total_seq_len includes the new token
+            let concat_k: Vec<f32> = cached_k
+                .as_slice()
+                .ok_or_else(|| {
+                    rullur_core::RullurError::Backend(format!(
+                        "Failed to flatten cached K layer {}",
+                        layer_idx
+                    ))
+                })?
+                .to_vec();
+            let concat_v: Vec<f32> = cached_v
+                .as_slice()
+                .ok_or_else(|| {
+                    rullur_core::RullurError::Backend(format!(
+                        "Failed to flatten cached V layer {}",
+                        layer_idx
+                    ))
+                })?
+                .to_vec();
+
+            let total_k_len = concat_k.len();
+            let _total_v_len = concat_v.len();
+            let cached_seq_len = total_k_len / kv_hidden;
+
+            // Resize K_rope and V_proj buffers to hold full sequence
+            // Shape: [1, cached_seq_len, kv_hidden] (3D) to match graph convention
+            let k_new_shape = rullur_core::TensorShape::new(
+                vec![1, cached_seq_len, kv_hidden],
+                rullur_core::DataType::F32,
+            );
+            let v_new_shape = rullur_core::TensorShape::new(
+                vec![1, cached_seq_len, kv_hidden],
+                rullur_core::DataType::F32,
+            );
+            self.session
+                .resize_buffer(boundary.k_rope_output, k_new_shape.clone())?;
+            self.session
+                .resize_buffer(boundary.v_proj_output, v_new_shape.clone())?;
+
+            // Write concatenated K/V data into the resized buffers
+            let k_bytes: Vec<u8> = concat_k.iter().flat_map(|f| f.to_le_bytes()).collect();
+            let v_bytes: Vec<u8> = concat_v.iter().flat_map(|f| f.to_le_bytes()).collect();
+            self.session
+                .set_tensor_data(boundary.k_rope_output, &k_bytes)?;
+            self.session
+                .set_tensor_data(boundary.v_proj_output, &v_bytes)?;
+
+            // Set attention seq_len to full sequence length for this layer
+            {
+                let mut graph = self.session.graph_mut();
+                for op in &mut graph.ops {
+                    if let rullur_micro_ops::MicroOpType::FlashAttention {
+                        seq_len: ref mut sl,
+                        ..
+                    } = op.op_type
+                    {
+                        if op.outputs.contains(&boundary.attn_output) {
+                            *sl = cached_seq_len;
+                        }
+                    }
+                    // Also handle Attention ops (non-flash variant)
+                    if let rullur_micro_ops::MicroOpType::Attention {
+                        seq_len: ref mut sl,
+                        ..
+                    } = op.op_type
+                    {
+                        if op.outputs.contains(&boundary.attn_output) {
+                            *sl = cached_seq_len;
+                        }
+                    }
+                }
+            }
+
+            // Phase 2: Run FlashAttention with full-context K/V
+            self.session
+                .run_range(attn_idx, attn_idx + 1)
+                .map_err(|e| {
+                    rullur_core::RullurError::Backend(format!(
+                        "Decode attention layer {} run {}..{} failed: {}",
+                        layer_idx,
+                        attn_idx,
+                        attn_idx + 1,
+                        e
+                    ))
+                })?;
+
+            // Phase 3: Resize K/V buffers back to decode shape
+            let k_decode_shape =
+                rullur_core::TensorShape::new(vec![1, 1, kv_hidden], rullur_core::DataType::F32);
+            let v_decode_shape =
+                rullur_core::TensorShape::new(vec![1, 1, kv_hidden], rullur_core::DataType::F32);
+            self.session
+                .resize_buffer(boundary.k_rope_output, k_decode_shape)?;
+            self.session
+                .resize_buffer(boundary.v_proj_output, v_decode_shape)?;
+
+            // Reset attention seq_len back to 1
+            {
+                let mut graph = self.session.graph_mut();
+                for op in &mut graph.ops {
+                    if let rullur_micro_ops::MicroOpType::FlashAttention {
+                        seq_len: ref mut sl,
+                        ..
+                    } = op.op_type
+                    {
+                        if op.outputs.contains(&boundary.attn_output) {
+                            *sl = 1;
+                        }
+                    }
+                    if let rullur_micro_ops::MicroOpType::Attention {
+                        seq_len: ref mut sl,
+                        ..
+                    } = op.op_type
+                    {
+                        if op.outputs.contains(&boundary.attn_output) {
+                            *sl = 1;
+                        }
+                    }
+                }
+            }
+
+            // Run the rest of the layer (output projection + residual + MLP + residual)
+            self.session
+                .run_range(attn_idx + 1, layer_end)
+                .map_err(|e| {
+                    rullur_core::RullurError::Backend(format!(
+                        "Decode phase3 layer {} run {}..{} failed: {}",
+                        layer_idx,
+                        attn_idx + 1,
+                        layer_end,
+                        e
+                    ))
+                })?;
+        }
+
+        // TP all-reduce placeholder after full layer-by-layer decode
+        if self.distributed_backend.is_some() && self.tp_group.is_some() {
+            tracing::info!("TP all-reduce would run here after decode_with_kv_cache");
+        }
+
+        Ok(())
+    }
+
+    /// Set the LoRA manager for dynamic adapter application.
+    pub fn set_lora_manager(&self, manager: Arc<std::sync::RwLock<rullur_executor::LoRAManager>>) {
+        *self.lora_manager.lock().unwrap() = Some(manager);
+    }
+
+    /// Set the currently active LoRA adapter by name.
+    ///
+    /// The adapter must have been loaded into the LoRA manager first.
+    pub fn set_current_adapter(&self, adapter_name: Option<String>) {
+        *self.current_adapter.lock().unwrap() = adapter_name.clone();
+        if let Some(name) = adapter_name {
+            if let Ok(mgr) = self.lora_manager.lock() {
+                if let Some(manager) = mgr.as_ref() {
+                    let _ = manager.write().unwrap().activate(&name);
+                }
+            }
+        }
+    }
+
+    /// Get the currently active LoRA adapter name.
+    pub fn current_adapter(&self) -> Option<String> {
+        self.current_adapter.lock().unwrap().clone()
+    }
+}
+
+impl ServableModel for SessionBackedModel {
+    fn set_current_adapter(&self, adapter_name: Option<String>) {
+        self.set_current_adapter(adapter_name);
+    }
+
+    fn forward(
+        &self,
+        input_ids: &Array2<u32>,
+        positions: &Array2<u32>,
+        _kv_cache: &PagedKVCache,
+        _block_tables: &[Vec<usize>],
+        seq_lens: &[usize],
+        request_ids: &[rullur_executor::paged_attention::block_manager::RequestId],
+    ) -> rullur_core::Result<Array2<f32>> {
+        let _batch_size = input_ids.shape()[0];
+        let seq_len = input_ids.shape()[1];
+        let is_prefill = seq_len > 1;
+
+        let total_seq_len = if is_prefill {
+            seq_len
+        } else {
+            seq_lens.first().copied().unwrap_or(seq_len)
+        };
+
+        // Per-request reset on the GPU KV cache, then per-pass counter reset.
+        // No-op for backends without resident state.
+        if let Some(rid) = request_ids.first() {
+            let backend = self.session.backend();
+            backend.reset_request_state(rid.0)?;
+            backend.begin_forward_pass()?;
+        }
+
+        // Set input token IDs
+        let input_bytes: Vec<u8> = input_ids.iter().flat_map(|&id| id.to_le_bytes()).collect();
+        self.session.set_input(0, &input_bytes).map_err(|e| {
+            rullur_core::RullurError::Backend(format!("Failed to set input_ids: {}", e))
+        })?;
+
+        // Set position IDs if the graph has a second input
+        if self.session.input_ids().len() > 1 {
+            let pos_bytes: Vec<u8> = positions.iter().flat_map(|&p| p.to_le_bytes()).collect();
+            self.session.set_input(1, &pos_bytes).map_err(|e| {
+                rullur_core::RullurError::Backend(format!("Failed to set positions: {}", e))
+            })?;
+        }
+
+        if is_prefill {
+            // ===== BATCHED PREFILL: Process all prompt tokens =====
+            let snapshot = self.session.prepare_for_prefill(seq_len).map_err(|e| {
+                rullur_core::RullurError::Backend(format!("prepare_for_prefill failed: {}", e))
+            })?;
+
+            self.session.run().map_err(|e| {
+                rullur_core::RullurError::Backend(format!("Prefill run failed: {}", e))
+            })?;
+
+            // TP all-reduce placeholder after prefill forward
+            if self.distributed_backend.is_some() && self.tp_group.is_some() {
+                tracing::info!("TP all-reduce would run here on prefill output");
+            }
+
+            // Extract output logits — only need the last token's logits
+            let output_size = {
+                let graph = self.session.graph();
+                let output_shape = graph
+                    .tensor_shapes
+                    .get(&self.session.output_ids()[0])
+                    .ok_or_else(|| {
+                        rullur_core::RullurError::Backend("No output tensor shape".to_string())
+                    })?;
+                output_shape.size_bytes()
+            };
+            let mut output_bytes = vec![0u8; output_size];
+            self.session.get_output(0, &mut output_bytes).map_err(|e| {
+                rullur_core::RullurError::Backend(format!("Failed to get output: {}", e))
+            })?;
+
+            let output_f32: Vec<f32> = output_bytes
+                .chunks_exact(4)
+                .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                .collect();
+
+            self.session.restore_decode_shapes(snapshot).map_err(|e| {
+                rullur_core::RullurError::Backend(format!("restore_decode_shapes failed: {}", e))
+            })?;
+
+            let vocab_size = self.vocab_size;
+            let total_elements = output_f32.len();
+            let last_token_logits_start = total_elements.saturating_sub(vocab_size);
+
+            let logits: Vec<f32> = output_f32[last_token_logits_start..].to_vec();
+            ndarray::Array2::from_shape_vec((1, vocab_size), logits).map_err(|e| {
+                rullur_core::RullurError::Backend(format!("Failed to reshape output: {}", e))
+            })
+        } else {
+            // ===== DECODE: GPU KV cache handled automatically by CudaBackend =====
+            let start_pos = total_seq_len.saturating_sub(1);
+            self.session.set_rope_start_pos(start_pos);
+
+            self.session.run().map_err(|e| {
+                rullur_core::RullurError::Backend(format!("Decode run failed: {}", e))
+            })?;
+
+            // TP all-reduce placeholder after decode forward
+            if self.distributed_backend.is_some() && self.tp_group.is_some() {
+                tracing::info!("TP all-reduce would run here on decode output");
+            }
+
+            let output_size = {
+                let graph = self.session.graph();
+                let output_shape = graph
+                    .tensor_shapes
+                    .get(&self.session.output_ids()[0])
+                    .ok_or_else(|| {
+                        rullur_core::RullurError::Backend("No output tensor shape".to_string())
+                    })?;
+                output_shape.size_bytes()
+            };
+            let mut output_bytes = vec![0u8; output_size];
+            self.session.get_output(0, &mut output_bytes).map_err(|e| {
+                rullur_core::RullurError::Backend(format!("Failed to get output: {}", e))
+            })?;
+
+            let output_f32: Vec<f32> = output_bytes
+                .chunks_exact(4)
+                .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                .collect();
+
+            let vocab_size = self.vocab_size;
+            ndarray::Array2::from_shape_vec((1, vocab_size), output_f32).map_err(|e| {
+                rullur_core::RullurError::Backend(format!("Failed to reshape output: {}", e))
+            })
+        }
+    }
+
+    fn forward_decode(
+        &self,
+        input_ids: &Array2<u32>,
+        positions: &Array2<u32>,
+        _kv_cache: &PagedKVCache,
+        _block_tables: &[Vec<usize>],
+        seq_lens: &[usize],
+        request_ids: &[rullur_executor::paged_attention::block_manager::RequestId],
+    ) -> rullur_core::Result<Array2<f32>> {
+        let batch_size = input_ids.shape()[0];
+        let seq_len = input_ids.shape()[1];
+        let total_seq_len = seq_lens.first().copied().unwrap_or(seq_len);
+
+        // Per-request reset on the GPU KV cache, then per-pass counter reset.
+        if let Some(rid) = request_ids.first() {
+            let backend = self.session.backend();
+            backend.reset_request_state(rid.0)?;
+            backend.begin_forward_pass()?;
+        }
+
+        // Set input token IDs
+        let input_bytes: Vec<u8> = input_ids.iter().flat_map(|&id| id.to_le_bytes()).collect();
+        self.session.set_input(0, &input_bytes).map_err(|e| {
+            rullur_core::RullurError::Backend(format!("Failed to set input_ids: {}", e))
+        })?;
+
+        // Set position IDs if the graph has a second input
+        if self.session.input_ids().len() > 1 {
+            let pos_bytes: Vec<u8> = positions.iter().flat_map(|&p| p.to_le_bytes()).collect();
+            self.session.set_input(1, &pos_bytes).map_err(|e| {
+                rullur_core::RullurError::Backend(format!("Failed to set positions: {}", e))
+            })?;
+        }
+
+        // Decode: GPU KV cache handled automatically by CudaBackend
+        let start_pos = total_seq_len.saturating_sub(1);
+        self.session.set_rope_start_pos(start_pos);
+        self.session.set_attention_seq_len(total_seq_len);
+
+        // Use CUDA graph replay when enabled (static-shape decode step)
+        self.session.run_with_graph(batch_size).map_err(|e| {
+            rullur_core::RullurError::Backend(format!("Decode run_with_graph failed: {}", e))
+        })?;
+
+        // TP all-reduce placeholder after decode forward
+        if self.distributed_backend.is_some() && self.tp_group.is_some() {
+            tracing::info!("TP all-reduce would run here on decode output");
+        }
+
+        let output_size = {
+            let graph = self.session.graph();
+            let output_shape = graph
+                .tensor_shapes
+                .get(&self.session.output_ids()[0])
+                .ok_or_else(|| {
+                    rullur_core::RullurError::Backend("No output tensor shape".to_string())
+                })?;
+            output_shape.size_bytes()
+        };
+        let mut output_bytes = vec![0u8; output_size];
+        self.session.get_output(0, &mut output_bytes).map_err(|e| {
+            rullur_core::RullurError::Backend(format!("Failed to get output: {}", e))
+        })?;
+
+        let output_f32: Vec<f32> = output_bytes
+            .chunks_exact(4)
+            .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+            .collect();
+
+        let vocab_size = self.vocab_size;
+        ndarray::Array2::from_shape_vec((batch_size, vocab_size), output_f32).map_err(|e| {
+            rullur_core::RullurError::Backend(format!("Failed to reshape output: {}", e))
+        })
+    }
+
+    fn vocab_size(&self) -> usize {
+        self.vocab_size
+    }
+
+    fn eos_token_ids(&self) -> Vec<u32> {
+        let mut ids = vec![self.eos_token_id];
+        ids.extend(&self.additional_eos_token_ids);
+        ids
+    }
+}

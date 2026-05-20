@@ -10,6 +10,11 @@ pub enum FusionPattern {
     /// RmsNorm followed by GEMM (1.7x speedup measured)
     RmsNormGemm,
 
+    /// RmsNorm followed by ElementwiseBinary(Mul) collapsed into a single
+    /// weighted RmsNorm op (eliminates 2N+1 kernel launches per forward pass
+    /// on backends that have a weighted RmsNorm kernel).
+    RmsNormWeighted,
+
     /// GEMM followed by GEMM
     GemmGemm,
 
@@ -28,6 +33,7 @@ impl FusionPattern {
     pub fn expected_speedup(&self) -> f32 {
         match self {
             FusionPattern::RmsNormGemm => 1.7,
+            FusionPattern::RmsNormWeighted => 1.5,
             FusionPattern::GemmGemm => 1.3,
             FusionPattern::ElementwiseChain => 2.0,
             FusionPattern::AttentionFusion => 2.5,
@@ -39,6 +45,7 @@ impl FusionPattern {
     pub fn name(&self) -> &str {
         match self {
             FusionPattern::RmsNormGemm => "RmsNorm+GEMM",
+            FusionPattern::RmsNormWeighted => "RmsNorm+Mul→WeightedRmsNorm",
             FusionPattern::GemmGemm => "GEMM+GEMM",
             FusionPattern::ElementwiseChain => "ElementwiseChain",
             FusionPattern::AttentionFusion => "AttentionFusion",

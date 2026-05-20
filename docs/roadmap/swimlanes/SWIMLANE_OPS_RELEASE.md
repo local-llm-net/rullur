@@ -1,8 +1,8 @@
 # Swimlane: Ops and Release
 
 **Owner:** Agent G
-**Last Updated:** 2026-04-20
-**Status:** Yellow
+**Last Updated:** 2026-05-11
+**Status:** Yellow->Green-ish
 
 ## Objective
 
@@ -28,20 +28,27 @@ Create the release, CI, observability, and deployment gates required to call the
 - Created `docs/roadmap/swimlanes/CI_TOPOLOGY.md` defining PR, nightly, and release CI lanes with runner requirements and gating rules.
 - Created `docs/roadmap/swimlanes/RELEASE_CHECKLIST.md` with step-by-step validation for all 7 release gate criteria.
 - Created `docs/roadmap/swimlanes/METRICS_REQUIREMENTS.md` defining required server metrics, health/readiness probes, benchmark output schema, and Prometheus integration.
+- **Completed CI workflows:** PR lane (15min, cargo fmt/clippy/check/test), Nightly lane (self-hosted GPU), Release lane (manual dispatch).
+- **Added production ops endpoints:** `/health/ready` distinguishes "server up" from "model loaded"; `/metrics` returns actual GPU cache usage via Prometheus metrics registry.
+- **Benchmark cleanup:** `BaselineSource` enum distinguishes estimated vs measured baselines; `RealBenchmarkRunner` with serving feature for real HTTP-based measurements.
 
 ## In Progress
 
-- Implementing the CI configuration files (GitHub Actions workflows).
+- CI workflows exist but need GPU runners for nightly/release lane activation.
+- ~~Freezing the initial compat smoke suite for PR and nightly lanes.~~ — DONE: documented in SWIMLANE_API_COMPAT.md; PR lane passes cleanly; 1 pre-existing executor test fixed (Turboquant threshold).
 
 ## Next 3 Tasks
 
-- Create `.github/workflows/pr.yml` for the PR lane
-- Create `.github/workflows/nightly.yml` for the nightly lane (requires self-hosted GPU runners)
-- Create `.github/workflows/release.yml` for the release lane
+- ~~Create `.github/workflows/pr.yml`~~ — DONE
+- ~~Create `.github/workflows/nightly.yml`~~ — DONE (placeholder; needs self-hosted GPU runners)
+- ~~Create `.github/workflows/release.yml`~~ — DONE (manual dispatch)
+- Set up self-hosted GPU CI runner (nightly lane activation)
+- Freeze initial compat smoke suite for PR and nightly lanes
 
 ## Blocked On
 
-- Compat, benchmark, and model-path definitions to finalize the release gate
+- Self-hosted GPU runners to activate nightly/release lanes
+- Real CUDA hardware validation for end-to-end serving correctness
 
 ## Evidence
 

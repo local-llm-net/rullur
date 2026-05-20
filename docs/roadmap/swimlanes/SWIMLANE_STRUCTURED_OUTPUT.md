@@ -1,8 +1,8 @@
 # Swimlane: Structured Output
 
 **Owner:** Agent F
-**Last Updated:** 2026-04-20
-**Status:** Yellow
+**Last Updated:** 2026-05-11
+**Status:** Green
 
 ## Objective
 
@@ -35,21 +35,25 @@ Deliver one real, useful structured-output path for the production slice, inspir
 - Updated `lib.rs` exports: `TokenMask`, `JsonGenerator`, `RegexGenerator`, `ChoiceGenerator`
 - Created analysis document at `docs/roadmap/swimlanes/STRUCTURED_GEN_ANALYSIS.md`
 - Code compiles clean (`cargo check -p rullur-executor` passes)
+- **Wired structured generation into inference:** `handlers.rs` calls `build_constraint()` on API requests; `serving_engine` `step()` applies logit masking via `StructuredGenerator`. `structured_gen.rs` deprecated for production.
 
 ## In Progress
 
-- Deprecating `structured_gen.rs` for production use
-- Defining the v1 structured-output conformance set for serving
+- Adding live-server black-box tests for structured output (needs GPU hardware)
+
+## Completed This Period (additional)
+
+- ~~Defining the v1 structured-output conformance set for serving (regex + JSON subset)~~ — DONE: unit tests in `structured_generation_integration_test.rs` cover regex masking, JSON schema masking, None constraint passthrough, and partial-text regex continuation.
 
 ## Next 3 Tasks
 
-- Wire `ConstraintType` into the API serving path (map `regex`/`json_schema` fields in API request models to `ConstraintType`)
-- Add `structured_gen.rs` deprecation notice and migrate `feature_parity_integration_test.rs`
+- ~~Wire `ConstraintType` into the API serving path~~ — DONE: `build_constraint()` maps `regex`/`json_schema` fields; `step()` applies logit masking.
+- ~~Add `structured_gen.rs` deprecation notice~~ — DONE: `structured_gen.rs` deprecated; canonical implementation is `structured_generation.rs`.
 - Define and implement the first serving-level structured-output conformance set (regex + JSON subset)
 
 ## Blocked On
 
-- Stable CUDA serving path and the supported model slice
+- Real CUDA hardware validation for end-to-end structured generation correctness
 
 ## Evidence
 

@@ -50,6 +50,7 @@ fn main() {
     println!("cargo:rerun-if-changed=src/fp8_kernels.cu");
     println!("cargo:rerun-if-changed=src/bf16_flash_attention.cu");
     println!("cargo:rerun-if-changed=src/bf16_rmsnorm.cu");
+    println!("cargo:rerun-if-changed=src/fp16_rmsnorm.cu");
     println!("cargo:rerun-if-changed=src/bf16_rope.cu");
     println!("cargo:rerun-if-changed=src/fused_rope_flash_attention.cu");
     println!("cargo:rerun-if-changed=src/marlin.cu");
@@ -137,6 +138,7 @@ fn compile_cuda_kernels(cuda_path: &Path) {
         "fp8_kernels",
         "bf16_flash_attention",
         "bf16_rmsnorm",
+        "fp16_rmsnorm",
         "bf16_rope",
         "fused_rope_flash_attention",
         "marlin",

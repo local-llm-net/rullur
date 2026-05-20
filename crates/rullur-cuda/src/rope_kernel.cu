@@ -11,6 +11,7 @@
 
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
+#include <cuda_bf16.h>
 #include <math.h>
 
 #define CUDA_CHECK(call) \
@@ -42,12 +43,13 @@
 __global__ void rope_forward_fp32(
     const float* __restrict__ input,    // [batch, seq_len, num_heads, head_dim]
     float* __restrict__ output,         // [batch, seq_len, num_heads, head_dim]
-    const float* __restrict__ cos_cache,  // [max_seq_len, head_dim/2]
-    const float* __restrict__ sin_cache,  // [max_seq_len, head_dim/2]
+    const float* __restrict__ cos_cache,  // [max_seq_len, rotary_dim/2]
+    const float* __restrict__ sin_cache,  // [max_seq_len, rotary_dim/2]
     const int batch_size,
     const int seq_len,
     const int num_heads,
-    const int head_dim
+    const int head_dim,
+    const int rotary_dim
 ) {
     // Each thread handles one head dimension pair
     const int batch_idx = blockIdx.z;
@@ -66,8 +68,15 @@ __global__ void rope_forward_fp32(
     const float x0 = input[idx0];
     const float x1 = input[idx1];
 
+    // Only rotate the first rotary_dim dimensions; pass through the rest
+    if (dim_pair >= rotary_dim / 2) {
+        output[idx0] = x0;
+        output[idx1] = x1;
+        return;
+    }
+
     // Load cos/sin from cache
-    const int cache_idx = seq_idx * (head_dim / 2) + dim_pair;
+    const int cache_idx = seq_idx * (rotary_dim / 2) + dim_pair;
     const float cos_val = cos_cache[cache_idx];
     const float sin_val = sin_cache[cache_idx];
 
@@ -87,7 +96,8 @@ __global__ void rope_forward_fp16(
     const int batch_size,
     const int seq_len,
     const int num_heads,
-    const int head_dim
+    const int head_dim,
+    const int rotary_dim
 ) {
     const int batch_idx = blockIdx.z;
     const int seq_idx = blockIdx.y;
@@ -103,7 +113,14 @@ __global__ void rope_forward_fp16(
     const __half x0 = input[idx0];
     const __half x1 = input[idx1];
 
-    const int cache_idx = seq_idx * (head_dim / 2) + dim_pair;
+    // Only rotate the first rotary_dim dimensions; pass through the rest
+    if (dim_pair >= rotary_dim / 2) {
+        output[idx0] = x0;
+        output[idx1] = x1;
+        return;
+    }
+
+    const int cache_idx = seq_idx * (rotary_dim / 2) + dim_pair;
     const __half cos_val = cos_cache[cache_idx];
     const __half sin_val = sin_cache[cache_idx];
 
@@ -119,23 +136,23 @@ __global__ void rope_forward_fp16(
  * This only needs to be done once per model.
  */
 __global__ void precompute_rope_cache_fp32(
-    float* __restrict__ cos_cache,  // [max_seq_len, head_dim/2]
-    float* __restrict__ sin_cache,  // [max_seq_len, head_dim/2]
+    float* __restrict__ cos_cache,  // [max_seq_len, rotary_dim/2]
+    float* __restrict__ sin_cache,  // [max_seq_len, rotary_dim/2]
     const int max_seq_len,
-    const int head_dim,
+    const int rotary_dim,
     const float base  // Usually 10000.0
 ) {
     const int pos = blockIdx.x;
     const int dim_pair = threadIdx.x;
 
-    if (pos >= max_seq_len || dim_pair >= head_dim / 2) return;
+    if (pos >= max_seq_len || dim_pair >= rotary_dim / 2) return;
 
-    // Calculate theta: pos / (base^(2*dim_pair / head_dim))
-    const float exponent = (2.0f * dim_pair) / head_dim;
+    // Calculate theta: pos / (base^(2*dim_pair / rotary_dim))
+    const float exponent = (2.0f * dim_pair) / rotary_dim;
     const float inv_freq = 1.0f / powf(base, exponent);
     const float theta = pos * inv_freq;
 
-    const int idx = pos * (head_dim / 2) + dim_pair;
+    const int idx = pos * (rotary_dim / 2) + dim_pair;
     cos_cache[idx] = cosf(theta);
     sin_cache[idx] = sinf(theta);
 }
@@ -144,21 +161,42 @@ __global__ void precompute_rope_cache_fp16(
     __half* __restrict__ cos_cache,
     __half* __restrict__ sin_cache,
     const int max_seq_len,
-    const int head_dim,
+    const int rotary_dim,
     const float base
 ) {
     const int pos = blockIdx.x;
     const int dim_pair = threadIdx.x;
 
-    if (pos >= max_seq_len || dim_pair >= head_dim / 2) return;
+    if (pos >= max_seq_len || dim_pair >= rotary_dim / 2) return;
 
-    const float exponent = (2.0f * dim_pair) / head_dim;
+    const float exponent = (2.0f * dim_pair) / rotary_dim;
     const float inv_freq = 1.0f / powf(base, exponent);
     const float theta = pos * inv_freq;
 
-    const int idx = pos * (head_dim / 2) + dim_pair;
+    const int idx = pos * (rotary_dim / 2) + dim_pair;
     cos_cache[idx] = __float2half(cosf(theta));
     sin_cache[idx] = __float2half(sinf(theta));
+}
+
+__global__ void precompute_rope_cache_bf16(
+    __nv_bfloat16* __restrict__ cos_cache,
+    __nv_bfloat16* __restrict__ sin_cache,
+    const int max_seq_len,
+    const int rotary_dim,
+    const float base
+) {
+    const int pos = blockIdx.x;
+    const int dim_pair = threadIdx.x;
+
+    if (pos >= max_seq_len || dim_pair >= rotary_dim / 2) return;
+
+    const float exponent = (2.0f * dim_pair) / rotary_dim;
+    const float inv_freq = 1.0f / powf(base, exponent);
+    const float theta = pos * inv_freq;
+
+    const int idx = pos * (rotary_dim / 2) + dim_pair;
+    cos_cache[idx] = __float2bfloat16(cosf(theta));
+    sin_cache[idx] = __float2bfloat16(sinf(theta));
 }
 
 /**
@@ -239,15 +277,15 @@ void precompute_rope_cache_fp32_launch(
     float* cos_cache,
     float* sin_cache,
     int max_seq_len,
-    int head_dim,
+    int rotary_dim,
     float base,
     cudaStream_t stream
 ) {
     dim3 grid(max_seq_len);
-    dim3 block(head_dim / 2);
+    dim3 block(rotary_dim / 2);
 
     precompute_rope_cache_fp32<<<grid, block, 0, stream>>>(
-        cos_cache, sin_cache, max_seq_len, head_dim, base
+        cos_cache, sin_cache, max_seq_len, rotary_dim, base
     );
     CUDA_CHECK(cudaGetLastError());
 }
@@ -259,17 +297,39 @@ void precompute_rope_cache_fp16_launch(
     void* cos_cache,
     void* sin_cache,
     int max_seq_len,
-    int head_dim,
+    int rotary_dim,
     float base,
     cudaStream_t stream
 ) {
     dim3 grid(max_seq_len);
-    dim3 block(head_dim / 2);
+    dim3 block(rotary_dim / 2);
 
     precompute_rope_cache_fp16<<<grid, block, 0, stream>>>(
         reinterpret_cast<__half*>(cos_cache),
         reinterpret_cast<__half*>(sin_cache),
-        max_seq_len, head_dim, base
+        max_seq_len, rotary_dim, base
+    );
+    CUDA_CHECK(cudaGetLastError());
+}
+
+/**
+ * Precompute RoPE cache (BF16)
+ */
+void precompute_rope_cache_bf16_launch(
+    void* cos_cache,
+    void* sin_cache,
+    int max_seq_len,
+    int rotary_dim,
+    float base,
+    cudaStream_t stream
+) {
+    dim3 grid(max_seq_len);
+    dim3 block(rotary_dim / 2);
+
+    precompute_rope_cache_bf16<<<grid, block, 0, stream>>>(
+        reinterpret_cast<__nv_bfloat16*>(cos_cache),
+        reinterpret_cast<__nv_bfloat16*>(sin_cache),
+        max_seq_len, rotary_dim, base
     );
     CUDA_CHECK(cudaGetLastError());
 }
@@ -286,6 +346,7 @@ void launch_rope_fp32(
     int seq_len,
     int num_heads,
     int head_dim,
+    int rotary_dim,
     cudaStream_t stream
 ) {
     dim3 grid(num_heads, seq_len, batch_size);
@@ -293,7 +354,7 @@ void launch_rope_fp32(
 
     rope_forward_fp32<<<grid, block, 0, stream>>>(
         input, output, cos_cache, sin_cache,
-        batch_size, seq_len, num_heads, head_dim
+        batch_size, seq_len, num_heads, head_dim, rotary_dim
     );
     CUDA_CHECK(cudaGetLastError());
 }
@@ -310,6 +371,7 @@ void launch_rope_fp16(
     int seq_len,
     int num_heads,
     int head_dim,
+    int rotary_dim,
     cudaStream_t stream
 ) {
     dim3 grid(num_heads, seq_len, batch_size);
@@ -320,7 +382,7 @@ void launch_rope_fp16(
         reinterpret_cast<__half*>(output),
         reinterpret_cast<const __half*>(cos_cache),
         reinterpret_cast<const __half*>(sin_cache),
-        batch_size, seq_len, num_heads, head_dim
+        batch_size, seq_len, num_heads, head_dim, rotary_dim
     );
     CUDA_CHECK(cudaGetLastError());
 }

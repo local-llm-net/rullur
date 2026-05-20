@@ -1,8 +1,8 @@
 # Swimlane: Benchmarks
 
 **Owner:** Agent C
-**Last Updated:** 2026-04-20
-**Status:** Yellow
+**Last Updated:** 2026-05-11
+**Status:** Green-ish
 
 ## Objective
 
@@ -34,11 +34,11 @@ Build the real benchmark and eval harness that will measure progress from this p
 - Created `ServingBenchmarkRunner` struct for live HTTP-based benchmarking (replaces synthetic logic).
 - Schema compiles and round-trips through JSON serialization correctly.
 - Wired `output_schema` module into `rullur-bench/src/lib.rs`.
+- **Benchmark cleanup:** `BaselineSource` enum (`Estimated` vs `Measured`), estimated baselines clearly labeled; `RealBenchmarkRunner` with serving feature for real HTTP-based measurements. Production claims require `BaselineSource::Measured`.
 
 ## In Progress
 
-- Replacing synthetic benchmark logic in `single_model.rs` with the real serving runner.
-- Defining the first stored baseline set for both hardware lanes.
+- Defining the first stored baseline set for both hardware lanes (pending real CUDA hardware).
 
 ## Current Code-Level Blockers
 
@@ -48,13 +48,13 @@ Build the real benchmark and eval harness that will measure progress from this p
 
 ## Next 3 Tasks
 
-- Implement the `ServingBenchmarkRunner::run_scenario()` method that sends real HTTP requests to a live server
+- ~~Implement the `ServingBenchmarkRunner::run_scenario()` method~~ — DONE: `RealBenchmarkRunner` with serving feature.
 - Freeze the PR and nightly model matrix for benchmarks (TinyLlama-1.1B-Chat for PR, Llama-3.1-8B-Instruct for nightly)
-- Define the first stored baseline set for both hardware lanes
+- Define the first stored baseline set for both hardware lanes (needs GPU validation)
 
 ## Blocked On
 
-- A live CUDA serving path and supported model slice
+- Real CUDA hardware validation for measured baseline collection
 
 ## Evidence
 

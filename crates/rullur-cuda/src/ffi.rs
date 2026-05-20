@@ -4,6 +4,9 @@
 
 use std::os::raw::{c_int, c_uint};
 
+#[cfg(feature = "cuda")]
+use std::os::raw::{c_float, c_void};
+
 // Opaque types for CUDA handles
 #[repr(C)]
 pub struct CudaStream {
@@ -196,6 +199,30 @@ extern "C" {
         weight: *const c_float,
         bias: *const c_float,
         output: *mut c_float,
+        batch_size: c_int,
+        seq_len: c_int,
+        hidden_size: c_int,
+        eps: c_float,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_layernorm_fp16(
+        input: *const c_void,
+        weight: *const c_void,
+        bias: *const c_void,
+        output: *mut c_void,
+        batch_size: c_int,
+        seq_len: c_int,
+        hidden_size: c_int,
+        eps: c_float,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_layernorm_bf16(
+        input: *const c_void,
+        weight: *const c_void,
+        bias: *const c_void,
+        output: *mut c_void,
         batch_size: c_int,
         seq_len: c_int,
         hidden_size: c_int,
@@ -401,7 +428,7 @@ extern "C" {
         cos_cache: *mut c_float,
         sin_cache: *mut c_float,
         max_seq_len: c_int,
-        head_dim: c_int,
+        rotary_dim: c_int,
         base: c_float,
         stream: CudaStreamT,
     );
@@ -411,7 +438,18 @@ extern "C" {
         cos_cache: *mut c_void,
         sin_cache: *mut c_void,
         max_seq_len: c_int,
-        head_dim: c_int,
+        rotary_dim: c_int,
+        base: c_float,
+        stream: CudaStreamT,
+    );
+
+    /// Precompute RoPE cache (BF16). Requires SM80+ at runtime; build-time
+    /// support gated by `cuda_bf16.h` availability.
+    pub fn precompute_rope_cache_bf16_launch(
+        cos_cache: *mut c_void,
+        sin_cache: *mut c_void,
+        max_seq_len: c_int,
+        rotary_dim: c_int,
         base: c_float,
         stream: CudaStreamT,
     );
@@ -426,6 +464,7 @@ extern "C" {
         seq_len: c_int,
         num_heads: c_int,
         head_dim: c_int,
+        rotary_dim: c_int,
         stream: CudaStreamT,
     );
 
@@ -439,6 +478,7 @@ extern "C" {
         seq_len: c_int,
         num_heads: c_int,
         head_dim: c_int,
+        rotary_dim: c_int,
         stream: CudaStreamT,
     );
 
@@ -558,6 +598,28 @@ extern "C" {
         stream: CudaStreamT,
     );
 
+    pub fn launch_elementwise_binary_fp16(
+        a: *const c_void,
+        b: *const c_void,
+        output: *mut c_void,
+        a_rows: c_int,
+        b_rows: c_int,
+        cols: c_int,
+        op_type: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_elementwise_binary_bf16(
+        a: *const c_void,
+        b: *const c_void,
+        output: *mut c_void,
+        a_rows: c_int,
+        b_rows: c_int,
+        cols: c_int,
+        op_type: c_int,
+        stream: CudaStreamT,
+    );
+
     pub fn launch_swiglu_fp32(
         gate: *const c_float,
         up: *const c_float,
@@ -571,6 +633,138 @@ extern "C" {
         gate: *const c_float,
         up: *const c_float,
         output: *mut c_float,
+        rows: c_int,
+        cols: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_silu_fp32(
+        input: *const c_float,
+        output: *mut c_float,
+        total: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_gelu_fp32(
+        input: *const c_float,
+        output: *mut c_float,
+        total: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_relu_fp32(
+        input: *const c_float,
+        output: *mut c_float,
+        total: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_bias_add_fp32(
+        input: *const c_float,
+        bias: *const c_float,
+        output: *mut c_float,
+        rows: c_int,
+        cols: c_int,
+        stream: CudaStreamT,
+    );
+
+    // ---------------------------------------------------------------------------
+    // FP16 activations
+    // ---------------------------------------------------------------------------
+    pub fn launch_silu_fp16(
+        input: *const c_void,
+        output: *mut c_void,
+        total: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_gelu_fp16(
+        input: *const c_void,
+        output: *mut c_void,
+        total: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_relu_fp16(
+        input: *const c_void,
+        output: *mut c_void,
+        total: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_bias_add_fp16(
+        input: *const c_void,
+        bias: *const c_void,
+        output: *mut c_void,
+        rows: c_int,
+        cols: c_int,
+        stream: CudaStreamT,
+    );
+
+    // ---------------------------------------------------------------------------
+    // BF16 activations
+    // ---------------------------------------------------------------------------
+    pub fn launch_silu_bf16(
+        input: *const c_void,
+        output: *mut c_void,
+        total: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_gelu_bf16(
+        input: *const c_void,
+        output: *mut c_void,
+        total: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_relu_bf16(
+        input: *const c_void,
+        output: *mut c_void,
+        total: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_bias_add_bf16(
+        input: *const c_void,
+        bias: *const c_void,
+        output: *mut c_void,
+        rows: c_int,
+        cols: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_swiglu_fp16(
+        gate: *const c_void,
+        up: *const c_void,
+        output: *mut c_void,
+        rows: c_int,
+        cols: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_geglu_fp16(
+        gate: *const c_void,
+        up: *const c_void,
+        output: *mut c_void,
+        rows: c_int,
+        cols: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_swiglu_bf16(
+        gate: *const c_void,
+        up: *const c_void,
+        output: *mut c_void,
+        rows: c_int,
+        cols: c_int,
+        stream: CudaStreamT,
+    );
+
+    pub fn launch_geglu_bf16(
+        gate: *const c_void,
+        up: *const c_void,
+        output: *mut c_void,
         rows: c_int,
         cols: c_int,
         stream: CudaStreamT,
@@ -865,6 +1059,17 @@ extern "C" {
         stream: CudaStreamT,
     );
 
+    pub fn launch_fp16_rmsnorm(
+        input: *const c_void,
+        weight: *const c_void,
+        output: *mut c_void,
+        batch_size: c_int,
+        seq_len: c_int,
+        hidden_size: c_int,
+        eps: c_float,
+        stream: CudaStreamT,
+    );
+
     pub fn launch_bf16_rope(
         input: *const c_void,
         output: *mut c_void,
@@ -874,6 +1079,7 @@ extern "C" {
         seq_len: c_int,
         num_heads: c_int,
         head_dim: c_int,
+        rotary_dim: c_int,
         stream: CudaStreamT,
     );
 

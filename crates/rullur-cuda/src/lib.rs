@@ -29,7 +29,7 @@
 #[cfg(feature = "cuda")]
 use half;
 #[cfg(feature = "cuda")]
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 #[cfg(feature = "cuda")]
 use rullur_core::{
     Backend, BackendType, BufferId, BufferMap, DataType, MicroOpTrait, Result as RullurResult,
@@ -43,6 +43,8 @@ use rullur_micro_ops::{BinaryOp, MicroOp, MicroOpType};
 use std::collections::{HashMap, HashSet};
 #[cfg(feature = "cuda")]
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(feature = "cuda")]
+use std::ffi::c_void;
 #[cfg(feature = "cuda")]
 use std::sync::Arc;
 
@@ -204,6 +206,16 @@ pub struct CudaBackend {
     kv_cache: RwLock<Option<CudaKVCache>>,
     /// Tracks which attention layer we're currently processing (resets each forward pass).
     attn_layer_counter: AtomicU64,
+    /// Per-session GPU KV cache slot allocator.
+    /// Maps active `request_id` to a `batch_idx` within the GPU KV cache.
+    /// v1 starts with a single active request (batch_size=1); graduating to
+    /// continuous batching requires using multiple slots.
+    kv_cache_slots: RwLock<HashMap<u64, usize>>,
+    /// Free batch indices available for allocation in the KV cache.
+    kv_cache_free_slots: Mutex<Vec<usize>>,
+    /// Request ID currently being processed in this forward pass.
+    /// Used to look up the correct KV cache slot during micro-op dispatch.
+    current_request_id: Mutex<Option<u64>>,
     /// Cache of captured CUDA graphs keyed by operation signature.
     graph_cache: RwLock<HashMap<String, CudaGraph>>,
     /// Whether to use CUDA graph capture/replay for eligible operations.
@@ -281,6 +293,9 @@ impl CudaBackend {
             total_memory_bytes: detect_total_memory_bytes(),
             kv_cache: RwLock::new(None),
             attn_layer_counter: AtomicU64::new(0),
+            kv_cache_slots: RwLock::new(HashMap::new()),
+            kv_cache_free_slots: Mutex::new(Vec::new()),
+            current_request_id: Mutex::new(None),
             graph_cache: RwLock::new(HashMap::new()),
             use_cuda_graphs: AtomicBool::new(false),
         })
@@ -363,13 +378,27 @@ impl CudaBackend {
 
     /// Get the GPU compute capability as a numeric SM version (e.g., 80 for SM80).
     /// Used to gate features like BF16 GEMM which require SM80+.
-    fn sm_version(&self) -> i32 {
+    pub fn sm_version(&self) -> i32 {
         match self.backend_type {
             BackendType::CudaAmpere => 80,
             BackendType::CudaAda => 89,
             BackendType::CudaHopper => 90,
             BackendType::CudaBlackwell => 100,
             _ => 0,
+        }
+    }
+
+    /// Look up the KV cache batch index (slot) for the currently-active request.
+    /// Returns 0 if no request is active or if the cache is not initialized
+    /// (backward-compatible default for v1 single-request path).
+    fn current_batch_idx(&self) -> usize {
+        let current_req = *self.current_request_id.lock();
+        match current_req {
+            Some(req_id) => {
+                let slots = self.kv_cache_slots.read();
+                *slots.get(&req_id).unwrap_or(&0)
+            }
+            None => 0,
         }
     }
 
@@ -432,6 +461,11 @@ impl CudaBackend {
         self.use_cuda_graphs()
     }
 
+    /// Enable or disable CUDA graph capture for static-shape decode steps.
+    pub fn set_graph_capture_enabled(&self, enabled: bool) {
+        self.use_cuda_graphs.store(enabled, Ordering::SeqCst);
+    }
+
     /// Attempt to capture or replay a CUDA graph for the given micro-op.
     ///
     /// Returns `Ok(true)` if the op was handled via graph capture/replay,
@@ -487,6 +521,12 @@ impl CudaBackend {
         let cache = CudaKVCache::new(num_layers, batch_size, max_seq_len, num_kv_heads, head_dim)?;
         *self.kv_cache.write() = Some(cache);
         self.attn_layer_counter.store(0, Ordering::SeqCst);
+        // Reset slot allocator: all batch indices are free
+        let mut slots = self.kv_cache_slots.write();
+        slots.clear();
+        let mut free = self.kv_cache_free_slots.lock();
+        free.clear();
+        free.extend(0..batch_size);
         Ok(())
     }
 
@@ -549,17 +589,17 @@ impl CudaBackend {
         &self,
         theta: f32,
         max_seq_len: usize,
-        head_dim: usize,
+        rotary_dim: usize,
         dtype: DataType,
     ) -> RullurResult<Arc<RoPECache>> {
-        let key = (theta.to_bits(), max_seq_len, head_dim, dtype);
+        let key = (theta.to_bits(), max_seq_len, rotary_dim, dtype);
 
         if let Some(cache) = self.rope_caches.read().get(&key) {
             return Ok(Arc::clone(cache));
         }
 
         let cache = Arc::new(
-            RoPECache::new(max_seq_len, head_dim, theta, dtype).map_err(cuda_to_rullur_error)?,
+            RoPECache::new(max_seq_len, rotary_dim, theta, dtype).map_err(cuda_to_rullur_error)?,
         );
         let mut caches = self.rope_caches.write();
         Ok(Arc::clone(
@@ -582,6 +622,9 @@ impl CudaBackend {
                 .map(|_| true),
             MicroOpType::RmsNorm { eps, hidden_size } => self
                 .execute_rmsnorm_native(op, buffers, eps, hidden_size)
+                .map(|_| true),
+            MicroOpType::RmsNormWeighted { eps, hidden_size } => self
+                .execute_rmsnorm_weighted_native(op, buffers, eps, hidden_size)
                 .map(|_| true),
             MicroOpType::RoPE {
                 theta,
@@ -627,14 +670,17 @@ impl CudaBackend {
             } => self
                 .execute_embedding_lookup_native(op, buffers, vocab_size, hidden_size)
                 .map(|_| true),
-            MicroOpType::ElementwiseBinary { op: binary_op }
-                if matches!(binary_op, BinaryOp::Add | BinaryOp::Mul) =>
-            {
-                self.execute_elementwise_binary_native(op, buffers, binary_op)
-                    .map(|_| true)
-            }
+            MicroOpType::ElementwiseBinary { op: binary_op } => self
+                .execute_elementwise_binary_native(op, buffers, binary_op)
+                .map(|_| true),
             MicroOpType::Swiglu => self.execute_swiglu_native(op, buffers).map(|_| true),
             MicroOpType::Geglu => self.execute_geglu_native(op, buffers).map(|_| true),
+            MicroOpType::Silu => self.execute_silu_native(op, buffers).map(|_| true),
+            MicroOpType::Gelu => self.execute_gelu_native(op, buffers).map(|_| true),
+            MicroOpType::Relu => self.execute_relu_native(op, buffers).map(|_| true),
+            MicroOpType::BiasAdd { size } => self
+                .execute_bias_add_native(op, buffers, size)
+                .map(|_| true),
             MicroOpType::LayerNorm { eps, hidden_size } => self
                 .execute_layernorm_native(op, buffers, eps, hidden_size)
                 .map(|_| true),
@@ -1160,6 +1206,126 @@ impl CudaBackend {
         check_cuda_error().map_err(cuda_to_rullur_error)
     }
 
+    fn execute_rmsnorm_weighted_native(
+        &self,
+        op: &MicroOp,
+        buffers: &BufferMap,
+        eps: f32,
+        hidden_size: usize,
+    ) -> RullurResult<()> {
+        let input_buffer = buffers[&op.inputs[0]];
+        let weight_buffer = buffers[&op.inputs[1]];
+        let out_buffer = buffers[&op.outputs[0]];
+
+        let input_shape = self.buffer_shape(input_buffer)?;
+        let weight_shape = self.buffer_shape(weight_buffer)?;
+        let out_shape = self.buffer_shape(out_buffer)?;
+
+        let dtype = input_shape.dtype;
+        if weight_shape.dtype != dtype || out_shape.dtype != dtype {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA RmsNormWeighted requires matching dtypes: input={:?}, weight={:?}, out={:?}",
+                dtype, weight_shape.dtype, out_shape.dtype
+            )));
+        }
+        if !matches!(dtype, DataType::F32 | DataType::F16 | DataType::BF16) {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA native RmsNormWeighted supports F32, F16, or BF16; got {:?}",
+                dtype
+            )));
+        }
+
+        if input_shape.dims != out_shape.dims {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA RmsNormWeighted requires matching input/output shapes: input={:?}, out={:?}",
+                input_shape.dims, out_shape.dims
+            )));
+        }
+
+        if weight_shape.num_elements() != hidden_size {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA RmsNormWeighted weight length {} does not match hidden_size {}",
+                weight_shape.num_elements(),
+                hidden_size
+            )));
+        }
+
+        let (batch_size, seq_len, inferred_hidden_size) = tensor_batch_seq_hidden(&input_shape)?;
+        if inferred_hidden_size != hidden_size {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA RmsNormWeighted hidden size mismatch: op={}, tensor={} for shape {:?}",
+                hidden_size, inferred_hidden_size, input_shape.dims
+            )));
+        }
+
+        match dtype {
+            DataType::F32 => {
+                let input_ptr = self.buffer_ptr(input_buffer)? as *const f32;
+                let weight_ptr = self.buffer_ptr(weight_buffer)? as *const f32;
+                let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
+                unsafe {
+                    ffi::launch_rmsnorm_fp32(
+                        input_ptr,
+                        weight_ptr,
+                        out_ptr,
+                        batch_size as i32,
+                        seq_len as i32,
+                        hidden_size as i32,
+                        eps,
+                        self.stream,
+                    );
+                }
+            }
+            DataType::F16 => {
+                if self.sm_version() < 75 {
+                    return Err(RullurError::UnsupportedOp(
+                        "CUDA F16 RmsNorm requires compute capability 7.5+ (Turing)".to_string(),
+                    ));
+                }
+                let input_ptr = self.buffer_ptr(input_buffer)? as *const std::ffi::c_void;
+                let weight_ptr = self.buffer_ptr(weight_buffer)? as *const std::ffi::c_void;
+                let out_ptr = self.buffer_ptr(out_buffer)? as *mut std::ffi::c_void;
+                unsafe {
+                    ffi::launch_fp16_rmsnorm(
+                        input_ptr,
+                        weight_ptr,
+                        out_ptr,
+                        batch_size as i32,
+                        seq_len as i32,
+                        hidden_size as i32,
+                        eps,
+                        self.stream,
+                    );
+                }
+            }
+            DataType::BF16 => {
+                if self.sm_version() < 80 {
+                    return Err(RullurError::UnsupportedOp(
+                        "CUDA BF16 RmsNorm requires compute capability 8.0+ (Ampere)".to_string(),
+                    ));
+                }
+                let input_ptr = self.buffer_ptr(input_buffer)? as *const std::ffi::c_void;
+                let weight_ptr = self.buffer_ptr(weight_buffer)? as *const std::ffi::c_void;
+                let out_ptr = self.buffer_ptr(out_buffer)? as *mut std::ffi::c_void;
+                unsafe {
+                    ffi::launch_bf16_rmsnorm(
+                        input_ptr,
+                        weight_ptr,
+                        out_ptr,
+                        batch_size as i32,
+                        seq_len as i32,
+                        hidden_size as i32,
+                        eps,
+                        self.stream,
+                    );
+                }
+            }
+            _ => unreachable!(),
+        }
+
+        check_cuda_error().map_err(cuda_to_rullur_error)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn execute_rope_native(
         &self,
@@ -1173,12 +1339,6 @@ impl CudaBackend {
         head_dim: usize,
         start_pos: usize,
     ) -> RullurResult<()> {
-        if rotary_dim != head_dim {
-            return Err(RullurError::UnsupportedOp(
-                "CUDA native RoPE currently supports rotary_dim == head_dim only".to_string(),
-            ));
-        }
-
         let q_in_buffer = buffers[&op.inputs[0]];
         let k_in_buffer = buffers[&op.inputs[1]];
         let q_out_buffer = buffers[&op.outputs[0]];
@@ -1189,14 +1349,18 @@ impl CudaBackend {
         let q_out_shape = self.buffer_shape(q_out_buffer)?;
         let k_out_shape = self.buffer_shape(k_out_buffer)?;
 
-        if q_in_shape.dtype != DataType::F32
-            || k_in_shape.dtype != DataType::F32
-            || q_out_shape.dtype != DataType::F32
-            || k_out_shape.dtype != DataType::F32
-        {
-            return Err(RullurError::UnsupportedOp(
-                "CUDA native RoPE currently supports F32 only".to_string(),
-            ));
+        let dtype = q_in_shape.dtype;
+        if k_in_shape.dtype != dtype || q_out_shape.dtype != dtype || k_out_shape.dtype != dtype {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA RoPE requires matching dtypes: q_in={:?}, k_in={:?}, q_out={:?}, k_out={:?}",
+                dtype, k_in_shape.dtype, q_out_shape.dtype, k_out_shape.dtype
+            )));
+        }
+        if !matches!(dtype, DataType::F32 | DataType::F16 | DataType::BF16) {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA native RoPE supports F32, F16, or BF16; got {:?}",
+                dtype
+            )));
         }
 
         if q_in_shape.dims != q_out_shape.dims || k_in_shape.dims != k_out_shape.dims {
@@ -1233,41 +1397,139 @@ impl CudaBackend {
             )));
         }
 
-        let cache = self.get_rope_cache(theta, max_seq_len, head_dim, DataType::F32)?;
-        let cache_offset = start_pos * (head_dim / 2);
+        if dtype == DataType::BF16 && self.sm_version() < 80 {
+            return Err(RullurError::UnsupportedOp(
+                "CUDA BF16 RoPE requires compute capability 8.0+ (Ampere)".to_string(),
+            ));
+        }
 
-        let q_in_ptr = self.buffer_ptr(q_in_buffer)? as *const f32;
-        let k_in_ptr = self.buffer_ptr(k_in_buffer)? as *const f32;
-        let q_out_ptr = self.buffer_ptr(q_out_buffer)? as *mut f32;
-        let k_out_ptr = self.buffer_ptr(k_out_buffer)? as *mut f32;
+        let cache = self.get_rope_cache(theta, max_seq_len, rotary_dim, dtype)?;
+        let cache_offset = start_pos * (rotary_dim / 2);
 
-        unsafe {
-            let cos_ptr = cache.cos_ptr().add(cache_offset);
-            let sin_ptr = cache.sin_ptr().add(cache_offset);
+        match dtype {
+            DataType::F32 => {
+                let q_in_ptr = self.buffer_ptr(q_in_buffer)? as *const f32;
+                let k_in_ptr = self.buffer_ptr(k_in_buffer)? as *const f32;
+                let q_out_ptr = self.buffer_ptr(q_out_buffer)? as *mut f32;
+                let k_out_ptr = self.buffer_ptr(k_out_buffer)? as *mut f32;
 
-            ffi::launch_rope_fp32(
-                q_in_ptr,
-                q_out_ptr,
-                cos_ptr,
-                sin_ptr,
-                q_batch as i32,
-                q_seq as i32,
-                num_q_heads as i32,
-                head_dim as i32,
-                self.stream,
-            );
+                unsafe {
+                    let cos_ptr = cache.cos_ptr().add(cache_offset);
+                    let sin_ptr = cache.sin_ptr().add(cache_offset);
 
-            ffi::launch_rope_fp32(
-                k_in_ptr,
-                k_out_ptr,
-                cos_ptr,
-                sin_ptr,
-                k_batch as i32,
-                k_seq as i32,
-                num_kv_heads as i32,
-                head_dim as i32,
-                self.stream,
-            );
+                    ffi::launch_rope_fp32(
+                        q_in_ptr,
+                        q_out_ptr,
+                        cos_ptr,
+                        sin_ptr,
+                        q_batch as i32,
+                        q_seq as i32,
+                        num_q_heads as i32,
+                        head_dim as i32,
+                        rotary_dim as i32,
+                        self.stream,
+                    );
+
+                    ffi::launch_rope_fp32(
+                        k_in_ptr,
+                        k_out_ptr,
+                        cos_ptr,
+                        sin_ptr,
+                        k_batch as i32,
+                        k_seq as i32,
+                        num_kv_heads as i32,
+                        head_dim as i32,
+                        rotary_dim as i32,
+                        self.stream,
+                    );
+                }
+            }
+            DataType::F16 => {
+                let q_in_ptr = self.buffer_ptr(q_in_buffer)? as *const std::ffi::c_void;
+                let k_in_ptr = self.buffer_ptr(k_in_buffer)? as *const std::ffi::c_void;
+                let q_out_ptr = self.buffer_ptr(q_out_buffer)? as *mut std::ffi::c_void;
+                let k_out_ptr = self.buffer_ptr(k_out_buffer)? as *mut std::ffi::c_void;
+
+                unsafe {
+                    let cos_base = cache.cos_ptr() as *const u8;
+                    let sin_base = cache.sin_ptr() as *const u8;
+                    // F16 cache element is 2 bytes; advance by rotary_dim/2 stride.
+                    let half_byte_offset = cache_offset * std::mem::size_of::<u16>();
+                    let cos_ptr = cos_base.add(half_byte_offset) as *const std::ffi::c_void;
+                    let sin_ptr = sin_base.add(half_byte_offset) as *const std::ffi::c_void;
+
+                    ffi::launch_rope_fp16(
+                        q_in_ptr,
+                        q_out_ptr,
+                        cos_ptr,
+                        sin_ptr,
+                        q_batch as i32,
+                        q_seq as i32,
+                        num_q_heads as i32,
+                        head_dim as i32,
+                        rotary_dim as i32,
+                        self.stream,
+                    );
+
+                    ffi::launch_rope_fp16(
+                        k_in_ptr,
+                        k_out_ptr,
+                        cos_ptr,
+                        sin_ptr,
+                        k_batch as i32,
+                        k_seq as i32,
+                        num_kv_heads as i32,
+                        head_dim as i32,
+                        rotary_dim as i32,
+                        self.stream,
+                    );
+                }
+            }
+            DataType::BF16 => {
+                let q_in_ptr = self.buffer_ptr(q_in_buffer)? as *const std::ffi::c_void;
+                let k_in_ptr = self.buffer_ptr(k_in_buffer)? as *const std::ffi::c_void;
+                let q_out_ptr = self.buffer_ptr(q_out_buffer)? as *mut std::ffi::c_void;
+                let k_out_ptr = self.buffer_ptr(k_out_buffer)? as *mut std::ffi::c_void;
+
+                // BF16 cos/sin caches were precomputed at half the byte width
+                // of the underlying CudaBuffer<f32> allocation; the pointer
+                // arithmetic on the f32 cos_ptr advances by f32 strides, so
+                // we offset on the c_void pointer using bf16 byte stride.
+                unsafe {
+                    let cos_base = cache.cos_ptr() as *const u8;
+                    let sin_base = cache.sin_ptr() as *const u8;
+                    let bf16_byte_offset = cache_offset * std::mem::size_of::<u16>();
+                    let cos_ptr = cos_base.add(bf16_byte_offset) as *const std::ffi::c_void;
+                    let sin_ptr = sin_base.add(bf16_byte_offset) as *const std::ffi::c_void;
+
+                    ffi::launch_bf16_rope(
+                        q_in_ptr,
+                        q_out_ptr,
+                        cos_ptr,
+                        sin_ptr,
+                        q_batch as i32,
+                        q_seq as i32,
+                        num_q_heads as i32,
+                        head_dim as i32,
+                        rotary_dim as i32,
+                        self.stream,
+                    );
+
+                    ffi::launch_bf16_rope(
+                        k_in_ptr,
+                        k_out_ptr,
+                        cos_ptr,
+                        sin_ptr,
+                        k_batch as i32,
+                        k_seq as i32,
+                        num_kv_heads as i32,
+                        head_dim as i32,
+                        rotary_dim as i32,
+                        self.stream,
+                    );
+                }
+            }
+            _ => unreachable!(),
         }
 
         check_cuda_error().map_err(cuda_to_rullur_error)
@@ -1393,11 +1655,12 @@ impl CudaBackend {
                 idx
             };
 
-            // Read current cache state
+            // Read current cache state for the active request's slot
+            let batch_idx = self.current_batch_idx();
             let (cache_seq_len_before, max_seq_len) = {
                 let cache_guard = self.kv_cache.read();
                 let cache = cache_guard.as_ref().unwrap();
-                (cache.seq_len(layer_idx), cache.max_seq_len)
+                (cache.seq_len_batch(layer_idx, batch_idx), cache.max_seq_len)
             };
 
             let total_kv_seq_len = cache_seq_len_before + q_seq_len;
@@ -1409,12 +1672,27 @@ impl CudaBackend {
                 let cache = cache_guard.as_mut().unwrap();
                 let layer = &mut cache.layers[layer_idx];
 
+                // Offset cache pointers to this request's slot
+                let cache_offset = batch_idx * max_seq_len * kv_hidden;
+                let cache_k_ptr = unsafe {
+                    layer
+                        .key_cache
+                        .as_ptr()
+                        .add(cache_offset * std::mem::size_of::<f32>())
+                } as *mut f32;
+                let cache_v_ptr = unsafe {
+                    layer
+                        .value_cache
+                        .as_ptr()
+                        .add(cache_offset * std::mem::size_of::<f32>())
+                } as *mut f32;
+
                 unsafe {
                     ffi::launch_kv_cache_append_fp32(
                         k_ptr,
                         v_ptr,
-                        layer.key_cache.as_ptr() as *mut f32,
-                        layer.value_cache.as_ptr() as *mut f32,
+                        cache_k_ptr,
+                        cache_v_ptr,
                         q_batch as i32,
                         q_seq_len as i32,
                         cache_seq_len_before as i32,
@@ -1424,20 +1702,34 @@ impl CudaBackend {
                     );
                 }
 
-                layer.seq_lens[0] = total_kv_seq_len;
+                layer.seq_lens[batch_idx] = total_kv_seq_len;
             }
 
             if is_decode {
-                // Decode mode: Q is [1, 1, q_hidden], K/V come from GPU cache
+                // Decode mode: Q is [1, 1, q_hidden], K/V come from GPU cache slot
                 let cache_guard = self.kv_cache.read();
                 let cache = cache_guard.as_ref().unwrap();
                 let layer = &cache.layers[layer_idx];
 
+                let cache_offset = batch_idx * max_seq_len * kv_hidden;
+                let cache_k_ptr = unsafe {
+                    layer
+                        .key_cache
+                        .as_ptr()
+                        .add(cache_offset * std::mem::size_of::<f32>())
+                } as *const f32;
+                let cache_v_ptr = unsafe {
+                    layer
+                        .value_cache
+                        .as_ptr()
+                        .add(cache_offset * std::mem::size_of::<f32>())
+                } as *const f32;
+
                 unsafe {
                     ffi::launch_flattened_attention_decode_gqa_fp32(
                         q_ptr,
-                        layer.key_cache.as_ptr() as *const f32,
-                        layer.value_cache.as_ptr() as *const f32,
+                        cache_k_ptr,
+                        cache_v_ptr,
                         out_ptr,
                         q_batch as i32,
                         q_seq_len as i32,
@@ -1667,12 +1959,10 @@ impl CudaBackend {
         let b_shape = self.buffer_shape(b_buffer)?;
         let out_shape = self.buffer_shape(out_buffer)?;
 
-        if a_shape.dtype != DataType::F32
-            || b_shape.dtype != DataType::F32
-            || out_shape.dtype != DataType::F32
-        {
+        let dtype = a_shape.dtype;
+        if b_shape.dtype != dtype || out_shape.dtype != dtype {
             return Err(RullurError::UnsupportedOp(
-                "CUDA native ElementwiseBinary currently supports F32 only".to_string(),
+                "CUDA native ElementwiseBinary requires matching dtypes".to_string(),
             ));
         }
 
@@ -1690,24 +1980,70 @@ impl CudaBackend {
         let op_code = match binary_op {
             BinaryOp::Add => 0,
             BinaryOp::Mul => 1,
-            _ => unreachable!(),
+            BinaryOp::Sub => 2,
+            BinaryOp::Div => 3,
         };
 
-        let a_ptr = self.buffer_ptr(a_buffer)? as *const f32;
-        let b_ptr = self.buffer_ptr(b_buffer)? as *const f32;
-        let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
+        let a_ptr = self.buffer_ptr(a_buffer)?;
+        let b_ptr = self.buffer_ptr(b_buffer)?;
+        let out_ptr = self.buffer_ptr(out_buffer)?;
 
-        unsafe {
-            ffi::launch_elementwise_binary_fp32(
-                a_ptr,
-                b_ptr,
-                out_ptr,
-                a_rows as i32,
-                b_rows as i32,
-                a_cols as i32,
-                op_code,
-                self.stream,
-            );
+        match dtype {
+            DataType::F32 => unsafe {
+                ffi::launch_elementwise_binary_fp32(
+                    a_ptr as *const f32,
+                    b_ptr as *const f32,
+                    out_ptr as *mut f32,
+                    a_rows as i32,
+                    b_rows as i32,
+                    a_cols as i32,
+                    op_code,
+                    self.stream,
+                );
+            },
+            DataType::F16 => {
+                if self.sm_version() < 75 {
+                    return Err(RullurError::UnsupportedOp(
+                        "F16 ElementwiseBinary requires Turing+ (SM75+)".to_string(),
+                    ));
+                }
+                unsafe {
+                    ffi::launch_elementwise_binary_fp16(
+                        a_ptr as *const c_void,
+                        b_ptr as *const c_void,
+                        out_ptr as *mut c_void,
+                        a_rows as i32,
+                        b_rows as i32,
+                        a_cols as i32,
+                        op_code,
+                        self.stream,
+                    );
+                }
+            }
+            DataType::BF16 => {
+                if self.sm_version() < 80 {
+                    return Err(RullurError::UnsupportedOp(
+                        "BF16 ElementwiseBinary requires Ampere+ (SM80+)".to_string(),
+                    ));
+                }
+                unsafe {
+                    ffi::launch_elementwise_binary_bf16(
+                        a_ptr as *const c_void,
+                        b_ptr as *const c_void,
+                        out_ptr as *mut c_void,
+                        a_rows as i32,
+                        b_rows as i32,
+                        a_cols as i32,
+                        op_code,
+                        self.stream,
+                    );
+                }
+            }
+            _ => {
+                return Err(RullurError::UnsupportedOp(
+                    "CUDA native ElementwiseBinary supports F32, F16, BF16 only".to_string(),
+                ));
+            }
         }
         check_cuda_error().map_err(cuda_to_rullur_error)
     }
@@ -1721,12 +2057,10 @@ impl CudaBackend {
         let up_shape = self.buffer_shape(up_buffer)?;
         let out_shape = self.buffer_shape(out_buffer)?;
 
-        if gate_shape.dtype != DataType::F32
-            || up_shape.dtype != DataType::F32
-            || out_shape.dtype != DataType::F32
-        {
+        let dtype = gate_shape.dtype;
+        if up_shape.dtype != dtype || out_shape.dtype != dtype {
             return Err(RullurError::UnsupportedOp(
-                "CUDA native Swiglu currently supports F32 only".to_string(),
+                "CUDA native Swiglu requires all inputs/outputs to have the same dtype".to_string(),
             ));
         }
 
@@ -1740,19 +2074,60 @@ impl CudaBackend {
             )));
         }
 
-        let gate_ptr = self.buffer_ptr(gate_buffer)? as *const f32;
-        let up_ptr = self.buffer_ptr(up_buffer)? as *const f32;
-        let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
+        let gate_ptr = self.buffer_ptr(gate_buffer)?;
+        let up_ptr = self.buffer_ptr(up_buffer)?;
+        let out_ptr = self.buffer_ptr(out_buffer)?;
 
-        unsafe {
-            ffi::launch_swiglu_fp32(
-                gate_ptr,
-                up_ptr,
-                out_ptr,
-                rows as i32,
-                cols as i32,
-                self.stream,
-            );
+        match dtype {
+            DataType::F32 => unsafe {
+                ffi::launch_swiglu_fp32(
+                    gate_ptr as *const f32,
+                    up_ptr as *const f32,
+                    out_ptr as *mut f32,
+                    rows as i32,
+                    cols as i32,
+                    self.stream,
+                );
+            },
+            DataType::F16 => {
+                if self.sm_version() < 75 {
+                    return Err(RullurError::UnsupportedOp(
+                        "F16 Swiglu requires Turing+ (SM75+)".to_string(),
+                    ));
+                }
+                unsafe {
+                    ffi::launch_swiglu_fp16(
+                        gate_ptr as *const c_void,
+                        up_ptr as *const c_void,
+                        out_ptr as *mut c_void,
+                        rows as i32,
+                        cols as i32,
+                        self.stream,
+                    );
+                }
+            }
+            DataType::BF16 => {
+                if self.sm_version() < 80 {
+                    return Err(RullurError::UnsupportedOp(
+                        "BF16 Swiglu requires Ampere+ (SM80+)".to_string(),
+                    ));
+                }
+                unsafe {
+                    ffi::launch_swiglu_bf16(
+                        gate_ptr as *const c_void,
+                        up_ptr as *const c_void,
+                        out_ptr as *mut c_void,
+                        rows as i32,
+                        cols as i32,
+                        self.stream,
+                    );
+                }
+            }
+            _ => {
+                return Err(RullurError::UnsupportedOp(
+                    "CUDA native Swiglu supports F32, F16, BF16 only".to_string(),
+                ));
+            }
         }
         check_cuda_error().map_err(cuda_to_rullur_error)
     }
@@ -1766,12 +2141,10 @@ impl CudaBackend {
         let up_shape = self.buffer_shape(up_buffer)?;
         let out_shape = self.buffer_shape(out_buffer)?;
 
-        if gate_shape.dtype != DataType::F32
-            || up_shape.dtype != DataType::F32
-            || out_shape.dtype != DataType::F32
-        {
+        let dtype = gate_shape.dtype;
+        if up_shape.dtype != dtype || out_shape.dtype != dtype {
             return Err(RullurError::UnsupportedOp(
-                "CUDA native Geglu currently supports F32 only".to_string(),
+                "CUDA native Geglu requires all inputs/outputs to have the same dtype".to_string(),
             ));
         }
 
@@ -1785,19 +2158,253 @@ impl CudaBackend {
             )));
         }
 
-        let gate_ptr = self.buffer_ptr(gate_buffer)? as *const f32;
-        let up_ptr = self.buffer_ptr(up_buffer)? as *const f32;
-        let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
+        let gate_ptr = self.buffer_ptr(gate_buffer)?;
+        let up_ptr = self.buffer_ptr(up_buffer)?;
+        let out_ptr = self.buffer_ptr(out_buffer)?;
 
-        unsafe {
-            ffi::launch_geglu_fp32(
-                gate_ptr,
-                up_ptr,
-                out_ptr,
-                rows as i32,
-                cols as i32,
-                self.stream,
-            );
+        match dtype {
+            DataType::F32 => unsafe {
+                ffi::launch_geglu_fp32(
+                    gate_ptr as *const f32,
+                    up_ptr as *const f32,
+                    out_ptr as *mut f32,
+                    rows as i32,
+                    cols as i32,
+                    self.stream,
+                );
+            },
+            DataType::F16 => {
+                if self.sm_version() < 75 {
+                    return Err(RullurError::UnsupportedOp(
+                        "F16 Geglu requires Turing+ (SM75+)".to_string(),
+                    ));
+                }
+                unsafe {
+                    ffi::launch_geglu_fp16(
+                        gate_ptr as *const c_void,
+                        up_ptr as *const c_void,
+                        out_ptr as *mut c_void,
+                        rows as i32,
+                        cols as i32,
+                        self.stream,
+                    );
+                }
+            }
+            DataType::BF16 => {
+                if self.sm_version() < 80 {
+                    return Err(RullurError::UnsupportedOp(
+                        "BF16 Geglu requires Ampere+ (SM80+)".to_string(),
+                    ));
+                }
+                unsafe {
+                    ffi::launch_geglu_bf16(
+                        gate_ptr as *const c_void,
+                        up_ptr as *const c_void,
+                        out_ptr as *mut c_void,
+                        rows as i32,
+                        cols as i32,
+                        self.stream,
+                    );
+                }
+            }
+            _ => {
+                return Err(RullurError::UnsupportedOp(
+                    "CUDA native Geglu supports F32, F16, BF16 only".to_string(),
+                ));
+            }
+        }
+        check_cuda_error().map_err(cuda_to_rullur_error)
+    }
+
+    fn execute_unary_activation_native(
+        &self,
+        op: &MicroOp,
+        buffers: &BufferMap,
+        op_name: &'static str,
+        launch_f32: unsafe extern "C" fn(*const f32, *mut f32, i32, ffi::CudaStreamT),
+        launch_f16: unsafe extern "C" fn(*const c_void, *mut c_void, i32, ffi::CudaStreamT),
+        launch_bf16: unsafe extern "C" fn(*const c_void, *mut c_void, i32, ffi::CudaStreamT),
+    ) -> RullurResult<()> {
+        let in_buffer = buffers[&op.inputs[0]];
+        let out_buffer = buffers[&op.outputs[0]];
+
+        let in_shape = self.buffer_shape(in_buffer)?;
+        let out_shape = self.buffer_shape(out_buffer)?;
+
+        if in_shape.dtype != out_shape.dtype {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA {} requires matching input/output dtypes: input={:?}, out={:?}",
+                op_name, in_shape.dtype, out_shape.dtype
+            )));
+        }
+
+        let total = in_shape.num_elements();
+        if out_shape.num_elements() != total {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA {} output size mismatch: input {} vs output {}",
+                op_name,
+                total,
+                out_shape.num_elements()
+            )));
+        }
+
+        match in_shape.dtype {
+            DataType::F32 => {
+                let in_ptr = self.buffer_ptr(in_buffer)? as *const f32;
+                let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
+                unsafe { launch_f32(in_ptr, out_ptr, total as i32, self.stream) };
+            }
+            DataType::F16 => {
+                if self.sm_version() < 75 {
+                    return Err(RullurError::UnsupportedOp(format!(
+                        "CUDA F16 {} requires compute capability 7.5+ (Turing)",
+                        op_name
+                    )));
+                }
+                let in_ptr = self.buffer_ptr(in_buffer)? as *const c_void;
+                let out_ptr = self.buffer_ptr(out_buffer)? as *mut c_void;
+                unsafe { launch_f16(in_ptr, out_ptr, total as i32, self.stream) };
+            }
+            DataType::BF16 => {
+                if self.sm_version() < 80 {
+                    return Err(RullurError::UnsupportedOp(format!(
+                        "CUDA BF16 {} requires compute capability 8.0+ (Ampere)",
+                        op_name
+                    )));
+                }
+                let in_ptr = self.buffer_ptr(in_buffer)? as *const c_void;
+                let out_ptr = self.buffer_ptr(out_buffer)? as *mut c_void;
+                unsafe { launch_bf16(in_ptr, out_ptr, total as i32, self.stream) };
+            }
+            _ => {
+                return Err(RullurError::UnsupportedOp(format!(
+                    "CUDA {} supports F32, F16, or BF16; got {:?}",
+                    op_name, in_shape.dtype
+                )));
+            }
+        }
+        check_cuda_error().map_err(cuda_to_rullur_error)
+    }
+
+    fn execute_silu_native(&self, op: &MicroOp, buffers: &BufferMap) -> RullurResult<()> {
+        self.execute_unary_activation_native(
+            op, buffers, "Silu",
+            ffi::launch_silu_fp32,
+            ffi::launch_silu_fp16,
+            ffi::launch_silu_bf16,
+        )
+    }
+
+    fn execute_gelu_native(&self, op: &MicroOp, buffers: &BufferMap) -> RullurResult<()> {
+        self.execute_unary_activation_native(
+            op, buffers, "Gelu",
+            ffi::launch_gelu_fp32,
+            ffi::launch_gelu_fp16,
+            ffi::launch_gelu_bf16,
+        )
+    }
+
+    fn execute_relu_native(&self, op: &MicroOp, buffers: &BufferMap) -> RullurResult<()> {
+        self.execute_unary_activation_native(
+            op, buffers, "Relu",
+            ffi::launch_relu_fp32,
+            ffi::launch_relu_fp16,
+            ffi::launch_relu_bf16,
+        )
+    }
+
+    fn execute_bias_add_native(
+        &self,
+        op: &MicroOp,
+        buffers: &BufferMap,
+        size: usize,
+    ) -> RullurResult<()> {
+        let in_buffer = buffers[&op.inputs[0]];
+        let bias_buffer = buffers[&op.inputs[1]];
+        let out_buffer = buffers[&op.outputs[0]];
+
+        let in_shape = self.buffer_shape(in_buffer)?;
+        let bias_shape = self.buffer_shape(bias_buffer)?;
+        let out_shape = self.buffer_shape(out_buffer)?;
+
+        if in_shape.dtype != bias_shape.dtype || in_shape.dtype != out_shape.dtype {
+            return Err(RullurError::UnsupportedOp(
+                "CUDA BiasAdd requires matching dtypes for input, bias, and output".to_string(),
+            ));
+        }
+
+        let (rows, cols) = flatten_to_matrix_dims(&in_shape)?;
+        if cols != size {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA BiasAdd input width {} does not match declared size {}",
+                cols, size
+            )));
+        }
+        if bias_shape.num_elements() != size {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA BiasAdd bias length {} does not match declared size {}",
+                bias_shape.num_elements(),
+                size
+            )));
+        }
+        if out_shape.num_elements() != rows * cols {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA BiasAdd output size mismatch: expected {}, got {}",
+                rows * cols,
+                out_shape.num_elements()
+            )));
+        }
+
+        match in_shape.dtype {
+            DataType::F32 => {
+                let in_ptr = self.buffer_ptr(in_buffer)? as *const f32;
+                let bias_ptr = self.buffer_ptr(bias_buffer)? as *const f32;
+                let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
+                unsafe {
+                    ffi::launch_bias_add_fp32(
+                        in_ptr, bias_ptr, out_ptr,
+                        rows as i32, cols as i32, self.stream,
+                    );
+                }
+            }
+            DataType::F16 => {
+                if self.sm_version() < 75 {
+                    return Err(RullurError::UnsupportedOp(
+                        "CUDA F16 BiasAdd requires compute capability 7.5+ (Turing)".to_string(),
+                    ));
+                }
+                let in_ptr = self.buffer_ptr(in_buffer)? as *const c_void;
+                let bias_ptr = self.buffer_ptr(bias_buffer)? as *const c_void;
+                let out_ptr = self.buffer_ptr(out_buffer)? as *mut c_void;
+                unsafe {
+                    ffi::launch_bias_add_fp16(
+                        in_ptr, bias_ptr, out_ptr,
+                        rows as i32, cols as i32, self.stream,
+                    );
+                }
+            }
+            DataType::BF16 => {
+                if self.sm_version() < 80 {
+                    return Err(RullurError::UnsupportedOp(
+                        "CUDA BF16 BiasAdd requires compute capability 8.0+ (Ampere)".to_string(),
+                    ));
+                }
+                let in_ptr = self.buffer_ptr(in_buffer)? as *const c_void;
+                let bias_ptr = self.buffer_ptr(bias_buffer)? as *const c_void;
+                let out_ptr = self.buffer_ptr(out_buffer)? as *mut c_void;
+                unsafe {
+                    ffi::launch_bias_add_bf16(
+                        in_ptr, bias_ptr, out_ptr,
+                        rows as i32, cols as i32, self.stream,
+                    );
+                }
+            }
+            _ => {
+                return Err(RullurError::UnsupportedOp(format!(
+                    "CUDA BiasAdd supports F32, F16, or BF16; got {:?}",
+                    in_shape.dtype
+                )));
+            }
         }
         check_cuda_error().map_err(cuda_to_rullur_error)
     }
@@ -1819,13 +2426,10 @@ impl CudaBackend {
         let bias_shape = self.buffer_shape(bias_buffer)?;
         let out_shape = self.buffer_shape(out_buffer)?;
 
-        if input_shape.dtype != DataType::F32
-            || weight_shape.dtype != DataType::F32
-            || bias_shape.dtype != DataType::F32
-            || out_shape.dtype != DataType::F32
-        {
+        let dtype = input_shape.dtype;
+        if weight_shape.dtype != dtype || bias_shape.dtype != dtype || out_shape.dtype != dtype {
             return Err(RullurError::UnsupportedOp(
-                "CUDA native LayerNorm currently supports F32 only".to_string(),
+                "CUDA native LayerNorm requires matching dtypes".to_string(),
             ));
         }
 
@@ -1850,23 +2454,70 @@ impl CudaBackend {
             )));
         }
 
-        let input_ptr = self.buffer_ptr(input_buffer)? as *const f32;
-        let weight_ptr = self.buffer_ptr(weight_buffer)? as *const f32;
-        let bias_ptr = self.buffer_ptr(bias_buffer)? as *const f32;
-        let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
+        let input_ptr = self.buffer_ptr(input_buffer)?;
+        let weight_ptr = self.buffer_ptr(weight_buffer)?;
+        let bias_ptr = self.buffer_ptr(bias_buffer)?;
+        let out_ptr = self.buffer_ptr(out_buffer)?;
 
-        unsafe {
-            ffi::launch_layernorm_fp32(
-                input_ptr,
-                weight_ptr,
-                bias_ptr,
-                out_ptr,
-                batch_size as i32,
-                seq_len as i32,
-                hidden_size as i32,
-                eps,
-                self.stream,
-            );
+        match dtype {
+            DataType::F32 => unsafe {
+                ffi::launch_layernorm_fp32(
+                    input_ptr as *const f32,
+                    weight_ptr as *const f32,
+                    bias_ptr as *const f32,
+                    out_ptr as *mut f32,
+                    batch_size as i32,
+                    seq_len as i32,
+                    hidden_size as i32,
+                    eps,
+                    self.stream,
+                );
+            },
+            DataType::F16 => {
+                if self.sm_version() < 75 {
+                    return Err(RullurError::UnsupportedOp(
+                        "F16 LayerNorm requires Turing+ (SM75+)".to_string(),
+                    ));
+                }
+                unsafe {
+                    ffi::launch_layernorm_fp16(
+                        input_ptr as *const c_void,
+                        weight_ptr as *const c_void,
+                        bias_ptr as *const c_void,
+                        out_ptr as *mut c_void,
+                        batch_size as i32,
+                        seq_len as i32,
+                        hidden_size as i32,
+                        eps,
+                        self.stream,
+                    );
+                }
+            }
+            DataType::BF16 => {
+                if self.sm_version() < 80 {
+                    return Err(RullurError::UnsupportedOp(
+                        "BF16 LayerNorm requires Ampere+ (SM80+)".to_string(),
+                    ));
+                }
+                unsafe {
+                    ffi::launch_layernorm_bf16(
+                        input_ptr as *const c_void,
+                        weight_ptr as *const c_void,
+                        bias_ptr as *const c_void,
+                        out_ptr as *mut c_void,
+                        batch_size as i32,
+                        seq_len as i32,
+                        hidden_size as i32,
+                        eps,
+                        self.stream,
+                    );
+                }
+            }
+            _ => {
+                return Err(RullurError::UnsupportedOp(
+                    "CUDA native LayerNorm supports F32, F16, BF16 only".to_string(),
+                ));
+            }
         }
         check_cuda_error().map_err(cuda_to_rullur_error)
     }
@@ -2944,6 +3595,52 @@ impl Backend for CudaBackend {
         self.create_kv_cache(num_layers, batch_size, max_seq_len, num_kv_heads, head_dim)
             .map_err(|e| RullurError::Backend(format!("Failed to create CUDA KV cache: {}", e)))
     }
+
+    fn begin_forward_pass(&self) -> RullurResult<()> {
+        self.attn_layer_counter.store(0, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn reset_request_state(&self, request_id: u64) -> RullurResult<()> {
+        let mut slots = self.kv_cache_slots.write();
+        if !slots.contains_key(&request_id) {
+            let mut free = self.kv_cache_free_slots.lock();
+            if let Some(batch_idx) = free.pop() {
+                slots.insert(request_id, batch_idx);
+            } else {
+                let max_slots = self
+                    .kv_cache
+                    .read()
+                    .as_ref()
+                    .map(|c| c.batch_size)
+                    .unwrap_or(0);
+                return Err(RullurError::Backend(format!(
+                    "CUDA KV cache out of slots: request_id={} (max_slots={}). \
+                     All slots are occupied by other active requests; \
+                     continuous batching requires releasing completed requests.",
+                    request_id, max_slots
+                )));
+            }
+        }
+        *self.current_request_id.lock() = Some(request_id);
+        Ok(())
+    }
+
+    fn release_request_state(&self, request_id: u64) -> RullurResult<()> {
+        let mut slots = self.kv_cache_slots.write();
+        if let Some(batch_idx) = slots.remove(&request_id) {
+            // Clear the slot so the next request starts with zero cache state
+            if let Some(ref mut cache) = *self.kv_cache.write() {
+                cache.clear_batch(batch_idx);
+            }
+            self.kv_cache_free_slots.lock().push(batch_idx);
+        }
+        let mut current = self.current_request_id.lock();
+        if *current == Some(request_id) {
+            *current = None;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(feature = "cuda")]
@@ -3042,10 +3739,18 @@ fn micro_op_type_name(op_type: &MicroOpType) -> &'static str {
         MicroOpType::EmbeddingLookup { .. } => "EmbeddingLookup",
         MicroOpType::Gemm { .. } => "Gemm",
         MicroOpType::RmsNorm { .. } => "RmsNorm",
+        MicroOpType::RmsNormWeighted { .. } => "RmsNormWeighted",
         MicroOpType::ElementwiseBinary { op: BinaryOp::Add } => "ElementwiseBinary(Add)",
         MicroOpType::ElementwiseBinary { op: BinaryOp::Mul } => "ElementwiseBinary(Mul)",
-        MicroOpType::ElementwiseBinary { .. } => "ElementwiseBinary",
+        MicroOpType::ElementwiseBinary { op: BinaryOp::Sub } => "ElementwiseBinary(Sub)",
+        MicroOpType::ElementwiseBinary { op: BinaryOp::Div } => "ElementwiseBinary(Div)",
         MicroOpType::Swiglu => "Swiglu",
+        MicroOpType::Geglu => "Geglu",
+        MicroOpType::Silu => "Silu",
+        MicroOpType::Gelu => "Gelu",
+        MicroOpType::Relu => "Relu",
+        MicroOpType::BiasAdd { .. } => "BiasAdd",
+        MicroOpType::LayerNorm { .. } => "LayerNorm",
         MicroOpType::RoPE { .. } => "RoPE",
         MicroOpType::FlashAttention { .. } => "FlashAttention",
         MicroOpType::Attention { .. } => "Attention",

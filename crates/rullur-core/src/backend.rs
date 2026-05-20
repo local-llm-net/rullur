@@ -70,6 +70,38 @@ pub trait Backend: Send + Sync {
     ) -> Result<()> {
         Ok(())
     }
+
+    /// Reset per-forward-pass transient state (e.g., the CUDA backend's
+    /// attention layer counter that maps each FlashAttention call to a KV
+    /// cache layer slot). Called at the top of each `forward()` /
+    /// `forward_decode()` call by the serving model so dispatch state stays
+    /// in sync with the current pass instead of relying on modular wrap.
+    ///
+    /// Default implementation is a no-op.
+    fn begin_forward_pass(&self) -> Result<()> {
+        Ok(())
+    }
+
+    /// Notify the backend that the active request has changed. Backends with
+    /// per-request resident state (e.g., CUDA's GPU KV cache) should clear
+    /// stale data when `request_id` differs from the previously-active one.
+    ///
+    /// v1 single-node CUDA serving assumes a single active request at a time
+    /// on the GPU KV cache. Backends are encouraged to log when this
+    /// assumption is violated rather than silently corrupting cached state.
+    ///
+    /// Default implementation is a no-op.
+    fn reset_request_state(&self, _request_id: u64) -> Result<()> {
+        Ok(())
+    }
+
+    /// Notify the backend that a request has completed and its per-request
+    /// resident state (e.g., a GPU KV cache slot) may be reclaimed.
+    ///
+    /// Default implementation is a no-op.
+    fn release_request_state(&self, _request_id: u64) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Backend type identifier

@@ -17,7 +17,8 @@ __global__ void bf16_rope_kernel(
     const int batch_size,
     const int seq_len,
     const int num_heads,
-    const int head_dim
+    const int head_dim,
+    const int rotary_dim
 ) {
     const int tid = blockIdx.x * blockDim.x + threadIdx.x;
     const int total = batch_size * seq_len * num_heads * (head_dim / 2);
@@ -34,7 +35,14 @@ __global__ void bf16_rope_kernel(
         float x0 = __bfloat162float(input[pair_idx]);
         float x1 = __bfloat162float(input[pair_idx + 1]);
 
-        const int cache_idx = seq * (head_dim / 2) + dim2;
+        // Only rotate the first rotary_dim dimensions; pass through the rest
+        if (dim2 >= rotary_dim / 2) {
+            output[pair_idx] = __float2bfloat16(x0);
+            output[pair_idx + 1] = __float2bfloat16(x1);
+            continue;
+        }
+
+        const int cache_idx = seq * (rotary_dim / 2) + dim2;
         float cos_val = __bfloat162float(cos_cache[cache_idx]);
         float sin_val = __bfloat162float(sin_cache[cache_idx]);
 
@@ -57,6 +65,7 @@ void launch_bf16_rope(
     int seq_len,
     int num_heads,
     int head_dim,
+    int rotary_dim,
     cudaStream_t stream
 ) {
     const int total = batch_size * seq_len * num_heads * (head_dim / 2);
@@ -68,7 +77,7 @@ void launch_bf16_rope(
         reinterpret_cast<__nv_bfloat16*>(output),
         reinterpret_cast<const __nv_bfloat16*>(cos_cache),
         reinterpret_cast<const __nv_bfloat16*>(sin_cache),
-        batch_size, seq_len, num_heads, head_dim
+        batch_size, seq_len, num_heads, head_dim, rotary_dim
     );
 }
 
