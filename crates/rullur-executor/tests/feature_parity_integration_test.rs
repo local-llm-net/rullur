@@ -25,7 +25,7 @@ use rullur_executor::{
         radix_cache::RadixCache,
         BlockAllocator, BlockId, CacheConfig, PagedKVCache, Request, RequestId,
     },
-    structured_gen::{Constraint, StructuredGenerator, TokenMask},
+    structured_generation::{ConstraintType, StructuredGenerator, Vocabulary},
 };
 use std::sync::Arc;
 
@@ -233,9 +233,13 @@ async fn test_pipeline_parallelism_integration() {
 #[test]
 fn test_structured_generation_integration() {
     let vocab_size = 1000;
-    let mut generator = StructuredGenerator::new(vocab_size);
+    // Build a synthetic vocab — tokens "tok_0".."tok_N". Real models pass their
+    // tokenizer's vocab here; the structural behaviour we're testing doesn't
+    // depend on the token strings.
+    let tokens: Vec<String> = (0..vocab_size).map(|i| format!("tok_{}", i)).collect();
+    let vocab = Arc::new(Vocabulary::new(tokens));
 
-    // Test JSON Schema constraint
+    // JSON Schema constraint
     let schema = serde_json::json!({
         "type": "object",
         "properties": {
@@ -243,32 +247,34 @@ fn test_structured_generation_integration() {
             "age": {"type": "number"}
         }
     });
+    let json_gen = StructuredGenerator::new(ConstraintType::JsonSchema(schema), vocab.clone());
+    let json_mask = json_gen.get_token_mask("{\"name\":");
 
-    generator.set_constraint(Constraint::JsonSchema(schema));
-
+    // Apply the mask to a logits buffer: not-allowed tokens go to -inf.
     let mut logits = vec![1.0f32; vocab_size];
-    let mask = generator.get_token_mask("{\"name\":", &[]).unwrap();
-    generator.apply_mask_to_logits(&mut logits, &mask);
-
-    // Verify some logits are masked
+    for (i, lv) in logits.iter_mut().enumerate() {
+        if !json_mask.is_allowed(i as u32) {
+            *lv = f32::NEG_INFINITY;
+        }
+    }
     let finite_count = logits.iter().filter(|&&x| x.is_finite()).count();
-    // Note: The current placeholder implementation allows all tokens for JSON schema
-    // so finite_count may equal vocab_size. That's OK for now.
     assert!(
         finite_count <= vocab_size,
         "JSON constraint should be applied"
     );
 
-    // Test Choice constraint
-    generator.set_constraint(Constraint::Choice(vec![
-        "yes".to_string(),
-        "no".to_string(),
-        "maybe".to_string(),
-    ]));
-
-    let mask = generator.get_token_mask("", &[]).unwrap();
+    // Choice constraint
+    let choice_gen = StructuredGenerator::new(
+        ConstraintType::Choice(vec![
+            "yes".to_string(),
+            "no".to_string(),
+            "maybe".to_string(),
+        ]),
+        vocab.clone(),
+    );
+    let choice_mask = choice_gen.get_token_mask("");
     assert!(
-        mask.is_restrictive,
+        choice_mask.is_restrictive,
         "Choice constraint should be restrictive"
     );
 
@@ -521,14 +527,18 @@ async fn test_e2e_multifeature_integration() {
     );
 
     // 4. Setup structured generation for JSON output
-    let mut generator = StructuredGenerator::new(1000);
-    generator.set_constraint(Constraint::JsonSchema(serde_json::json!({
-        "type": "object",
-        "properties": {
-            "description": {"type": "string"},
-            "objects": {"type": "array"}
-        }
-    })));
+    let tokens: Vec<String> = (0..1000u32).map(|i| format!("tok_{}", i)).collect();
+    let gen_vocab = Arc::new(Vocabulary::new(tokens));
+    let _generator = StructuredGenerator::new(
+        ConstraintType::JsonSchema(serde_json::json!({
+            "type": "object",
+            "properties": {
+                "description": {"type": "string"},
+                "objects": {"type": "array"}
+            }
+        })),
+        gen_vocab,
+    );
     println!("   Structured Gen: JSON schema constraint applied");
 
     // 5. Verify all features work together

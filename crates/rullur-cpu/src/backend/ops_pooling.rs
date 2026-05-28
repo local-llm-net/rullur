@@ -67,7 +67,11 @@ impl CpuBackend {
     }
 
     /// Execute last token pooling
-    pub(super) fn execute_last_token_pooling(&self, op: &MicroOp, buffers: &BufferMap) -> Result<()> {
+    pub(super) fn execute_last_token_pooling(
+        &self,
+        op: &MicroOp,
+        buffers: &BufferMap,
+    ) -> Result<()> {
         if let MicroOpType::LastTokenPooling { hidden_dim } = op.op_type {
             let input_id = buffers[&op.inputs[0]];
             let out_id = buffers[&op.outputs[0]];

@@ -23,11 +23,6 @@ pub mod serving_engine;
 pub mod session;
 pub mod speculative;
 pub mod streaming;
-#[deprecated(
-    since = "0.4.0",
-    note = "Use `structured_generation` instead — this module will be removed in a future release"
-)]
-pub mod structured_gen;
 pub mod structured_generation;
 pub mod weight_loader;
 pub mod zero_alloc_executor;

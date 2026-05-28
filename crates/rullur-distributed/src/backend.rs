@@ -91,6 +91,7 @@ pub trait DistributedBackend: Send + Sync {
     /// After this call, all ranks have the same value.
     ///
     /// # Example
+    /// Illustrative only — requires a live multi-rank backend, so marked `ignore`.
     /// ```ignore
     /// // Rank 0: tensor = [1, 2, 3]
     /// // Rank 1: tensor = [4, 5, 6]
@@ -118,6 +119,7 @@ pub trait DistributedBackend: Send + Sync {
     /// * `root` - Rank that provides the value
     ///
     /// # Example
+    /// Illustrative only — requires a live multi-rank backend, so marked `ignore`.
     /// ```ignore
     /// // Rank 0: tensor = [1, 2, 3]
     /// // Rank 1: tensor = [0, 0, 0]
@@ -143,6 +145,7 @@ pub trait DistributedBackend: Send + Sync {
     /// Gather tensors from all ranks and concatenate them.
     ///
     /// # Example
+    /// Illustrative only — requires a live multi-rank backend, so marked `ignore`.
     /// ```ignore
     /// // Rank 0: tensor = [1, 2]
     /// // Rank 1: tensor = [3, 4]

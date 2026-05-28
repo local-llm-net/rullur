@@ -60,7 +60,6 @@ mod step_standard;
 
 pub use stats::EngineStats;
 
-
 /// Serving engine configuration
 #[derive(Debug, Clone)]
 pub struct ServingConfig {
@@ -459,10 +458,7 @@ impl<M: ServableModel> ServingEngine<M> {
 
     /// Check whether the generated tokens for `request_id` end with any of the
     /// configured stop sequences. Returns the matched stop sequence if found.
-    pub(super) fn check_stop_sequences(
-        &self,
-        request_id: RequestId,
-    ) -> Option<Vec<u32>> {
+    pub(super) fn check_stop_sequences(&self, request_id: RequestId) -> Option<Vec<u32>> {
         let stop_sequences = self
             .request_states
             .lock()
@@ -477,8 +473,7 @@ impl<M: ServableModel> ServingEngine<M> {
             .get_generated_tokens(request_id)
             .unwrap_or_default();
         stop_sequences.into_iter().find(|seq| {
-            seq.len() <= generated.len()
-                && generated[generated.len() - seq.len()..] == seq[..]
+            seq.len() <= generated.len() && generated[generated.len() - seq.len()..] == seq[..]
         })
     }
 }

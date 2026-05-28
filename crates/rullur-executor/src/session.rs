@@ -112,9 +112,9 @@ impl InferenceSession {
 
                         let result = cuda_backend.run_with_graph(&key, || {
                             let graph = self.graph.read();
-                            self.executor.execute(&graph).map_err(|e| {
-                                rullur_cuda::CudaError::Runtime(e.to_string())
-                            })
+                            self.executor
+                                .execute(&graph)
+                                .map_err(|e| rullur_cuda::CudaError::Runtime(e.to_string()))
                         });
 
                         match result {

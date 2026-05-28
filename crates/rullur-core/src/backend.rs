@@ -102,6 +102,17 @@ pub trait Backend: Send + Sync {
     fn release_request_state(&self, _request_id: u64) -> Result<()> {
         Ok(())
     }
+
+    /// Report per-op fallback counts: micro-op name → number of times that op
+    /// fell back to a host bridge instead of executing natively.
+    ///
+    /// Surfaced to `/metrics`, `/health/ready`, and per-request log lines so
+    /// the "fallback count = 0" production gate (see
+    /// `PRODUCTION_PLAN_SINGLE_NODE_CUDA.md`) is observable end-to-end. CUDA
+    /// overrides this; other backends use the empty default.
+    fn fallback_counts(&self) -> std::collections::HashMap<String, u64> {
+        std::collections::HashMap::new()
+    }
 }
 
 /// Backend type identifier

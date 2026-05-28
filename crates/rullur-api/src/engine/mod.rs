@@ -38,7 +38,6 @@ mod tokenization;
 
 pub use session_model::SessionBackedModel;
 
-
 /// Backend selection for inference
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendSelection {

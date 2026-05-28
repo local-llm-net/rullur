@@ -428,17 +428,31 @@ impl ModelLoader {
         tracing::info!("Initializing backend: {:?}", backend_type);
         let backend = self.create_backend(backend_type)?;
 
-        // Step 3b: Initialize GPU KV cache if backend supports it
+        // Step 3b: Initialize GPU KV cache if backend supports it.
+        //
+        // v1 GPU KV cache is single-active-request only (see SWIMLANE_CUDA_RUNTIME);
+        // continuous batching with the GPU cache is intentionally out of v1 scope.
+        // We honor the configured `max_batch_size` but clamp to 1 with a warning so
+        // misconfigured deployments fail loud rather than silently behind a fallback.
+        let configured_batch = self.config.runtime.max_batch_size.max(1);
+        let kv_batch = configured_batch.min(1);
+        if kv_batch < configured_batch {
+            tracing::warn!(
+                configured = configured_batch,
+                effective = kv_batch,
+                "max_batch_size > 1 not yet supported by GPU KV cache (v1 single-request); clamping"
+            );
+        }
         backend
             .init_kv_cache(
                 metadata.num_layers,
-                1, // batch_size — TODO: read from config
+                kv_batch,
                 self.config.runtime.max_seq_len,
                 metadata.num_kv_heads,
                 metadata.hidden_size / metadata.num_heads,
             )
             .map_err(|e| ApiError::Internal(format!("Failed to initialize KV cache: {}", e)))?;
-        tracing::info!("KV cache initialized");
+        tracing::info!(batch = kv_batch, "KV cache initialized");
 
         // Step 4: Build compute graph
         tracing::info!("Building compute graph...");

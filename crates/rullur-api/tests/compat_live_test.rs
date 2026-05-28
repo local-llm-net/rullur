@@ -827,8 +827,15 @@ async fn live_stream_stops_before_stop_sequence_and_emits_done() {
     let data_events: Vec<_> = events.iter().filter(|e| e.data != "[DONE]").collect();
     let done_events: Vec<_> = events.iter().filter(|e| e.data == "[DONE]").collect();
 
-    assert!(!data_events.is_empty(), "should have at least one data chunk");
-    assert_eq!(done_events.len(), 1, "should have exactly one [DONE] marker");
+    assert!(
+        !data_events.is_empty(),
+        "should have at least one data chunk"
+    );
+    assert_eq!(
+        done_events.len(),
+        1,
+        "should have exactly one [DONE] marker"
+    );
 
     // Concatenate all text chunks and verify the stop sequence does not appear
     let full_text: String = data_events

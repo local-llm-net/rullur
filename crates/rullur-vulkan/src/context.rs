@@ -81,8 +81,13 @@ impl VulkanContext {
     /// Create new Vulkan context
     pub fn new(enable_validation: bool) -> VulkanResult<Self> {
         unsafe {
-            // Load Vulkan entry points
-            let entry = Entry::linked();
+            // Dynamically load Vulkan entry points. On hosts without a Vulkan
+            // loader (most macOS dev boxes that lack MoltenVK), this returns
+            // an error that propagates up as `VulkanError::Initialization`,
+            // letting tests gate cleanly on device availability.
+            let entry = Entry::load().map_err(|e| {
+                VulkanError::Initialization(format!("Failed to load Vulkan: {:?}", e))
+            })?;
 
             // Create instance
             let app_info = vk::ApplicationInfo::builder()

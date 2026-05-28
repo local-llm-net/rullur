@@ -30,6 +30,14 @@ pub struct RunnerConfig {
 
     /// Generate all report formats
     pub export_all: bool,
+
+    /// Enable the deprecated synthetic `sleep`-based bench suite.
+    ///
+    /// Defaults to `false`: the synthetic suite produces fabricated timing
+    /// (`thread::sleep` simulations) and mock memory values, and must never
+    /// be mixed into production benchmark claims. Use only for smoke-testing
+    /// the report pipeline itself.
+    pub enable_synthetic_simulated: bool,
 }
 
 impl Default for RunnerConfig {
@@ -41,6 +49,7 @@ impl Default for RunnerConfig {
             enable_comparisons: true,
             output_dir: None,
             export_all: false,
+            enable_synthetic_simulated: false,
         }
     }
 }
@@ -80,10 +89,15 @@ impl BenchmarkRunner {
 
         let mut all_results = Vec::new();
 
-        // Run simulated benchmarks
-        println!("Running simulated benchmarks...");
-        let simulated_results = self.suite.run_all(self.config.benchmark_config.clone());
-        all_results.extend(simulated_results);
+        if self.config.enable_synthetic_simulated {
+            eprintln!(
+                "WARNING: synthetic `sleep`-based bench suite enabled — results are FABRICATED \
+                 and must not be used as production evidence. Use RealBenchmarkRunner (serving \
+                 feature) for measured numbers."
+            );
+            let simulated_results = self.suite.run_all(self.config.benchmark_config.clone());
+            all_results.extend(simulated_results);
+        }
 
         // Run real workload benchmarks
         if let Some(ref real_workload) = self.real_workload {
@@ -280,11 +294,13 @@ mod tests {
             enable_comparisons: false,
             output_dir: None,
             export_all: false,
+            enable_synthetic_simulated: false,
         };
 
         let mut runner = BenchmarkRunner::new(config).unwrap();
         let report = runner.run_all().unwrap();
 
+        // Real-workload bench provides results; synthetic suite is opt-in and stays off here.
         assert!(!report.results.is_empty());
     }
 

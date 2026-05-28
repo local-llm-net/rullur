@@ -99,7 +99,11 @@ impl CpuBackend {
     }
 
     /// Execute sliding window attention (fallback to MHA/GQA)
-    pub(super) fn execute_sliding_window_attention(&self, op: &MicroOp, buffers: &BufferMap) -> Result<()> {
+    pub(super) fn execute_sliding_window_attention(
+        &self,
+        op: &MicroOp,
+        buffers: &BufferMap,
+    ) -> Result<()> {
         if let MicroOpType::SlidingWindowAttention {
             num_heads,
             head_dim,
@@ -143,7 +147,11 @@ impl CpuBackend {
     }
 
     /// Execute fused QKV attention (with optional ALiBi)
-    pub(super) fn execute_fused_qkv_attention(&self, op: &MicroOp, buffers: &BufferMap) -> Result<()> {
+    pub(super) fn execute_fused_qkv_attention(
+        &self,
+        op: &MicroOp,
+        buffers: &BufferMap,
+    ) -> Result<()> {
         if let MicroOpType::FusedQKVAttention {
             num_heads,
             num_kv_heads,

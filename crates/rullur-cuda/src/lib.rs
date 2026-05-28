@@ -42,9 +42,9 @@ use rullur_micro_ops::{BinaryOp, MicroOp, MicroOpType};
 #[cfg(feature = "cuda")]
 use std::collections::{HashMap, HashSet};
 #[cfg(feature = "cuda")]
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-#[cfg(feature = "cuda")]
 use std::ffi::c_void;
+#[cfg(feature = "cuda")]
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[cfg(feature = "cuda")]
 use std::sync::Arc;
 
@@ -2288,7 +2288,9 @@ impl CudaBackend {
 
     fn execute_silu_native(&self, op: &MicroOp, buffers: &BufferMap) -> RullurResult<()> {
         self.execute_unary_activation_native(
-            op, buffers, "Silu",
+            op,
+            buffers,
+            "Silu",
             ffi::launch_silu_fp32,
             ffi::launch_silu_fp16,
             ffi::launch_silu_bf16,
@@ -2297,7 +2299,9 @@ impl CudaBackend {
 
     fn execute_gelu_native(&self, op: &MicroOp, buffers: &BufferMap) -> RullurResult<()> {
         self.execute_unary_activation_native(
-            op, buffers, "Gelu",
+            op,
+            buffers,
+            "Gelu",
             ffi::launch_gelu_fp32,
             ffi::launch_gelu_fp16,
             ffi::launch_gelu_bf16,
@@ -2306,7 +2310,9 @@ impl CudaBackend {
 
     fn execute_relu_native(&self, op: &MicroOp, buffers: &BufferMap) -> RullurResult<()> {
         self.execute_unary_activation_native(
-            op, buffers, "Relu",
+            op,
+            buffers,
+            "Relu",
             ffi::launch_relu_fp32,
             ffi::launch_relu_fp16,
             ffi::launch_relu_bf16,
@@ -2362,8 +2368,12 @@ impl CudaBackend {
                 let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
                 unsafe {
                     ffi::launch_bias_add_fp32(
-                        in_ptr, bias_ptr, out_ptr,
-                        rows as i32, cols as i32, self.stream,
+                        in_ptr,
+                        bias_ptr,
+                        out_ptr,
+                        rows as i32,
+                        cols as i32,
+                        self.stream,
                     );
                 }
             }
@@ -2378,8 +2388,12 @@ impl CudaBackend {
                 let out_ptr = self.buffer_ptr(out_buffer)? as *mut c_void;
                 unsafe {
                     ffi::launch_bias_add_fp16(
-                        in_ptr, bias_ptr, out_ptr,
-                        rows as i32, cols as i32, self.stream,
+                        in_ptr,
+                        bias_ptr,
+                        out_ptr,
+                        rows as i32,
+                        cols as i32,
+                        self.stream,
                     );
                 }
             }
@@ -2394,8 +2408,12 @@ impl CudaBackend {
                 let out_ptr = self.buffer_ptr(out_buffer)? as *mut c_void;
                 unsafe {
                     ffi::launch_bias_add_bf16(
-                        in_ptr, bias_ptr, out_ptr,
-                        rows as i32, cols as i32, self.stream,
+                        in_ptr,
+                        bias_ptr,
+                        out_ptr,
+                        rows as i32,
+                        cols as i32,
+                        self.stream,
                     );
                 }
             }
@@ -3640,6 +3658,13 @@ impl Backend for CudaBackend {
             *current = None;
         }
         Ok(())
+    }
+
+    fn fallback_counts(&self) -> std::collections::HashMap<String, u64> {
+        // Delegates to the inherent method (`pub fn fallback_counts`) so the
+        // production gate observer (/metrics, /health/ready, per-request log)
+        // sees the same counters the bridge increments.
+        Self::fallback_counts(self)
     }
 }
 

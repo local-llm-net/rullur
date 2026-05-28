@@ -19,31 +19,32 @@
 //!
 //! # Example: Tensor Parallel Inference
 //!
+//! Marked `ignore` because it requires a running multi-process environment
+//! with the `RANK`/`WORLD_SIZE`/`MASTER_ADDR` env vars set and an NNG-reachable
+//! peer. The shape of the example is the supported public API.
+//!
 //! ```ignore
-//! use rullur_distributed::{BackendConfig, NngBackend, DistributedTensor};
+//! use rullur_distributed::{
+//!     backend::{BackendConfig, DistributedBackend},
+//!     nng_backend::NngBackend,
+//!     tensor::{DistributedTensor, Device},
+//!     backend::CollectiveOp,
+//! };
 //!
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     // Initialize backend from environment
 //!     let config = BackendConfig::from_env()?;
 //!     let mut backend = NngBackend::new(config).await?;
 //!     backend.initialize().await?;
 //!
-//!     // Create tensor
 //!     let data = vec![1.0f32; 1024];
 //!     let shape = rullur_core::TensorShape::new(
 //!         vec![32, 32],
-//!         rullur_core::DataType::F32
+//!         rullur_core::DataType::F32,
 //!     );
-//!     let mut tensor = DistributedTensor::from_f32(
-//!         &data,
-//!         shape,
-//!         rullur_distributed::Device::Cpu
-//!     );
+//!     let mut tensor = DistributedTensor::from_f32(&data, shape, Device::Cpu);
 //!
-//!     // All-reduce across all GPUs
-//!     backend.all_reduce(&mut tensor, rullur_distributed::CollectiveOp::Sum).await?;
-//!
+//!     backend.all_reduce(&mut tensor, CollectiveOp::Sum).await?;
 //!     Ok(())
 //! }
 //! ```

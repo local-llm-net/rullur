@@ -244,6 +244,53 @@ kernel void awq_dequantize_int4(
     weight[idx] = (float(qval) - zero) * scale;
 }
 
+// Fused AWQ GEMM: C = A @ W^T, where W is INT4-packed AWQ-quantized.
+// A: [M, K] FP32 (input activations)
+// qweight: [N, K] packed INT4 (two values per uchar, low nibble first)
+// scales: [N, num_groups] FP32, num_groups = ceil(K / group_size)
+// zeros:  [N, num_groups] FP32 (asymmetric) — pass null when absent
+// C: [M, N] FP32 (output)
+//
+// One thread per output element. K is small relative to M*N in serving so
+// this is bandwidth-bound and correctness-first; a tiled variant can be
+// added once correctness is established on hardware.
+kernel void awq_gemm_int4(
+    device const float* A [[buffer(0)]],
+    device const uchar* qweight [[buffer(1)]],
+    device const float* scales [[buffer(2)]],
+    device const float* zeros [[buffer(3)]],
+    device float* C [[buffer(4)]],
+    constant uint& M [[buffer(5)]],
+    constant uint& N [[buffer(6)]],
+    constant uint& K [[buffer(7)]],
+    constant uint& group_size [[buffer(8)]],
+    constant uint& has_zeros [[buffer(9)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    uint row = gid.y;
+    uint col = gid.x;
+    if (row >= M || col >= N) return;
+
+    uint num_groups = (K + group_size - 1) / group_size;
+    float sum = 0.0f;
+
+    for (uint k = 0; k < K; k++) {
+        uint g = k / group_size;
+        float scale = scales[col * num_groups + g];
+        float zero = (has_zeros != 0) ? zeros[col * num_groups + g] : 0.0f;
+
+        uint idx = col * K + k;
+        uint byte_idx = idx / 2;
+        uint shift = (idx % 2) * 4;
+        uchar nibble = (qweight[byte_idx] >> shift) & 0xF;
+        float w = (float(nibble) - zero) * scale;
+
+        sum += A[row * K + k] * w;
+    }
+
+    C[row * N + col] = sum;
+}
+
 // ==========================================
 // Vision Operations
 // ==========================================

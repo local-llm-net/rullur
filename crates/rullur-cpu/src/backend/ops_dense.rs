@@ -99,7 +99,9 @@ impl CpuBackend {
 
             Ok(())
         } else {
-            Err(RullurError::Backend("Expected RmsNormWeighted op".to_string()))
+            Err(RullurError::Backend(
+                "Expected RmsNormWeighted op".to_string(),
+            ))
         }
     }
 

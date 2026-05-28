@@ -240,8 +240,7 @@ impl FunctionPromptBuilder {
 
     /// Validate function call against definitions
     pub fn validate_function_call(&self, func_call: &FunctionCall) -> ApiResult<()> {
-        // Check if function exists
-        let _func_def = self
+        let func_def = self
             .functions
             .iter()
             .find(|f| f.name == func_call.name)
@@ -249,22 +248,93 @@ impl FunctionPromptBuilder {
                 ApiError::InvalidRequest(format!("Function '{}' not found", func_call.name))
             })?;
 
-        // Parse arguments
         let args: JsonValue = serde_json::from_str(&func_call.arguments)
             .map_err(|e| ApiError::InvalidRequest(format!("Invalid function arguments: {}", e)))?;
 
-        // Basic validation: check if it's an object
         if !args.is_object() {
             return Err(ApiError::InvalidRequest(
                 "Function arguments must be a JSON object".to_string(),
             ));
         }
 
-        // TODO: Validate against JSON schema in _func_def.parameters
-        // For now, just check that required fields exist
-
-        Ok(())
+        validate_against_schema(&args, &func_def.parameters, &func_def.name)
     }
+}
+
+/// Validate a JSON value against the OpenAI function-calling subset of JSON Schema.
+///
+/// Supported keywords: `type` (object/string/number/integer/boolean/array/null),
+/// `properties`, `required`, `enum`, `items`. Unknown keywords are ignored so
+/// schema authors can use descriptions and other metadata freely.
+fn validate_against_schema(value: &JsonValue, schema: &JsonValue, path: &str) -> ApiResult<()> {
+    // `type` keyword
+    if let Some(expected_ty) = schema.get("type").and_then(|t| t.as_str()) {
+        let ok = match expected_ty {
+            "object" => value.is_object(),
+            "string" => value.is_string(),
+            "number" => value.is_number(),
+            "integer" => value.as_i64().is_some() || value.as_u64().is_some(),
+            "boolean" => value.is_boolean(),
+            "array" => value.is_array(),
+            "null" => value.is_null(),
+            // Unknown type strings are not enforced; OpenAI schemas in the wild
+            // are loose, and rejecting here would block valid callers.
+            _ => true,
+        };
+        if !ok {
+            return Err(ApiError::InvalidRequest(format!(
+                "Function '{}': field has wrong type (expected {})",
+                path, expected_ty
+            )));
+        }
+    }
+
+    // `enum` keyword — value must match one of the listed values.
+    if let Some(allowed) = schema.get("enum").and_then(|e| e.as_array()) {
+        if !allowed.iter().any(|allowed_v| allowed_v == value) {
+            return Err(ApiError::InvalidRequest(format!(
+                "Function '{}': value {} is not in allowed enum",
+                path, value
+            )));
+        }
+    }
+
+    // Recurse into object properties.
+    if let Some(obj) = value.as_object() {
+        if let Some(required) = schema.get("required").and_then(|r| r.as_array()) {
+            for req in required {
+                if let Some(name) = req.as_str() {
+                    if !obj.contains_key(name) {
+                        return Err(ApiError::InvalidRequest(format!(
+                            "Function '{}': missing required field '{}'",
+                            path, name
+                        )));
+                    }
+                }
+            }
+        }
+        if let Some(props) = schema.get("properties").and_then(|p| p.as_object()) {
+            for (key, sub_value) in obj {
+                if let Some(sub_schema) = props.get(key) {
+                    let sub_path = format!("{}.{}", path, key);
+                    validate_against_schema(sub_value, sub_schema, &sub_path)?;
+                }
+                // Unknown properties pass — OpenAI tool calls often include
+                // extra fields, and additionalProperties=false isn't enforced
+                // by most clients.
+            }
+        }
+    }
+
+    // Recurse into array items.
+    if let (Some(arr), Some(item_schema)) = (value.as_array(), schema.get("items")) {
+        for (i, item) in arr.iter().enumerate() {
+            let sub_path = format!("{}[{}]", path, i);
+            validate_against_schema(item, item_schema, &sub_path)?;
+        }
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -408,5 +478,83 @@ mod tests {
     fn test_function_call_mode_default() {
         let mode = FunctionCallMode::default();
         assert_eq!(mode, FunctionCallMode::Auto);
+    }
+
+    #[test]
+    fn test_validate_function_call_missing_required_field() {
+        let builder = FunctionPromptBuilder::new(vec![create_test_function()]);
+        let func_call = FunctionCall {
+            name: "get_weather".to_string(),
+            // `location` is required by the schema
+            arguments: r#"{"unit": "celsius"}"#.to_string(),
+        };
+        let err = builder.validate_function_call(&func_call).unwrap_err();
+        let msg = format!("{}", err);
+        assert!(
+            msg.contains("missing required field 'location'"),
+            "unexpected error: {}",
+            msg
+        );
+    }
+
+    #[test]
+    fn test_validate_function_call_wrong_type() {
+        let builder = FunctionPromptBuilder::new(vec![create_test_function()]);
+        let func_call = FunctionCall {
+            name: "get_weather".to_string(),
+            // `location` should be string, not number
+            arguments: r#"{"location": 42}"#.to_string(),
+        };
+        let err = builder.validate_function_call(&func_call).unwrap_err();
+        let msg = format!("{}", err);
+        assert!(msg.contains("wrong type"), "unexpected error: {}", msg);
+    }
+
+    #[test]
+    fn test_validate_function_call_enum_violation() {
+        let builder = FunctionPromptBuilder::new(vec![create_test_function()]);
+        let func_call = FunctionCall {
+            name: "get_weather".to_string(),
+            // `unit` enum allows only "celsius" or "fahrenheit"
+            arguments: r#"{"location": "Boston", "unit": "kelvin"}"#.to_string(),
+        };
+        let err = builder.validate_function_call(&func_call).unwrap_err();
+        let msg = format!("{}", err);
+        assert!(
+            msg.contains("not in allowed enum"),
+            "unexpected error: {}",
+            msg
+        );
+    }
+
+    #[test]
+    fn test_validate_function_call_array_items() {
+        let func = FunctionDefinition {
+            name: "set_tags".to_string(),
+            description: None,
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "tags": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["tags"]
+            }),
+        };
+        let builder = FunctionPromptBuilder::new(vec![func]);
+
+        let good = FunctionCall {
+            name: "set_tags".to_string(),
+            arguments: r#"{"tags": ["red", "blue"]}"#.to_string(),
+        };
+        assert!(builder.validate_function_call(&good).is_ok());
+
+        let bad = FunctionCall {
+            name: "set_tags".to_string(),
+            // tags[1] should be a string, not a number
+            arguments: r#"{"tags": ["red", 7]}"#.to_string(),
+        };
+        let err = builder.validate_function_call(&bad).unwrap_err();
+        let msg = format!("{}", err);
+        assert!(msg.contains("wrong type"), "unexpected error: {}", msg);
     }
 }

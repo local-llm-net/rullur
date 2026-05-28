@@ -18,7 +18,11 @@ use super::CpuBackend;
 
 impl CpuBackend {
     /// Execute elementwise binary operation
-    pub(super) fn execute_elementwise_binary(&self, op: &MicroOp, buffers: &BufferMap) -> Result<()> {
+    pub(super) fn execute_elementwise_binary(
+        &self,
+        op: &MicroOp,
+        buffers: &BufferMap,
+    ) -> Result<()> {
         if let MicroOpType::ElementwiseBinary { op: binary_op } = op.op_type {
             let a_id = buffers[&op.inputs[0]];
             let b_id = buffers[&op.inputs[1]];

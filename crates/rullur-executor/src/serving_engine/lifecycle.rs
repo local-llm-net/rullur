@@ -206,7 +206,11 @@ impl<M: ServableModel> ServingEngine<M> {
 
     /// Complete a request
     #[allow(dead_code)]
-    pub(super) fn complete_request(&self, request_id: RequestId, stop_reason: StopReason) -> Result<()> {
+    pub(super) fn complete_request(
+        &self,
+        request_id: RequestId,
+        stop_reason: StopReason,
+    ) -> Result<()> {
         let tokens = if let Some(ref scheduler) = self.chunked_scheduler {
             scheduler
                 .get_generated_tokens(request_id)

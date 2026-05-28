@@ -657,12 +657,40 @@ fn default_embedding_encoding_format() -> String {
     "float".to_string()
 }
 
-/// Health check response
+/// Health check response (liveness).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HealthResponse {
     pub status: String,
     pub version: String,
     pub model_loaded: bool,
+}
+
+/// Readiness response — richer than liveness; carries the signals an
+/// orchestrator (vast.ai bench runner, k8s probe, etc.) needs to decide
+/// whether to start sending real traffic. The "fallback_count" field is
+/// the v1 production-gate observable: a non-zero value means CUDA serving
+/// silently fell back to a host bridge.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReadyResponse {
+    pub ready: bool,
+    pub status: String,
+    pub version: String,
+    pub model_loaded: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Free GPU memory in MB at the time of the probe.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_memory_available_mb: Option<u64>,
+    /// Total GPU memory in MB.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_memory_total_mb: Option<u64>,
+    /// Aggregate CUDA fallback count. Must stay at 0 for v1 production.
+    pub fallback_count: u64,
+    /// Per-op fallback breakdown (only included when non-zero).
+    #[serde(skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub fallbacks_by_op: std::collections::HashMap<String, u64>,
 }
 
 /// Stream options for SSE streaming
@@ -705,8 +733,8 @@ fn default_n() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
     use rullur_executor::Vocabulary;
+    use serde_json::json;
 
     fn test_vocab() -> Vocabulary {
         Vocabulary::new(vec![

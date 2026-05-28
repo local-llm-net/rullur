@@ -51,8 +51,12 @@ pub struct EngineStats {
     pub total_generated_tokens: u64,
     /// Average latency in ms
     pub avg_latency_ms: f64,
-    /// KV cache utilization
+    /// KV cache utilization (0.0–1.0)
     pub cache_utilization: f32,
+    /// Total KV cache blocks allocated to this engine.
+    pub total_blocks: u32,
+    /// Radix prefix-cache hit ratio (0.0–1.0). 0.0 when no requests have run.
+    pub prefix_cache_hit_ratio: f32,
 }
 
 impl<M: ServableModel> ServingEngine<M> {
@@ -91,6 +95,8 @@ impl<M: ServableModel> ServingEngine<M> {
         }
 
         let cache_utilization = self.block_allocator.utilization();
+        let total_blocks = self.block_allocator.num_total_blocks() as u32;
+        let prefix_cache_hit_ratio = self.radix_cache.stats().cache_hit_rate() as f32;
 
         EngineStats {
             total_requests,
@@ -102,6 +108,8 @@ impl<M: ServableModel> ServingEngine<M> {
             total_generated_tokens,
             avg_latency_ms,
             cache_utilization,
+            total_blocks,
+            prefix_cache_hit_ratio,
         }
     }
 

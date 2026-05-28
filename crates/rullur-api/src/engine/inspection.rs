@@ -71,6 +71,21 @@ impl InferenceEngine {
         self.serving_engine.as_ref().map(|e| e.stats())
     }
 
+    /// Per-op fallback counts from the backend. CPU backend returns empty;
+    /// CUDA backend returns one entry per micro-op type that fell back to a
+    /// host bridge instead of executing natively. Surfaced to `/metrics` and
+    /// `/health/ready` so the "fallback count = 0" v1 release gate is
+    /// observable from the live server.
+    pub fn fallback_counts(&self) -> std::collections::HashMap<String, u64> {
+        self.backend.fallback_counts()
+    }
+
+    /// Total fallback count across all micro-op types. Returns 0 for backends
+    /// that don't track fallbacks (CPU, Metal, etc.).
+    pub fn fallback_count_total(&self) -> u64 {
+        self.fallback_counts().values().sum()
+    }
+
     /// Get GPU memory info from the backend.
     /// Returns (total, free) if the backend supports it, None otherwise.
     pub fn gpu_memory_info(&self) -> Option<(usize, usize)> {

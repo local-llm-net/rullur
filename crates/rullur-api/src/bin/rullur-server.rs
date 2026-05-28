@@ -64,15 +64,34 @@ struct Args {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
 
-    // Initialize tracing
+    // Initialize tracing.
+    //
+    // Format toggle: set `RULLUR_LOG_FORMAT=json` to emit one JSON object per
+    // line on stderr. This is the format the vast.ai bench runner ingests —
+    // structured request events (`target=request`) are post-run-parseable
+    // without regex hacks. Default stays pretty-print for local development.
     let log_level = args.log_level.parse().unwrap_or(tracing::Level::INFO);
-    tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| format!("rullur_api={},tower_http=debug", log_level).into()),
-        )
-        .with(tracing_subscriber::fmt::layer())
-        .init();
+    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| format!("rullur_api={},tower_http=debug", log_level).into());
+    let json_format = std::env::var("RULLUR_LOG_FORMAT")
+        .map(|v| v.eq_ignore_ascii_case("json"))
+        .unwrap_or(false);
+    if json_format {
+        tracing_subscriber::registry()
+            .with(env_filter)
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .json()
+                    .with_current_span(true)
+                    .with_span_list(false),
+            )
+            .init();
+    } else {
+        tracing_subscriber::registry()
+            .with(env_filter)
+            .with(tracing_subscriber::fmt::layer())
+            .init();
+    }
 
     // Log allocator info
     #[cfg(feature = "mimalloc")]

@@ -33,7 +33,10 @@ use super::{
 };
 
 impl<M: ServableModel> ServingEngine<M> {
-    pub(super) fn step_chunked(&self, scheduler: &ChunkedPrefillScheduler) -> Result<Vec<StreamToken>> {
+    pub(super) fn step_chunked(
+        &self,
+        scheduler: &ChunkedPrefillScheduler,
+    ) -> Result<Vec<StreamToken>> {
         let batch = scheduler.schedule()?;
 
         if batch.is_empty() {
@@ -425,7 +428,11 @@ impl<M: ServableModel> ServingEngine<M> {
                         } else {
                             StopReason::MaxTokens
                         };
-                        self.complete_request_with_tokens(request.id, generated_tokens, stop_reason)?;
+                        self.complete_request_with_tokens(
+                            request.id,
+                            generated_tokens,
+                            stop_reason,
+                        )?;
                     } else {
                         next_active.push((*batch_idx, *initial_seq_len));
                     }

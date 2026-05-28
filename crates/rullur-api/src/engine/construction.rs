@@ -308,7 +308,12 @@ impl InferenceEngine {
         let engine_clone = serving_engine.clone();
         let backend_clone = backend.clone();
         let step_handle = tokio::task::spawn_blocking(move || {
-            Self::run_step_loop_blocking(engine_clone, backend_clone, request_rx, shutdown_flag_clone);
+            Self::run_step_loop_blocking(
+                engine_clone,
+                backend_clone,
+                request_rx,
+                shutdown_flag_clone,
+            );
         });
 
         // Initialize speculative generator if draft model is available

@@ -3,9 +3,12 @@
 //! Provides counters, gauges, and histograms for request latency,
 //! token throughput, KV cache utilization, and GPU metrics.
 
-use prometheus::{Counter, Encoder, Gauge, Histogram, HistogramOpts, Opts, Registry, TextEncoder};
+use prometheus::{
+    Counter, CounterVec, Encoder, Gauge, Histogram, HistogramOpts, Opts, Registry, TextEncoder,
+};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Central metrics registry for the API server.
 #[derive(Clone)]
@@ -33,11 +36,32 @@ pub struct MetricsRegistry {
     pub serving_requests_waiting: Gauge,
     /// Paged KV cache utilization
     pub serving_kv_cache_usage: Gauge,
+    /// CUDA fallback counter per micro-op type. Driven from
+    /// `InferenceEngine::fallback_counts()`; production gate requires this
+    /// to stay at zero on the LLaMA hot path.
+    pub cuda_fallback_total: CounterVec,
+    /// Aggregate fallback counter (sum across ops). Convenience scalar so
+    /// dashboards don't need to sum the labeled series.
+    pub cuda_fallback_total_sum: Counter,
+    /// Absolute GPU memory metrics in MB.
+    pub gpu_memory_used_mb: Gauge,
+    pub gpu_memory_total_mb: Gauge,
+    /// KV cache block-level accounting.
+    pub kv_cache_blocks_used: Gauge,
+    pub kv_cache_blocks_total: Gauge,
+    /// Prefix-cache hit ratio (0.0–1.0). -1 if not tracked.
+    pub prefix_cache_hit_ratio: Gauge,
+    /// Internal error counters that distinguish from request-level failures.
+    pub request_timeout_count: Counter,
+    pub internal_error_count: Counter,
     // Last-seen counter values for delta computation
     last_requests_completed: Arc<AtomicU64>,
     last_requests_failed: Arc<AtomicU64>,
     last_tokens_generated: Arc<AtomicU64>,
     last_prompt_tokens: Arc<AtomicU64>,
+    /// Last-observed fallback counts per op, used so we only emit deltas
+    /// into the cumulative `CounterVec`.
+    last_fallback_counts: Arc<Mutex<HashMap<String, u64>>>,
 }
 
 impl MetricsRegistry {
@@ -147,6 +171,92 @@ impl MetricsRegistry {
             .register(Box::new(serving_kv_cache_usage.clone()))
             .unwrap();
 
+        let cuda_fallback_total = CounterVec::new(
+            Opts::new(
+                "rullur_cuda_fallback_total",
+                "CUDA backend fallbacks to host bridge, labeled by micro-op type. \
+                 Must stay at 0 for the production gate (LLaMA hot path).",
+            ),
+            &["op"],
+        )
+        .unwrap();
+        registry
+            .register(Box::new(cuda_fallback_total.clone()))
+            .unwrap();
+
+        let cuda_fallback_total_sum = Counter::with_opts(Opts::new(
+            "rullur_cuda_fallback_total_sum",
+            "Aggregate CUDA fallback count across all micro-op types.",
+        ))
+        .unwrap();
+        registry
+            .register(Box::new(cuda_fallback_total_sum.clone()))
+            .unwrap();
+
+        let gpu_memory_used_mb = Gauge::with_opts(Opts::new(
+            "rullur_gpu_memory_used_mb",
+            "Absolute GPU memory currently allocated in MB.",
+        ))
+        .unwrap();
+        registry
+            .register(Box::new(gpu_memory_used_mb.clone()))
+            .unwrap();
+
+        let gpu_memory_total_mb = Gauge::with_opts(Opts::new(
+            "rullur_gpu_memory_total_mb",
+            "Total GPU memory available in MB.",
+        ))
+        .unwrap();
+        registry
+            .register(Box::new(gpu_memory_total_mb.clone()))
+            .unwrap();
+
+        let kv_cache_blocks_used = Gauge::with_opts(Opts::new(
+            "rullur_kv_cache_blocks_used",
+            "Paged KV cache blocks currently in use.",
+        ))
+        .unwrap();
+        registry
+            .register(Box::new(kv_cache_blocks_used.clone()))
+            .unwrap();
+
+        let kv_cache_blocks_total = Gauge::with_opts(Opts::new(
+            "rullur_kv_cache_blocks_total",
+            "Total paged KV cache blocks allocated to the backend.",
+        ))
+        .unwrap();
+        registry
+            .register(Box::new(kv_cache_blocks_total.clone()))
+            .unwrap();
+
+        let prefix_cache_hit_ratio = Gauge::with_opts(Opts::new(
+            "rullur_prefix_cache_hit_ratio",
+            "Radix prefix-cache hit ratio (0.0–1.0). -1.0 when unavailable.",
+        ))
+        .unwrap();
+        prefix_cache_hit_ratio.set(-1.0);
+        registry
+            .register(Box::new(prefix_cache_hit_ratio.clone()))
+            .unwrap();
+
+        let request_timeout_count = Counter::with_opts(Opts::new(
+            "rullur_request_timeout_count",
+            "Requests that hit a serving-engine timeout.",
+        ))
+        .unwrap();
+        registry
+            .register(Box::new(request_timeout_count.clone()))
+            .unwrap();
+
+        let internal_error_count = Counter::with_opts(Opts::new(
+            "rullur_internal_error_count",
+            "Internal (non-request-validation) server errors.",
+        ))
+        .unwrap();
+        registry
+            .register(Box::new(internal_error_count.clone()))
+            .unwrap();
+
         Self {
             registry: Arc::new(registry),
             requests_total,
@@ -160,21 +270,36 @@ impl MetricsRegistry {
             serving_requests_running,
             serving_requests_waiting,
             serving_kv_cache_usage,
+            cuda_fallback_total,
+            cuda_fallback_total_sum,
+            gpu_memory_used_mb,
+            gpu_memory_total_mb,
+            kv_cache_blocks_used,
+            kv_cache_blocks_total,
+            prefix_cache_hit_ratio,
+            request_timeout_count,
+            internal_error_count,
             last_requests_completed: Arc::new(AtomicU64::new(0)),
             last_requests_failed: Arc::new(AtomicU64::new(0)),
             last_tokens_generated: Arc::new(AtomicU64::new(0)),
             last_prompt_tokens: Arc::new(AtomicU64::new(0)),
+            last_fallback_counts: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
     /// Update gauges and increment counters from engine stats.
     ///
     /// Call this from the `/metrics` handler before encoding.
+    #[allow(clippy::too_many_arguments)]
     pub fn update_from_stats(
         &self,
         stats: &crate::engine::EngineStats,
         serving_stats: Option<&rullur_executor::EngineStats>,
         gpu_cache: f32,
+        gpu_memory_mb: Option<(u64, u64)>, // (used_mb, total_mb)
+        fallback_counts: &HashMap<String, u64>,
+        kv_cache_blocks: Option<(u64, u64)>, // (used, total)
+        prefix_cache_hit_ratio: Option<f32>,
     ) {
         // Gauges: set directly from current values
         self.requests_running.set(stats.num_running as f64);
@@ -218,6 +343,40 @@ impl MetricsRegistry {
             self.serving_requests_running.set(s.running_requests as f64);
             self.serving_requests_waiting.set(s.waiting_requests as f64);
             self.serving_kv_cache_usage.set(s.cache_utilization as f64);
+        }
+
+        if let Some((used_mb, total_mb)) = gpu_memory_mb {
+            self.gpu_memory_used_mb.set(used_mb as f64);
+            self.gpu_memory_total_mb.set(total_mb as f64);
+        }
+
+        if let Some((used, total)) = kv_cache_blocks {
+            self.kv_cache_blocks_used.set(used as f64);
+            self.kv_cache_blocks_total.set(total as f64);
+        }
+
+        if let Some(ratio) = prefix_cache_hit_ratio {
+            self.prefix_cache_hit_ratio.set(ratio as f64);
+        }
+
+        // Emit fallback deltas — Prometheus counters are monotonic, so we
+        // need to translate the absolute counts the backend reports into
+        // per-scrape deltas before calling `inc_by`.
+        let mut last = self.last_fallback_counts.lock().unwrap();
+        let mut total_delta: u64 = 0;
+        for (op, &current) in fallback_counts {
+            let prev = last.get(op).copied().unwrap_or(0);
+            let delta = current.saturating_sub(prev);
+            if delta > 0 {
+                self.cuda_fallback_total
+                    .with_label_values(&[op.as_str()])
+                    .inc_by(delta as f64);
+                total_delta += delta;
+                last.insert(op.clone(), current);
+            }
+        }
+        if total_delta > 0 {
+            self.cuda_fallback_total_sum.inc_by(total_delta as f64);
         }
     }
 

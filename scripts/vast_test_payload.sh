@@ -25,18 +25,75 @@ RESULTS_DIR="/tmp/results/${RUN_ID}"
 TRACES_DIR="/tmp/traces/${RUN_ID}"
 LOG_DIR="/tmp/logs/${RUN_ID}"
 VERSION_FILE="${RESULTS_DIR}/versions.json"
-export VERSION_FILE
+EVENTS_FILE="${LOG_DIR}/events.jsonl"
+GPU_TIMELINE_FILE="${LOG_DIR}/gpu_timeline.jsonl"
+export VERSION_FILE EVENTS_FILE GPU_TIMELINE_FILE
 SNAPSHOT_DIR="./snapshots"
 MODELS_DIR="./models"
 CORPUS_DIR="./benchmark-corpus"
+
+# Tell the rullur server to emit JSON tracing so per-request events are
+# post-run-parseable from `*_rullur.log` without regex.
+export RULLUR_LOG_FORMAT="json"
+
+mkdir -p "${RESULTS_DIR}" "${TRACES_DIR}" "${LOG_DIR}"
+
+# ---------------------------------------------------------------------------
+# Structured event log (JSONL): one event per phase boundary so post-run
+# analysis can compute wall-clock breakdowns without re-parsing free-form
+# echos. Fields: ts (epoch ms), phase, status (begin|ok|fail|skip),
+# duration_ms (only on terminal events), exit_code, plus arbitrary kwargs.
+# ---------------------------------------------------------------------------
+emit_event() {
+    local phase="$1"
+    local status="$2"
+    shift 2
+    local ts_ms
+    ts_ms=$(python3 -c 'import time; print(int(time.time()*1000))' 2>/dev/null || date +%s000)
+    local kv=""
+    while (( "$#" )); do
+        local k="${1%%=*}"
+        local v="${1#*=}"
+        # JSON-escape v minimally — caller is trusted with content shape.
+        v="${v//\\/\\\\}"
+        v="${v//\"/\\\"}"
+        kv="${kv}, \"${k}\": \"${v}\""
+        shift
+    done
+    printf '{"ts_ms": %s, "run_id": "%s", "phase": "%s", "status": "%s"%s}\n' \
+        "${ts_ms}" "${RUN_ID}" "${phase}" "${status}" "${kv}" >> "${EVENTS_FILE}"
+}
+
+# Wraps a step with begin/end events that include duration and exit code.
+# Usage: run_step <phase_name> <command...>
+run_step() {
+    local phase="$1"; shift
+    local start_ms
+    start_ms=$(python3 -c 'import time; print(int(time.time()*1000))' 2>/dev/null || date +%s000)
+    emit_event "${phase}" "begin"
+    set +e
+    "$@"
+    local rc=$?
+    set -e
+    local end_ms
+    end_ms=$(python3 -c 'import time; print(int(time.time()*1000))' 2>/dev/null || date +%s000)
+    local dur=$(( end_ms - start_ms ))
+    if [[ "${rc}" -eq 0 ]]; then
+        emit_event "${phase}" "ok" "duration_ms=${dur}" "exit_code=0"
+    else
+        emit_event "${phase}" "fail" "duration_ms=${dur}" "exit_code=${rc}"
+    fi
+    return ${rc}
+}
+
+emit_event "payload" "begin" "gpu_tier=${GPU_TIER}" "instance_id=${INSTANCE_ID}" "models=${MODELS}"
 
 echo "=== Rullur Benchmark Payload ==="
 echo "Run ID:   ${RUN_ID}"
 echo "GPU Tier: ${GPU_TIER}"
 echo "Models:   ${MODELS}"
+echo "Events:   ${EVENTS_FILE}"
 echo ""
-
-mkdir -p "${RESULTS_DIR}" "${TRACES_DIR}" "${LOG_DIR}"
 
 # ---------------------------------------------------------------------------
 # Cleanup on exit
@@ -45,6 +102,10 @@ cleanup() {
     local rc=$?
     echo ""
     echo "=== Cleanup (exit code: ${rc}) ==="
+    emit_event "payload" "cleanup" "exit_code=${rc}"
+
+    # Stop the background GPU sampler so we get a clean tail-flush.
+    stop_gpu_sampler || true
 
     # Kill any remaining inference servers
     for port in 8000 8001 8002 8003; do
@@ -67,7 +128,41 @@ cleanup() {
         python ./scripts/vast_cleanup.py destroy --instance-id "${INSTANCE_ID}" --force || true
     fi
 
+    emit_event "payload" "end" "exit_code=${rc}"
     echo "=== Cleanup complete ==="
+}
+
+# ---------------------------------------------------------------------------
+# GPU sampler — background nvidia-smi polling at 1s resolution. Writes one
+# JSONL record per sample to ${GPU_TIMELINE_FILE} so post-run analysis can
+# correlate latency spikes with memory pressure, thermal throttling, or
+# power-cap clipping.
+# ---------------------------------------------------------------------------
+GPU_SAMPLER_PID=""
+start_gpu_sampler() {
+    if ! command -v nvidia-smi &> /dev/null; then
+        emit_event "gpu_sampler" "skip" "reason=no_nvidia_smi"
+        return 0
+    fi
+    if [[ -x "./scripts/gpu_sampler.py" ]] || [[ -f "./scripts/gpu_sampler.py" ]]; then
+        python3 ./scripts/gpu_sampler.py \
+            --output "${GPU_TIMELINE_FILE}" \
+            --interval-s 1.0 \
+            --run-id "${RUN_ID}" \
+            >> "${LOG_DIR}/gpu_sampler.log" 2>&1 &
+        GPU_SAMPLER_PID=$!
+        emit_event "gpu_sampler" "begin" "pid=${GPU_SAMPLER_PID}"
+    else
+        emit_event "gpu_sampler" "skip" "reason=script_missing"
+    fi
+}
+stop_gpu_sampler() {
+    if [[ -n "${GPU_SAMPLER_PID}" ]]; then
+        kill "${GPU_SAMPLER_PID}" 2>/dev/null || true
+        wait "${GPU_SAMPLER_PID}" 2>/dev/null || true
+        emit_event "gpu_sampler" "ok" "pid=${GPU_SAMPLER_PID}"
+        GPU_SAMPLER_PID=""
+    fi
 }
 
 trap cleanup EXIT INT TERM
@@ -206,34 +301,63 @@ run_grid() {
 
         # -------- Rullur --------
         if ! should_skip "${model}" "rullur"; then
-            echo "--- Rullur ---"
+            emit_event "engine" "begin" "engine=rullur" "model=${model}"
             kill_server 8000
             local rullur_config="/tmp/rullur_${safe_model}.toml"
             python ./scripts/generate_model_config.py \
                 --model-path "${MODELS_DIR}/${model}" \
                 --backend cuda --port 8000 \
                 --output "${rullur_config}"
-            RULLUR_NVTX=1 RULLUR_LOG=debug \
+            RULLUR_NVTX=1 RULLUR_LOG=debug RULLUR_LOG_FORMAT=json \
                 ./rullur serve --config "${rullur_config}" \
                 > "${LOG_DIR}/${safe_model}_rullur.log" 2>&1 &
+            local rullur_pid=$!
+            emit_event "engine" "server_starting" "engine=rullur" "model=${model}" "pid=${rullur_pid}"
+
             if wait_for_server 8000; then
-                python ./scripts/bench_runner.py \
+                emit_event "engine" "ready" "engine=rullur" "model=${model}"
+
+                # Probe the readiness endpoint to capture pre-bench fallback
+                # count + GPU memory headroom alongside the bench output so
+                # post-run analysis can verify the v1 production gate.
+                local ready_snapshot
+                ready_snapshot=$(curl -s --max-time 5 http://localhost:8000/health/ready || echo '{}')
+                printf '%s\n' "${ready_snapshot}" > "${LOG_DIR}/${safe_model}_rullur_ready.json"
+                emit_event "engine" "ready_snapshot" "engine=rullur" "model=${model}" \
+                    "snapshot=${LOG_DIR}/${safe_model}_rullur_ready.json"
+
+                run_step "rullur_bench" python ./scripts/bench_runner.py \
                     --engine rullur --model "${model}" --base-url http://localhost:8000 \
                     --suite synthetic,sharegpt \
                     --corpus "${CORPUS_DIR}" \
                     --output "${RESULTS_DIR}/${safe_model}_rullur.json" \
-                    --trace "${TRACES_DIR}/${safe_model}_rullur_requests.jsonl"
+                    --trace "${TRACES_DIR}/${safe_model}_rullur_requests.jsonl" || true
 
-                python ./scripts/eval_runner.py \
+                run_step "rullur_eval" python ./scripts/eval_runner.py \
                     --engine rullur --model "${model}" --base-url http://localhost:8000 \
                     --suite correctness \
                     --corpus "${CORPUS_DIR}" \
-                    --output "${RESULTS_DIR}/${safe_model}_rullur_correct.json"
+                    --output "${RESULTS_DIR}/${safe_model}_rullur_correct.json" || true
+
+                # Final readiness probe so we see post-bench fallback counts
+                # and the production-gate signal lands in artifacts.
+                curl -s --max-time 5 http://localhost:8000/health/ready \
+                    > "${LOG_DIR}/${safe_model}_rullur_ready_post.json" || true
 
                 kill_server 8000
+                emit_event "engine" "ok" "engine=rullur" "model=${model}"
             else
-                echo "Rullur server failed to start for ${model}"
-                echo '{"error": "server_failed"}' > "${RESULTS_DIR}/${safe_model}_rullur.json"
+                # Preserve the FULL server log (already on disk) and inline
+                # the tail in the error JSON so debugging doesn't require
+                # round-tripping the full file.
+                local tail_log
+                tail_log=$(tail -c 4096 "${LOG_DIR}/${safe_model}_rullur.log" 2>/dev/null | tr -d '\000' | head -c 4096 || true)
+                python3 -c "import json,sys; json.dump({'error':'server_failed','engine':'rullur','model':sys.argv[1],'log_tail':sys.argv[2],'log_path':sys.argv[3]}, sys.stdout)" \
+                    "${model}" "${tail_log}" "${LOG_DIR}/${safe_model}_rullur.log" \
+                    > "${RESULTS_DIR}/${safe_model}_rullur.json"
+                emit_event "engine" "fail" "engine=rullur" "model=${model}" "reason=server_start_timeout" \
+                    "log_path=${LOG_DIR}/${safe_model}_rullur.log"
+                echo "Rullur server failed to start for ${model}; full log at ${LOG_DIR}/${safe_model}_rullur.log"
             fi
         fi
 
@@ -345,9 +469,13 @@ EOF
 # Main
 # ---------------------------------------------------------------------------
 main() {
-    bootstrap
-    run_grid
-    upload
+    run_step "bootstrap" bootstrap
+    capture_versions  # write versions.json early so it ships even on partial failure
+    start_gpu_sampler
+    run_step "run_grid" run_grid
+    stop_gpu_sampler
+    run_step "upload" upload
+    emit_event "payload" "ok"
     echo "=== Payload complete: ${RUN_ID} ==="
 }
 

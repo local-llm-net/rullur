@@ -1,36 +1,39 @@
+[workspace]
+# Standalone workspace: this crate stays outside the main rullur workspace
+# until its shaderc-sys build (CMake>=3.5) and ash::Entry::linked setup are
+# reconciled with the host environment. The empty `[workspace]` block tells
+# Cargo not to inherit the parent workspace's settings, so the package can
+# be built independently with `cargo build --manifest-path .../Cargo.toml`.
+
 [package]
 name = "rullur-vulkan"
-version.workspace = true
-edition.workspace = true
-authors.workspace = true
-license.workspace = true
-repository.workspace = true
+version = "0.1.0"
+edition = "2021"
+authors = ["Rullur Contributors"]
+license = "Apache-2.0"
+repository = "https://github.com/yourusername/rullur"
 
 [dependencies]
 rullur-core = { path = "../rullur-core" }
 rullur-micro-ops = { path = "../rullur-micro-ops" }
 
 # Vulkan bindings
-ash = "0.37"  # Low-level Vulkan bindings
+ash = "0.37"  # Low-level Vulkan bindings (dynamic loading via Entry::load())
 gpu-allocator = "0.25"  # Memory allocation
 
 # Utilities
-thiserror = { workspace = true }
-parking_lot = { workspace = true }
+thiserror = "1.0"
+parking_lot = "0.12"
 half = "2.3"
-bytemuck = "1.14"
+bytemuck = { version = "1.14", features = ["derive"] }
 
 [build-dependencies]
 shaderc = "0.8"  # Compile GLSL to SPIR-V
 
 [dev-dependencies]
-criterion = { workspace = true }
+criterion = "0.5"
 
 [features]
 default = []
 # Enable validation layers (debug mode)
 validation = []
-
-[[bench]]
-name = "vulkan_benchmarks"
-harness = false

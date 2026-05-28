@@ -81,15 +81,18 @@ impl BaselineRegistry {
         self.baselines.get(key)
     }
 
-    /// Compare a result against a baseline
+    /// Compare a result against a baseline. The returned comparison carries
+    /// the baseline's `BaselineSource` so estimated baselines are flagged
+    /// downstream (see `print_comparison_report`).
     pub fn compare_to_baseline(
         &self,
         baseline_key: &str,
         candidate: &BenchmarkResult,
     ) -> Option<BenchmarkComparison> {
-        self.baselines
-            .get(baseline_key)
-            .map(|baseline| BenchmarkComparison::new(&baseline.result, candidate))
+        self.baselines.get(baseline_key).map(|baseline| {
+            let estimated = matches!(baseline.source, BaselineSource::Estimated);
+            BenchmarkComparison::with_baseline_source(&baseline.result, candidate, estimated)
+        })
     }
 
     /// Compare against all matching baselines
@@ -281,6 +284,15 @@ pub fn print_comparison_report(comparisons: &[BenchmarkComparison]) {
     println!("\n╔═══════════════════════════════════════════════════════════╗");
     println!("║         PERFORMANCE COMPARISON REPORT                    ║");
     println!("╚═══════════════════════════════════════════════════════════╝\n");
+
+    let any_estimated = comparisons.iter().any(|c| c.baseline_estimated);
+    if any_estimated {
+        eprintln!(
+            "WARNING: at least one baseline below is ESTIMATED (BaselineSource::Estimated). \
+             Do NOT cite the resulting comparison as production performance evidence; replace \
+             with a measured baseline via BaselineSource::Measured before publishing."
+        );
+    }
 
     for comp in comparisons {
         println!("─────────────────────────────────────────────────────────");

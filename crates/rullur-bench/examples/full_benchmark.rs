@@ -32,7 +32,8 @@ fn main() {
     println!("  Backend: {}", bench_config.backend);
     println!("  Iterations: {}\n", bench_config.iterations);
 
-    // Create runner configuration
+    // Create runner configuration. Synthetic suite stays OFF — production-style
+    // numbers come from RealBenchmarkRunner (serving feature) against a live server.
     let runner_config = RunnerConfig {
         benchmark_config: bench_config,
         enable_profiling: true,
@@ -40,6 +41,7 @@ fn main() {
         enable_comparisons: true,
         output_dir: Some("benchmark_results".to_string()),
         export_all: true,
+        enable_synthetic_simulated: false,
     };
 
     // Create and run benchmark runner

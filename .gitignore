@@ -1,5 +1,9 @@
 # Rust
-/target/
+# `target/` (no leading slash) catches both the workspace target and the
+# nested target of any standalone-workspace crate (e.g. rullur-vulkan,
+# which has its own `[workspace]` because shaderc-sys can't share the
+# parent workspace's build env).
+target/
 **/*.rs.bk
 *.pdb
 Cargo.lock
@@ -21,6 +25,7 @@ Thumbs.db
 
 # Benchmarks
 /target/criterion/
+benchmark_results/
 
 # Models (large files)
 *.safetensors
@@ -32,7 +37,15 @@ models/
 __pycache__/
 *.py[cod]
 *$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.venv/
+venv/
+venvs/
 
+# Logs (catches engine logs, payload logs, gpu_sampler.log, etc.)
 *.log
 
 # Temporary analysis files
@@ -43,14 +56,43 @@ clippy_final.txt
 # Environment
 .env
 .env.local
+.env.*.local
 
-# Claude / AI assistant worktrees
-.claude/
+# rclone configs (may carry Hetzner / vast.ai credentials)
+rclone*.conf
+
+# Claude / AI assistant worktrees and per-user overrides.
+#
+# We ignore .claude/ contents broadly but re-include the project-level
+# slash commands and shared settings.json — they encode the autonomous
+# workflow contract and must ship with the repo. Personal overrides
+# live in .claude/settings.local.json which stays ignored.
+#
+# NOTE: we ignore the *contents* of .claude/ (trailing `/*`), not the
+# directory itself, because git cannot re-include a file under a
+# fully-excluded parent.
+.claude/*
+!.claude/commands/
+!.claude/commands/**
+!.claude/settings.json
 
 # CUDA build artifacts (when compiled outside target/)
 *.o
 *.ptx
 *.cubin
+
+# Metal build artifacts
+*.air
+*.metallib
+
+# Vulkan / SPIR-V build artifacts
+*.spv
+
+# Nsight Systems / Compute traces (binary, large)
+*.nsys-rep
+*.qdrep
+*.qdstrm
+*.nsight-cuprof-report
 
 # Temporary directories for custom kernel compilation
 /tmp/rullur_kernels/
@@ -61,3 +103,20 @@ clippy_final.txt
 # Core dumps
 core
 core.*
+
+# Autonomous workflow runtime state. run_state.json is regenerable from
+# run_plan.yaml; spend_ledger.jsonl carries real dollar amounts so it
+# stays local; findings.json is per-run triage output.
+scripts/run_state.json
+scripts/spend_ledger.jsonl
+findings.json
+/findings*.json
+
+# Vast.ai / Hetzner sync targets when cloned locally for testing.
+snapshots/
+benchmark-corpus/
+# Built rullur binary copied to repo root by deploy scripts.
+/rullur
+
+# Downloaded test config (created by scripts/download_test_model.sh).
+test_model_config.toml

@@ -1,0 +1,241 @@
+# Rullur autonomous exploration plan.
+#
+# Canonical, machine-readable form of the production-plan exploration matrix
+# (see docs/roadmap/PRODUCTION_PLAN_SINGLE_NODE_CUDA.md). The babysit-vast
+# workflow reads this file, picks the next pending cell, runs it, marks state,
+# and stops at the configured budget / concurrency / watchdog limits.
+#
+# Editing rules:
+#  - Add a model: extend `models:` and (if not already present) the relevant
+#    `tier:` entry. Do not remove a model — set `enabled: false` to skip.
+#  - Tighten a regression threshold: edit `regression_thresholds`. Loosening
+#    requires a one-line justification commit.
+#  - Per-cell state lives in scripts/run_state.json, not here.
+#
+# Schema version. Bump when an incompatible change is made so older state
+# files can be migrated rather than silently misread.
+schema_version: 1
+
+# Global enforcement caps. The CLI flags / env vars on the orchestrator
+# override these, but only downward — you can ratchet limits tighter for a
+# specific run, never looser without editing this file.
+guardrails:
+  # Hard USD ceiling for a single orchestrator invocation. budget_guard.py
+  # queries vast.ai's /instances endpoint, sums dph_total * runtime, and
+  # self-destructs every instance when this is reached.
+  spend_per_run_usd: 25.0
+  # Rolling 24-hour ceiling. Tracked in scripts/spend_ledger.jsonl —
+  # appends one record per instance destruction with cost + run_id.
+  spend_per_day_usd: 100.0
+  # Maximum vast.ai instances active at the same time. The orchestrator
+  # blocks new launches above this until a current instance terminates.
+  max_concurrent_instances: 2
+  # Per-instance wall-clock cap. Even with budget headroom, no single
+  # instance may run longer than this. Catches hung benchmarks.
+  per_instance_wall_clock_min: 90
+  # If no event has been appended to events.jsonl in this many minutes,
+  # the watchdog marks the instance stale; after 1.5x this duration it
+  # destroys the instance regardless of spend.
+  event_silence_min: 20
+
+# GPU hardware tiers. The bench corpus uses these as labels in
+# ServingBenchmarkOutput.hardware_lane. Maps directly to vast_search.py
+# --gpu filters.
+tiers:
+  "4090":
+    gpu_search: "RTX 4090|L40S"
+    min_gpu_ram_gb: 24
+    hardware_lane: "Prosumer4090L40S"
+  a100:
+    gpu_search: "A100"
+    min_gpu_ram_gb: 40
+    hardware_lane: "DatacenterA100H100"
+  h100:
+    gpu_search: "H100"
+    min_gpu_ram_gb: 80
+    hardware_lane: "DatacenterA100H100"
+
+# Engine comparators. Each engine runs against the same bench corpus on
+# the same instance so apples-to-apples comparisons are meaningful.
+engines:
+  - rullur      # the system under test
+  - vllm        # primary reference
+  - sglang      # structured-output reference
+  - max         # commercial reference (Modular MAX)
+
+# Bench scenarios are defined in scripts/prepare_corpus.py; the names below
+# are the suite tags that bench_runner.py understands. Add scenarios by
+# extending both this list and prepare_corpus.py — they must agree.
+scenarios:
+  - "128_in_32_out"
+  - "512_in_128_out"
+  - "4k_in_32_out"
+  - "prefix_heavy"
+  - "streaming_chat"
+  - "structured_output"
+
+# Models to evaluate. `enabled: false` skips without deleting history.
+# `priority` controls run ordering: lower numbers first. The intent is that
+# the cheap, fast PR-lane models (TinyLlama, Phi-3-mini) get a vast.ai
+# trip on every run, while the heavy ones run on-demand.
+models:
+  - id: tinyllama-1.1b
+    hf_name: "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
+    family: llama
+    size: "1.1B"
+    tier: "4090"
+    priority: 1
+    enabled: true
+    notes: "PR-lane smoke model. Must serve correctly on every run."
+
+  - id: phi-3-mini
+    hf_name: "microsoft/Phi-3-mini-4k-instruct"
+    family: phi
+    size: "3.8B"
+    tier: "4090"
+    priority: 2
+    enabled: true
+
+  - id: gemma-2-2b
+    hf_name: "google/gemma-2-2b-it"
+    family: gemma
+    size: "2B"
+    tier: "4090"
+    priority: 3
+    enabled: true
+
+  - id: mamba-2.8b
+    hf_name: "state-spaces/mamba-2.8b"
+    family: mamba
+    size: "2.8B"
+    tier: "4090"
+    priority: 4
+    enabled: false
+    notes: "Mamba SSM path — gated behind LLaMA-family v1 release."
+
+  - id: llama-3.1-8b
+    hf_name: "meta-llama/Llama-3.1-8B-Instruct"
+    family: llama
+    size: "8B"
+    tier: a100
+    priority: 5
+    enabled: true
+    notes: "Nightly-lane model. The v1 production gate runs against this."
+
+  - id: mistral-7b
+    hf_name: "mistralai/Mistral-7B-Instruct-v0.3"
+    family: mistral
+    size: "7B"
+    tier: a100
+    priority: 6
+    enabled: false
+    notes: "Gated until LLaMA-family slice ships (per v1 scope freeze)."
+
+  - id: qwen2.5-7b
+    hf_name: "Qwen/Qwen2.5-7B-Instruct"
+    family: qwen
+    size: "7B"
+    tier: a100
+    priority: 7
+    enabled: false
+    notes: "Gated until LLaMA-family slice ships (per v1 scope freeze)."
+
+  - id: deepseek-v2-lite
+    hf_name: "deepseek-ai/DeepSeek-V2-Lite"
+    family: deepseek
+    size: "16B"
+    tier: a100
+    priority: 8
+    enabled: false
+    notes: "MLA architecture, post-v1 expansion candidate."
+
+  - id: mixtral-8x7b
+    hf_name: "mistralai/Mixtral-8x7B-Instruct-v0.1"
+    family: mixtral
+    size: "47B"
+    tier: h100
+    priority: 9
+    enabled: false
+    notes: "Expensive — only enable for budgeted MoE validation runs."
+
+  - id: phi-4-mini
+    hf_name: "microsoft/Phi-4-mini-instruct"
+    family: phi
+    size: "3.8B"
+    tier: "4090"
+    priority: 10
+    enabled: false
+    notes: "Phi-4 path not yet in decomposer."
+
+# Regression detection thresholds. A cell is flagged as a regression only
+# when ALL of:
+#   1. metric is worse than baseline by `pct` or more
+#   2. confirmed in `confirmation_runs` independent runs
+#   3. against the stored baseline in baseline_dir (BaselineSource::Measured)
+#
+# Tightening these requires no review; loosening requires a justification
+# in the commit message (see CONTRIBUTING).
+regression_thresholds:
+  ttft_p50:
+    pct: 0.05
+    confirmation_runs: 2
+  ttft_p99:
+    pct: 0.10
+    confirmation_runs: 2
+  tpot_p50:
+    pct: 0.05
+    confirmation_runs: 2
+  tpot_p99:
+    pct: 0.10
+    confirmation_runs: 2
+  output_tokens_per_second:
+    pct: 0.05
+    confirmation_runs: 2
+  prefix_cache_hit_ratio:
+    # Lower is worse for cache hit ratio (absolute drop, not pct).
+    absolute_drop: 0.05
+    confirmation_runs: 2
+
+# Hard release-gate signals: any cell with `fallback_count > 0` or any
+# `error_rate > 0.01` fails the production gate immediately, no
+# confirmation runs required. These cannot be silenced via thresholds.
+release_gate:
+  fallback_count_max: 0
+  error_rate_max: 0.01
+  # If the live readiness probe doesn't return `ready: true`, the cell is
+  # marked `fail` without even running the bench corpus.
+  require_ready_probe: true
+
+# Auto-action policy. Driven from CLI answer "Tight closed loop":
+#   - report-only: always emit a findings summary; no GitHub mutations.
+#   - file-issues: open GH issues for confirmed regressions and gate
+#     failures. Code unchanged.
+#   - draft-prs: as above plus open draft PRs for fallback>0 cases that
+#     map 1:1 to a known TODO/micro-op gap (the mapping table is below).
+#
+# Set to "report-only" to dry-run.
+autonomy: draft-prs
+
+# Mapping from observed signal → existing code path that fixes it. The
+# auto-action layer only opens a draft PR if the signal lines up with one
+# of these. Unmapped signals get a file-issues treatment so a human
+# decides the right fix.
+fix_mappings:
+  - signal: "fallback:Silu"
+    target: "rullur-cuda/src/lib.rs"
+    swimlane: "SWIMLANE_CUDA_RUNTIME.md"
+    note: "Silu has native CUDA dispatch; non-zero fallback means dispatch path is missed for this micro-op shape."
+  - signal: "fallback:Geglu"
+    target: "rullur-cuda/src/lib.rs"
+    swimlane: "SWIMLANE_CUDA_RUNTIME.md"
+  - signal: "fallback:LayerNorm"
+    target: "rullur-cuda/src/lib.rs"
+    swimlane: "SWIMLANE_CUDA_RUNTIME.md"
+  - signal: "ready_probe_failed"
+    target: "rullur-api/src/handlers.rs"
+    swimlane: "SWIMLANE_OPS_RELEASE.md"
+    note: "Server didn't reach /health/ready=ready within timeout. Most likely cause is model load path."
+
+# Where measured baselines live. compare_to_baseline reads these to
+# decide regression status.
+baseline_dir: "results/baselines"

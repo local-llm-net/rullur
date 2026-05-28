@@ -11,9 +11,9 @@ use ndarray::Array2;
 use rullur_core::{Backend, BackendType, DataType};
 use rullur_cpu::CpuBackend;
 #[cfg(feature = "cuda")]
-use rullur_distributed::{BackendConfig, NcclBackend};
-#[cfg(feature = "cuda")]
 use rullur_distributed::NcclId;
+#[cfg(feature = "cuda")]
+use rullur_distributed::{BackendConfig, NcclBackend};
 use rullur_distributed::{DistributedBackend, HybridParallelManager, ParallelConfig, ProcessGroup};
 use rullur_executor::serving_engine::StopReason as ServingStopReason;
 use rullur_executor::{

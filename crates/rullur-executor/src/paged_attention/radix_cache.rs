@@ -91,6 +91,10 @@ pub struct RadixCache {
 
     /// Statistics
     stats: RwLock<RadixStats>,
+
+    /// Utilization threshold (0.0–1.0) above which automatic LRU eviction
+    /// kicks in. Default 0.85: at 85% block usage, evict idle prefixes.
+    eviction_pressure: parking_lot::RwLock<f32>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -139,7 +143,43 @@ impl RadixCache {
             block_allocator,
             active_requests: RwLock::new(HashMap::new()),
             stats: RwLock::new(RadixStats::default()),
+            eviction_pressure: parking_lot::RwLock::new(0.85),
         }
+    }
+
+    /// Override the utilization threshold at which automatic LRU eviction
+    /// runs. Clamped to `[0.5, 0.99]`.
+    pub fn set_eviction_pressure(&self, threshold: f32) {
+        *self.eviction_pressure.write() = threshold.clamp(0.5, 0.99);
+    }
+
+    /// Run eviction if block-allocator utilization has crossed the configured
+    /// pressure threshold. Uses an aggressive age window when pressure is
+    /// high so older idle prefixes are released first.
+    ///
+    /// Returns the number of nodes evicted (zero if no pressure).
+    pub fn maybe_evict_under_pressure(&self) -> usize {
+        let utilization = self.block_allocator.utilization();
+        let threshold = *self.eviction_pressure.read();
+        if utilization < threshold {
+            return 0;
+        }
+        // Tighten max_age as utilization climbs: 0.85 → 60s, 0.95 → 1s, 0.99 → 0s.
+        let over = (utilization - threshold).max(0.0);
+        let span = (1.0 - threshold).max(0.01);
+        let frac = (over / span).clamp(0.0, 1.0); // 0..=1
+        let max_age_ms = (60_000.0 * (1.0 - frac)).max(0.0) as u64;
+        let evicted = self.evict_lru(std::time::Duration::from_millis(max_age_ms));
+        if evicted > 0 {
+            tracing::info!(
+                evicted,
+                utilization,
+                threshold,
+                max_age_ms,
+                "RadixCache evicted nodes under memory pressure"
+            );
+        }
+        evicted
     }
 
     /// Insert a new request and find matching prefix
@@ -285,7 +325,10 @@ impl RadixCache {
             node_mut.dec_ref();
         }
 
-        // TODO: Implement LRU eviction if memory pressure
+        // Auto-evict if the block allocator has crossed its pressure threshold.
+        // This keeps the cache bounded under long-running serving workloads
+        // where requests cycle through but prefixes never time out.
+        self.maybe_evict_under_pressure();
 
         Ok(())
     }

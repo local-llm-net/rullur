@@ -9,7 +9,7 @@ use crate::models::{
     EmbeddingRequest, EmbeddingResponse, EmbeddingUsage, GenerateRequest, GenerateResponse,
     HealthResponse, LoRAActivateRequest, LoRAActivateResponse, LoRAListResponse, LoRALoadRequest,
     LoRALoadResponse, LoRAUnloadRequest, LoRAUnloadResponse, MetricsResponse, ModelInfo,
-    PromptInput, SamplingParams, Usage,
+    PromptInput, ReadyResponse, SamplingParams, Usage,
 };
 use axum::{
     extract::State,
@@ -47,16 +47,34 @@ pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
     })
 }
 
-/// Readiness check handler - distinguishes "server up" from "model loaded and ready"
-pub async fn health_ready(State(state): State<AppState>) -> Json<HealthResponse> {
-    Json(HealthResponse {
-        status: if state.engine.has_model() {
-            "ready".to_string()
-        } else {
-            "not_ready".to_string()
-        },
+/// Readiness check handler — distinguishes "server up" from "model loaded and
+/// ready to serve traffic". Returns the richer `ReadyResponse` so the vast.ai
+/// orchestrator can verify backend, GPU memory headroom, and the v1
+/// production-gate fallback count without an extra round trip.
+pub async fn health_ready(State(state): State<AppState>) -> Json<ReadyResponse> {
+    let model_loaded = state.engine.has_model();
+    let fallback_counts = state.engine.fallback_counts();
+    let fallback_count: u64 = fallback_counts.values().sum();
+
+    let (gpu_memory_available_mb, gpu_memory_total_mb) = match state.engine.gpu_memory_info() {
+        Some((total, free)) => (
+            Some((free as u64) / (1024 * 1024)),
+            Some((total as u64) / (1024 * 1024)),
+        ),
+        None => (None, None),
+    };
+
+    Json(ReadyResponse {
+        ready: model_loaded,
+        status: if model_loaded { "ready" } else { "not_ready" }.to_string(),
         version: crate::API_VERSION.to_string(),
-        model_loaded: state.engine.has_model(),
+        model_loaded,
+        backend: Some(format!("{:?}", state.engine.backend_type())),
+        model: Some(state.engine.model_name().to_string()),
+        gpu_memory_available_mb,
+        gpu_memory_total_mb,
+        fallback_count,
+        fallbacks_by_op: fallback_counts,
     })
 }
 
@@ -67,10 +85,35 @@ pub async fn prometheus_metrics(
     let stats = state.engine.get_stats();
     let serving_stats = state.engine.serving_stats();
     let gpu_cache = state.engine.gpu_cache_usage();
+    let gpu_memory_mb = state.engine.gpu_memory_info().map(|(total, free)| {
+        (
+            (total - free) as u64 / (1024 * 1024),
+            total as u64 / (1024 * 1024),
+        )
+    });
+    let fallback_counts = state.engine.fallback_counts();
+    let kv_cache_blocks = serving_stats.as_ref().and_then(|s| {
+        // Block counts are exposed via cache_utilization for now;
+        // ServingEngine TODO: surface absolute used/total via stats.
+        let total = s.total_blocks as u64;
+        if total == 0 {
+            None
+        } else {
+            let used = (s.cache_utilization * total as f32).round() as u64;
+            Some((used, total))
+        }
+    });
+    let prefix_cache_hit_ratio = serving_stats.as_ref().map(|s| s.prefix_cache_hit_ratio);
 
-    state
-        .metrics
-        .update_from_stats(&stats, serving_stats.as_ref(), gpu_cache);
+    state.metrics.update_from_stats(
+        &stats,
+        serving_stats.as_ref(),
+        gpu_cache,
+        gpu_memory_mb,
+        &fallback_counts,
+        kv_cache_blocks,
+        prefix_cache_hit_ratio,
+    );
 
     let output = state.metrics.encode();
 
@@ -187,6 +230,10 @@ pub async fn create_completion(
     State(state): State<AppState>,
     Json(request): Json<CompletionRequest>,
 ) -> ApiResult<Json<CompletionResponse>> {
+    let request_id = format!("cmpl-{}", Uuid::new_v4());
+    let start = std::time::Instant::now();
+    let fallback_before = state.engine.fallback_count_total();
+
     // Validate request
     request
         .validate()
@@ -247,9 +294,31 @@ pub async fn create_completion(
         .collect();
 
     let completion_tokens: usize = choices.iter().map(|c| c.text.len()).sum();
+    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let fallback_delta = state
+        .engine
+        .fallback_count_total()
+        .saturating_sub(fallback_before);
+    let finish_reason = choices
+        .first()
+        .and_then(|c| c.finish_reason.as_deref())
+        .unwrap_or("unknown");
+
+    tracing::info!(
+        target: "request",
+        request_id = %request_id,
+        endpoint = "/v1/completions",
+        model = %request.model,
+        prompt_tokens = prompt_tokens,
+        completion_tokens = completion_tokens,
+        total_latency_ms = elapsed_ms,
+        finish_reason = finish_reason,
+        fallback_delta = fallback_delta,
+        "completion finished"
+    );
 
     let response = CompletionResponse {
-        id: format!("cmpl-{}", Uuid::new_v4()),
+        id: request_id,
         object: "text_completion".to_string(),
         created: current_timestamp(),
         model: request.model,
@@ -269,6 +338,10 @@ pub async fn create_chat_completion(
     State(state): State<AppState>,
     Json(request): Json<ChatCompletionRequest>,
 ) -> ApiResult<Json<ChatCompletionResponse>> {
+    let request_id = format!("chatcmpl-{}", Uuid::new_v4());
+    let chat_start = std::time::Instant::now();
+    let fallback_before = state.engine.fallback_count_total();
+
     // Validate request (includes empty messages check)
     request
         .validate()
@@ -394,8 +467,26 @@ pub async fn create_chat_completion(
         }))
     };
 
+    let elapsed_ms = chat_start.elapsed().as_secs_f64() * 1000.0;
+    let fallback_delta = state
+        .engine
+        .fallback_count_total()
+        .saturating_sub(fallback_before);
+    tracing::info!(
+        target: "request",
+        request_id = %request_id,
+        endpoint = "/v1/chat/completions",
+        model = %request.model,
+        prompt_tokens = prompt_tokens,
+        completion_tokens = completion_tokens,
+        total_latency_ms = elapsed_ms,
+        finish_reason = %finish_reason,
+        fallback_delta = fallback_delta,
+        "chat completion finished"
+    );
+
     let response = ChatCompletionResponse {
-        id: format!("chatcmpl-{}", Uuid::new_v4()),
+        id: request_id,
         object: "chat.completion".to_string(),
         created: current_timestamp(),
         model: request.model,

@@ -148,4 +148,89 @@ mod tests {
         // token_emb + (9 per layer * 32) + final_norm = 1 + 288 + 1 = 290
         assert_eq!(all.len(), 290);
     }
+
+    #[test]
+    fn test_tinyllama_weight_count() {
+        // TinyLlama: 22 layers, tied_word_embeddings=true.
+        // token_emb + 9*22 + final_norm = 1 + 198 + 1 = 200.
+        let names = LlamaWeightNames::new(22, true);
+        assert_eq!(names.all_names().len(), 200);
+        assert!(names.lm_head.is_none(), "TinyLlama ties lm_head to embed");
+    }
+
+    #[test]
+    fn test_llama3_1_8b_weight_count() {
+        // Llama-3.1-8B: 32 layers, tie_word_embeddings=false.
+        // token_emb + 9*32 + final_norm + lm_head = 1 + 288 + 1 + 1 = 291.
+        let names = LlamaWeightNames::new(32, false);
+        assert_eq!(names.all_names().len(), 291);
+        assert_eq!(
+            names.lm_head,
+            Some("lm_head.weight".to_string()),
+            "Llama-3.1 has a separate lm_head"
+        );
+    }
+
+    #[test]
+    fn test_layer_indices_are_zero_based_contiguous() {
+        let names = LlamaWeightNames::new(5, false);
+        for (i, layer) in names.layers.iter().enumerate() {
+            assert!(
+                layer.q_proj.contains(&format!("layers.{}.", i)),
+                "layer {} q_proj name mismatch: {}",
+                i,
+                layer.q_proj
+            );
+            assert!(
+                layer.down_proj.contains(&format!("layers.{}.", i)),
+                "layer {} down_proj name mismatch: {}",
+                i,
+                layer.down_proj
+            );
+        }
+    }
+
+    #[test]
+    fn test_all_names_are_unique() {
+        // Hidden invariant: every weight name across all layers must be unique
+        // so the weight store can use them as keys without collisions.
+        let names = LlamaWeightNames::new(10, false);
+        let all: Vec<&str> = names.all_names();
+        let unique: std::collections::HashSet<&str> = all.iter().copied().collect();
+        assert_eq!(
+            all.len(),
+            unique.len(),
+            "weight name collision detected; got {} names but only {} unique",
+            all.len(),
+            unique.len()
+        );
+    }
+
+    #[test]
+    fn test_per_layer_count_is_nine() {
+        // The 9 per-layer weights: attn_norm, q/k/v/o_proj, mlp_norm,
+        // gate/up/down_proj. Lock this constant so a refactor that adds
+        // or removes a weight without updating call-sites is caught.
+        let names = LlamaWeightNames::new(1, true);
+        assert_eq!(names.layers.len(), 1);
+        let n0 = names.layers[0].clone();
+        // Each field must be a distinct, non-empty path.
+        let per_layer = [
+            n0.attn_norm,
+            n0.q_proj,
+            n0.k_proj,
+            n0.v_proj,
+            n0.o_proj,
+            n0.mlp_norm,
+            n0.gate_proj,
+            n0.up_proj,
+            n0.down_proj,
+        ];
+        assert_eq!(per_layer.len(), 9);
+        for name in &per_layer {
+            assert!(!name.is_empty());
+        }
+        let unique: std::collections::HashSet<&String> = per_layer.iter().collect();
+        assert_eq!(unique.len(), 9);
+    }
 }

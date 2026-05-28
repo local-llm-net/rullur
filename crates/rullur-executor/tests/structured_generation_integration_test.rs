@@ -81,17 +81,15 @@ fn test_no_constraint_leaves_all_logits_untouched() {
     let mut logits = original.clone();
     generator.apply_logit_mask(&mut logits, "anything");
 
-    assert_eq!(
-        logits, original,
-        "None constraint should not modify logits"
-    );
+    assert_eq!(logits, original, "None constraint should not modify logits");
 }
 
 #[test]
 fn test_regex_constraint_with_partial_text() {
     let vocab = simple_vocab();
     let regex = regex::Regex::new(r"^a+b+$").unwrap();
-    let generator = StructuredGenerator::new(ConstraintType::Regex(Arc::new(regex)), simple_vocab());
+    let generator =
+        StructuredGenerator::new(ConstraintType::Regex(Arc::new(regex)), simple_vocab());
 
     let mut logits = vec![1.0f32; 13];
     generator.apply_logit_mask(&mut logits, "aa");

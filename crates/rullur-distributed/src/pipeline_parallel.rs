@@ -8,6 +8,10 @@
 //!
 //! ## Usage
 //!
+//! Marked `ignore` because `PipelineScheduler::new` requires per-stage layer
+//! weights and `execute` needs a populated batch from the surrounding serving
+//! engine — both out of scope for an inline doc example.
+//!
 //! ```ignore
 //! let config = PipelineConfig::new(32, 4, 8); // 32 layers, 4 stages, 8 microbatches
 //! let scheduler = PipelineScheduler::new(config, layer_weights)?;

@@ -764,11 +764,8 @@ impl<M: ServableModel> ServingEngine<M> {
                 } else {
                     StopReason::MaxTokens
                 };
-                let _ = self.complete_request_with_tokens(
-                    request_id,
-                    generated_tokens,
-                    stop_reason,
-                );
+                let _ =
+                    self.complete_request_with_tokens(request_id, generated_tokens, stop_reason);
                 break;
             }
         }

@@ -91,16 +91,30 @@ impl AwqQuantizedWeight {
                 let scale = self.scales[[i, g]];
                 let zero = self.zeros.as_ref().map(|z| z[[i, g]]).unwrap_or(0.0);
 
+                let asymmetric = self.zeros.is_some();
                 for j in start..end {
                     let qval = if self.bits == 4 {
-                        // Unpack INT4
                         let byte_idx = (i * in_features + j) / 2;
                         let shift = ((i * in_features + j) % 2) * 4;
-                        ((self.qweight[byte_idx] >> shift) & 0xF) as f32
+                        let nibble = (self.qweight[byte_idx] >> shift) & 0xF;
+                        if asymmetric {
+                            nibble as f32
+                        } else {
+                            // Sign-extend INT4 stored as nibble: bit 3 is sign bit.
+                            let signed = if nibble & 0x8 != 0 {
+                                (nibble | 0xF0) as i8
+                            } else {
+                                nibble as i8
+                            };
+                            signed as f32
+                        }
                     } else {
-                        // INT8
                         let idx = i * in_features + j;
-                        self.qweight[idx] as i8 as f32
+                        if asymmetric {
+                            self.qweight[idx] as f32
+                        } else {
+                            self.qweight[idx] as i8 as f32
+                        }
                     };
 
                     weight[[i, j]] = (qval - zero) * scale;
@@ -257,7 +271,7 @@ impl AwqQuantizer {
 
         let mut qweight = vec![0u8; qweight_size];
         let mut scales = Array2::zeros((out_features, num_groups));
-        let zeros = if !self.config.symmetric {
+        let mut zeros = if !self.config.symmetric {
             Some(Array2::zeros((out_features, num_groups)))
         } else {
             None
@@ -281,9 +295,8 @@ impl AwqQuantizer {
                 );
 
                 scales[[i, g]] = scale;
-                if let Some(ref mut _zeros_arr) = zeros.as_ref() {
-                    // Store zero point (mutable access pattern)
-                    let _ = zero; // Use zero in actual implementation
+                if let Some(zeros_arr) = zeros.as_mut() {
+                    zeros_arr[[i, g]] = zero;
                 }
 
                 // Quantize each element in group

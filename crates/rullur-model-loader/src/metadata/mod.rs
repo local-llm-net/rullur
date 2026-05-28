@@ -707,14 +707,11 @@ mod tests {
     #[test]
     fn test_detect_architecture_llama_variants() {
         assert_eq!(
-            ModelMetadata::detect_architecture(&[serde_json::json!("LlamaForCausalLM")]
-            ).unwrap(),
+            ModelMetadata::detect_architecture(&[serde_json::json!("LlamaForCausalLM")]).unwrap(),
             ModelArchitecture::Llama
         );
         assert_eq!(
-            ModelMetadata::detect_architecture(
-                &[serde_json::json!("SmolLM2ForCausalLM")]
-            ).unwrap(),
+            ModelMetadata::detect_architecture(&[serde_json::json!("SmolLM2ForCausalLM")]).unwrap(),
             ModelArchitecture::Llama
         );
     }
@@ -722,8 +719,7 @@ mod tests {
     #[test]
     fn test_detect_architecture_unsupported_fails() {
         assert!(
-            ModelMetadata::detect_architecture(&[serde_json::json!("UnknownForCausalLM")]
-            ).is_err()
+            ModelMetadata::detect_architecture(&[serde_json::json!("UnknownForCausalLM")]).is_err()
         );
     }
 }

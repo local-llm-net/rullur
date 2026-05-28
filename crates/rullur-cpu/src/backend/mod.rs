@@ -19,7 +19,6 @@ mod ops_quantized;
 mod ops_shape;
 mod tensor_io;
 
-
 /// CPU backend
 pub struct CpuBackend {
     /// Memory allocator
@@ -57,7 +56,6 @@ impl CpuBackend {
             tensor_metadata: Arc::new(RwLock::new(HashMap::new())),
         }
     }
-
 }
 
 impl Backend for CpuBackend {

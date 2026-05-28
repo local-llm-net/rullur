@@ -64,6 +64,10 @@ members = [
 
     # GPU backends
     "crates/rullur-metal",
+    # rullur-vulkan: stays out of the workspace until its `shaderc-sys` and
+    # `ash` setup is reconciled with the host build environment. Code is
+    # implemented; integration requires Vulkan SDK + CMake>=3.5 + a matching
+    # `ash` Entry constructor (linked/load).
 ]
 
 [workspace.package]
@@ -94,7 +98,7 @@ tower-http = { version = "0.5", features = ["trace", "cors"] }
 
 # Metrics and observability
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 prometheus = "0.13"
 
 # Utilities
