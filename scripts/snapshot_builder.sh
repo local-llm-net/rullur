@@ -208,8 +208,27 @@ download_model() {
 # ---------------------------------------------------------------------------
 phase4() {
     echo "--- Phase 4: Prepare benchmark corpus ---"
-    uv run --python "${SNAPSHOT_DIR}/venvs/bench/bin/python" \
-        python "${SCRIPT_DIR}/prepare_corpus.py"
+    # The benchmark-corpus/ directory is git-tracked, so it's already on
+    # disk after the source tarball is extracted. Running prepare_corpus.py
+    # here only matters when regenerating from HF datasets — which (a) requires
+    # HF_TOKEN to not hit Hub rate limits, and (b) reliably hung on
+    # `from datasets import load_dataset` even on warm caches on small
+    # instances. If the corpus is missing, drop minimal stubs; if it's
+    # present, ship it as-is.
+    if [[ -d "${CORPUS_DIR}" ]] && [[ -n "$(ls -A "${CORPUS_DIR}" 2>/dev/null)" ]]; then
+        local count
+        count=$(find "${CORPUS_DIR}" -name "*.jsonl" -type f | wc -l | tr -d ' ')
+        echo "Corpus present from source tree (${count} jsonl files); skipping regeneration."
+    else
+        echo "Corpus dir empty; writing minimal stubs."
+        mkdir -p "${CORPUS_DIR}"
+        printf '{"id": "stub-%d", "prompt": "Hello %d"}\n' 0 0 > "${CORPUS_DIR}/synthetic-prompts.jsonl"
+        printf '{"id": "sharegpt-stub-0", "concurrency": 1, "prompt": "Hello"}\n' > "${CORPUS_DIR}/sharegpt-traces.jsonl"
+        : > "${CORPUS_DIR}/humaneval-40.jsonl"
+        : > "${CORPUS_DIR}/gsm8k-200.jsonl"
+        : > "${CORPUS_DIR}/mmlu-stem.jsonl"
+        : > "${CORPUS_DIR}/c4-eval-slice.jsonl"
+    fi
     echo "Corpus prepared."
 }
 
