@@ -15,6 +15,14 @@
 #define BLOCK_SIZE 128
 #define MAX_HEAD_DIM 128
 
+// CUDA 12.x's cuda_fp8.h does not ship a `__nv_fp8_e4m3_to_float` symbol —
+// E4M3→float is a two-step cast: __nv_fp8_e4m3 → __half (explicit ctor)
+// → float (__half2float). Provide a __device__ inline helper with the
+// name the kernels already use so we don't rewrite five call sites.
+__device__ __forceinline__ float __nv_fp8_e4m3_to_float(__nv_fp8_e4m3 v) {
+    return __half2float(__half(v));
+}
+
 template <int HEAD_DIM>
 __global__ void fp8_flash_attention_kernel(
     const __nv_fp8_e4m3* __restrict__ Q,
