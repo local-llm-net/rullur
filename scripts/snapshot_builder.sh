@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# snapshot_builder.sh — Build Rust binary, uv venvs, models, corpus; upload to Hetzner.
+# snapshot_builder.sh — Build Rust binary, uv venvs, models, corpus; upload to Backblaze B2.
 #
 # Usage:
 #   export VAST_AI_API_KEY=...
 #   export HF_TOKEN=...
-#   export HETZNER_ACCESS_KEY=...
-#   export HETZNER_SECRET_KEY=...
-#   export HETZNER_BUCKET=rullur-benchmark-grid
-#   export HETZNER_ENDPOINT=...
+#   export B2_APPLICATION_KEY_ID=...
+#   export B2_APPLICATION_KEY=...
+#   export B2_BUCKET=rullur-bench
 #   ./scripts/snapshot_builder.sh
 #
 # Phases:
@@ -15,7 +14,7 @@
 #   2. Create uv venvs for vLLM, SGLang, MAX, bench tools
 #   3. Download models in the grid
 #   4. Prepare benchmark corpus
-#   5. Tar and upload to Hetzner
+#   5. Tar and upload to Backblaze B2
 
 set -euo pipefail
 
@@ -25,7 +24,7 @@ GIT_SHA=$(git -C "${PROJECT_ROOT}" rev-parse --short HEAD)
 SNAPSHOT_DIR="${PROJECT_ROOT}/snapshots"
 MODELS_DIR="${PROJECT_ROOT}/models"
 CORPUS_DIR="${PROJECT_ROOT}/benchmark-corpus"
-BUCKET="${HETZNER_BUCKET:-rullur-benchmark-grid}"
+BUCKET="${B2_BUCKET:-rullur-bench}"
 
 echo "=== Rullur Snapshot Builder ==="
 echo "Git SHA: ${GIT_SHA}"
@@ -172,40 +171,38 @@ phase4() {
 }
 
 # ---------------------------------------------------------------------------
-# Phase 5: Upload to Hetzner
+# Phase 5: Upload to Backblaze B2
 # ---------------------------------------------------------------------------
 phase5() {
-    echo "--- Phase 5: Upload to Hetzner ---"
+    echo "--- Phase 5: Upload to Backblaze B2 ---"
     if ! command -v rclone &> /dev/null; then
         echo "rclone not found; install with: curl https://rclone.org/install.sh | bash"
         exit 1
     fi
 
     # Write temporary rclone config
-    local rclone_conf="/tmp/rclone_hetzner_snapshot.conf"
+    local rclone_conf="/tmp/rclone_b2_snapshot.conf"
     cat > "${rclone_conf}" <<EOF
-[hetzner]
-type = s3
-provider = Other
-env_auth = false
-access_key_id = ${HETZNER_ACCESS_KEY}
-secret_access_key = ${HETZNER_SECRET_KEY}
-endpoint = ${HETZNER_ENDPOINT}
+[b2]
+type = b2
+account = ${B2_APPLICATION_KEY_ID}
+key = ${B2_APPLICATION_KEY}
+hard_delete = true
 EOF
 
     export RCLONE_CONFIG="${rclone_conf}"
 
     # Upload snapshots
-    rclone copy "${SNAPSHOT_DIR}" "hetzner:${BUCKET}/snapshots" --checksum --progress -P
+    rclone copy "${SNAPSHOT_DIR}" "b2:${BUCKET}/snapshots" --checksum --progress -P
 
     # Upload models (one-by-one to avoid giant sync)
     for f in "${MODELS_DIR}"/*.tar.gz; do
         [[ -e "$f" ]] || continue
-        rclone copy "$f" "hetzner:${BUCKET}/models/" --checksum --progress -P
+        rclone copy "$f" "b2:${BUCKET}/models/" --checksum --progress -P
     done
 
     # Upload corpus
-    rclone copy "${CORPUS_DIR}" "hetzner:${BUCKET}/benchmark-corpus" --checksum --progress -P
+    rclone copy "${CORPUS_DIR}" "b2:${BUCKET}/benchmark-corpus" --checksum --progress -P
 
     echo "Upload complete."
 }

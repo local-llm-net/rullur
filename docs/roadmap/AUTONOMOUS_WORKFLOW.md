@@ -165,11 +165,19 @@ Every autonomous action lands on disk for review:
 ## Setup checklist (first-time only)
 
 - [ ] `pip install pyyaml requests` (orchestrator host).
+- [ ] `rclone` installed locally (`curl https://rclone.org/install.sh | bash`).
 - [ ] `VAST_AI_API_KEY` env var set.
-- [ ] `HETZNER_ACCESS_KEY` + `HETZNER_SECRET_KEY` + `HETZNER_ENDPOINT` +
-      `HETZNER_BUCKET` set for artifact sync.
+- [ ] `B2_APPLICATION_KEY_ID` + `B2_APPLICATION_KEY` + `B2_BUCKET`
+      (default `rullur-bench`, must start with `rullur-`) set for
+      artifact sync.
 - [ ] `gh` CLI authenticated against the rullur repo
       (`gh auth status`).
+- [ ] `python3 scripts/preflight.py local` — auth + bucket round-trip
+      passes locally.
+- [ ] `python3 scripts/preflight.py vast` — live cheapest-CPU smoke
+      instance round-trips through B2, destroys itself, and the
+      spend ledger logs the charge. **Must be green within the last
+      24h** before `/babysit-vast` will enter its paid loop.
 - [ ] `python3 scripts/run_state.py init` to seed the state file.
 - [ ] `python3 scripts/run_state.py summary` to confirm 16 pending cells.
 - [ ] `python3 scripts/budget_guard.py check --run-id setup-test`

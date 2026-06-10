@@ -2,7 +2,7 @@
 """5-minute network gate for Vast.ai instances.
 
 SSHes into a freshly-rented instance, runs quick health checks,
-measures Hetzner sync speed, and reports go/no-go.
+measures Backblaze B2 sync speed, and reports go/no-go.
 
 Usage (on orchestrator host):
     python scripts/vast_network_check.py --host {ip} --ssh-key ~/.ssh/vast
@@ -15,9 +15,6 @@ import subprocess
 import sys
 import time
 from typing import Any
-
-HETZNER_TEST_URL = "https://s3.example.com/rullur-benchmark-grid/healthcheck.bin"
-# ^ Replace with your actual Hetzner endpoint + a small test file.
 
 
 def ssh_cmd(host: str, key: str, user: str, command: str, timeout: int = 30) -> tuple[int, str, str]:
@@ -57,7 +54,6 @@ def check_cuda_version(host: str, key: str, user: str) -> dict[str, Any]:
     rc, out, err = ssh_cmd(host, key, user, "nvcc --version")
     if rc != 0:
         return {"ok": False, "error": err or out}
-    # Parse "Cuda compilation tools, release 12.1"
     version = None
     for line in out.splitlines():
         if "release" in line.lower():
@@ -68,37 +64,32 @@ def check_cuda_version(host: str, key: str, user: str) -> dict[str, Any]:
     return {"ok": True, "version": version, "raw": out}
 
 
-def check_sync_speed(host: str, key: str, user: str, endpoint: str, bucket: str) -> dict[str, Any]:
-    """Measure rclone copy speed from Hetzner to /dev/null on instance."""
-    # Write a small rclone config snippet remotely
+def check_sync_speed(host: str, key: str, user: str, bucket: str) -> dict[str, Any]:
+    """Measure rclone copy speed from B2 to /dev/null on instance."""
     config_cmd = (
         f"mkdir -p ~/.config/rclone && "
         f"cat > ~/.config/rclone/rullur.conf <<'EOF'\n"
-        f"[hetzner]\n"
-        f"type = s3\n"
-        f"provider = Other\n"
-        f"env_auth = false\n"
-        f"access_key_id = {os.environ.get('HETZNER_ACCESS_KEY', '')}\n"
-        f"secret_access_key = {os.environ.get('HETZNER_SECRET_KEY', '')}\n"
-        f"endpoint = {endpoint}\n"
+        f"[b2]\n"
+        f"type = b2\n"
+        f"account = {os.environ.get('B2_APPLICATION_KEY_ID', '')}\n"
+        f"key = {os.environ.get('B2_APPLICATION_KEY', '')}\n"
+        f"hard_delete = true\n"
         f"EOF"
     )
     ssh_cmd(host, key, user, config_cmd)
 
-    # Download a 100MB test file to /dev/null via rclone
     test_path = f"{bucket}/healthcheck/100mb.bin"
     rc, out, err = ssh_cmd(
         host, key, user,
-        f"rclone copy --progress hetzner:{test_path} /tmp/rullur_healthcheck && rm -rf /tmp/rullur_healthcheck",
+        f"rclone copy --progress b2:{test_path} /tmp/rullur_healthcheck && rm -rf /tmp/rullur_healthcheck",
         timeout=120,
     )
-    # Simple heuristic: if it returns 0 within timeout, pass
     if rc != 0:
         return {"ok": False, "error": err or out}
     return {"ok": True}
 
 
-def gate(host: str, key: str, user: str, endpoint: str, bucket: str) -> dict[str, Any]:
+def gate(host: str, key: str, user: str, bucket: str) -> dict[str, Any]:
     """Run all checks and return a verdict."""
     result = {
         "host": host,
@@ -107,19 +98,15 @@ def gate(host: str, key: str, user: str, endpoint: str, bucket: str) -> dict[str
         "checks": {},
     }
 
-    # 1. nvidia-smi
     nvidia = check_nvidia(host, key, user)
     result["checks"]["nvidia"] = nvidia
 
-    # 2. CUDA version
     cuda = check_cuda_version(host, key, user)
     result["checks"]["cuda"] = cuda
 
-    # 3. Sync speed (basic)
-    sync = check_sync_speed(host, key, user, endpoint, bucket)
+    sync = check_sync_speed(host, key, user, bucket)
     result["checks"]["sync"] = sync
 
-    # Verdict
     if all(c.get("ok") for c in result["checks"].values()):
         result["verdict"] = "pass"
     else:
@@ -133,12 +120,11 @@ def main() -> None:
     parser.add_argument("--host", required=True, help="Instance IP or hostname")
     parser.add_argument("--ssh-key", required=True, help="SSH private key path")
     parser.add_argument("--user", default="root", help="SSH user")
-    parser.add_argument("--endpoint", default=os.environ.get("HETZNER_ENDPOINT", ""), help="Hetzner S3 endpoint")
-    parser.add_argument("--bucket", default=os.environ.get("HETZNER_BUCKET", "rullur-benchmark-grid"), help="Bucket name")
+    parser.add_argument("--bucket", default=os.environ.get("B2_BUCKET", "rullur-bench"), help="B2 bucket name")
     parser.add_argument("--output", default=None, help="JSON file to write")
     args = parser.parse_args()
 
-    result = gate(args.host, args.ssh_key, args.user, args.endpoint, args.bucket)
+    result = gate(args.host, args.ssh_key, args.user, args.bucket)
 
     if args.output:
         with open(args.output, "w") as f:

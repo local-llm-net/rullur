@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""resume_grid.py — Resume benchmark grid from Hetzner object storage state.
+"""resume_grid.py — Resume benchmark grid from Backblaze B2 state.
 
 Downloads existing results, identifies missing model × engine combinations,
 and outputs a resume plan.
@@ -25,30 +25,33 @@ from typing import Any
 
 from generate_grid import MODEL_GRID, ENGINES, safe_model_name
 
-BUCKET = os.environ.get("HETZNER_BUCKET", "rullur-benchmark-grid")
-ENDPOINT = os.environ.get("HETZNER_ENDPOINT", "")
-ACCESS_KEY = os.environ.get("HETZNER_ACCESS_KEY", "")
-SECRET_KEY = os.environ.get("HETZNER_SECRET_KEY", "")
+BUCKET = os.environ.get("B2_BUCKET", "rullur-bench")
+KEY_ID = os.environ.get("B2_APPLICATION_KEY_ID", "")
+APP_KEY = os.environ.get("B2_APPLICATION_KEY", "")
+
+
+def _rclone_config() -> str:
+    return f"""[b2]
+type = b2
+account = {KEY_ID}
+key = {APP_KEY}
+hard_delete = true
+"""
+
+
+def _write_config() -> str:
+    config_file = "/tmp/rclone_resume.conf"
+    with open(config_file, "w") as f:
+        f.write(_rclone_config())
+    return config_file
 
 
 def rclone_ls(remote_path: str) -> list[str]:
     """List files via rclone lsf."""
-    config = f"""[hetzner]
-type = s3
-provider = Other
-env_auth = false
-access_key_id = {ACCESS_KEY}
-secret_access_key = {SECRET_KEY}
-endpoint = {ENDPOINT}
-"""
-    config_file = "/tmp/rclone_resume.conf"
-    with open(config_file, "w") as f:
-        f.write(config)
-
     env = os.environ.copy()
-    env["RCLONE_CONFIG"] = config_file
+    env["RCLONE_CONFIG"] = _write_config()
     proc = subprocess.run(
-        ["rclone", "lsf", f"hetzner:{BUCKET}/{remote_path}"],
+        ["rclone", "lsf", f"b2:{BUCKET}/{remote_path}"],
         env=env,
         capture_output=True,
         text=True,
@@ -60,24 +63,12 @@ endpoint = {ENDPOINT}
 
 
 def download_results(run_id: str, local_dir: str) -> None:
-    """Download results for a run_id from Hetzner."""
-    config = f"""[hetzner]
-type = s3
-provider = Other
-env_auth = false
-access_key_id = {ACCESS_KEY}
-secret_access_key = {SECRET_KEY}
-endpoint = {ENDPOINT}
-"""
-    config_file = "/tmp/rclone_resume.conf"
-    with open(config_file, "w") as f:
-        f.write(config)
-
+    """Download results for a run_id from B2."""
     env = os.environ.copy()
-    env["RCLONE_CONFIG"] = config_file
+    env["RCLONE_CONFIG"] = _write_config()
     os.makedirs(local_dir, exist_ok=True)
     proc = subprocess.run(
-        ["rclone", "copy", f"hetzner:{BUCKET}/results/{run_id}", local_dir, "--checksum"],
+        ["rclone", "copy", f"b2:{BUCKET}/results/{run_id}", local_dir, "--checksum"],
         env=env,
         capture_output=True,
         text=True,
@@ -95,13 +86,10 @@ def check_completeness(results_dir: str) -> dict[str, Any]:
         model = entry["model"]
         safe = safe_model_name(model)
         for engine in ENGINES:
-            # Check bench result
             bench_path = Path(results_dir) / f"{safe}_{engine}.json"
-            # Check correctness result
             correct_path = Path(results_dir) / f"{safe}_{engine}_correct.json"
 
             if bench_path.exists() and correct_path.exists():
-                # Validate JSON is not an error placeholder
                 try:
                     with open(bench_path) as f:
                         data = json.load(f)
@@ -114,7 +102,6 @@ def check_completeness(results_dir: str) -> dict[str, Any]:
             else:
                 missing.append({"model": model, "engine": engine, "reason": "missing_files"})
 
-    # Group missing by model for easy resumption
     models_with_missing: set[str] = set()
     for m in missing:
         models_with_missing.add(m["model"])
@@ -130,15 +117,15 @@ def check_completeness(results_dir: str) -> dict[str, Any]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Resume benchmark grid from Hetzner")
+    parser = argparse.ArgumentParser(description="Resume benchmark grid from B2")
     parser.add_argument("--run-id", required=True, help="Run ID to resume")
     parser.add_argument("--results-dir", default="./results", help="Local results directory")
     parser.add_argument("--output", default="resume_plan.json", help="Resume plan output")
     parser.add_argument("--skip-download", action="store_true", help="Assume local results are current")
     args = parser.parse_args()
 
-    if not all([ENDPOINT, ACCESS_KEY, SECRET_KEY]):
-        print("error: HETZNER_ENDPOINT, HETZNER_ACCESS_KEY, HETZNER_SECRET_KEY required", file=sys.stderr)
+    if not all([KEY_ID, APP_KEY]):
+        print("error: B2_APPLICATION_KEY_ID, B2_APPLICATION_KEY required", file=sys.stderr)
         sys.exit(1)
 
     if not args.skip_download:

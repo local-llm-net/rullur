@@ -52,6 +52,13 @@ explicit user abort, or watchdog kill.
 ## The flow
 
 ```
+0. Phase 0 — Pre-flight gate (BLOCKING)
+   a. python3 scripts/preflight.py check-recent --hours 24
+      # Must report a green live vast.ai smoke run within the last 24h.
+      # If it fails, STOP and tell the user to run:
+      #   python3 scripts/preflight.py local && python3 scripts/preflight.py vast
+      # Do NOT enter the paid-GPU loop without this gate green.
+
 1. Pre-flight
    a. RUN_ID="$(date +%Y%m%d-%H%M%S)-babysit"   # or accept as arg
    b. python3 scripts/run_state.py init          # idempotent
@@ -103,7 +110,8 @@ explicit user abort, or watchdog kill.
 - `scripts/auto_action.py` — findings → GH issues / draft PRs.
 - `scripts/vast_search.py`, `vast_cleanup.py`, `vast_network_check.py` — instance lifecycle.
 - `scripts/vast_test_payload.sh` — instance-side orchestrator.
-- `scripts/hetzner_sync.py` — artifact sync.
+- `scripts/b2_sync.py` — artifact sync (Backblaze B2).
+- `scripts/preflight.py` — pre-flight gate (B2 + vast.ai live smoke).
 
 ## What you must NOT do
 

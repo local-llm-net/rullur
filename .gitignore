@@ -109,6 +109,7 @@ core.*
 # stays local; findings.json is per-run triage output.
 scripts/run_state.json
 scripts/spend_ledger.jsonl
+scripts/preflight_log.jsonl
 findings.json
 /findings*.json
 

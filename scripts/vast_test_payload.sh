@@ -2,7 +2,7 @@
 # vast_test_payload.sh — Instance-side orchestrator for one grid run.
 #
 # Designed to be copied onto a freshly-booted Vast.ai instance and executed.
-# Assumes snapshots, models, and corpus are synced from Hetzner first.
+# Assumes snapshots, models, and corpus are synced from Backblaze B2 first.
 #
 # Usage on instance:
 #   export RUN_ID="20250430-rtx4090"
@@ -446,20 +446,18 @@ upload() {
             capture_versions || true
         fi
 
-        local rclone_conf="/tmp/rclone_hetzner_payload.conf"
+        local rclone_conf="/tmp/rclone_b2_payload.conf"
         cat > "${rclone_conf}" <<EOF
-[hetzner]
-type = s3
-provider = Other
-env_auth = false
-access_key_id = ${HETZNER_ACCESS_KEY}
-secret_access_key = ${HETZNER_SECRET_KEY}
-endpoint = ${HETZNER_ENDPOINT}
+[b2]
+type = b2
+account = ${B2_APPLICATION_KEY_ID}
+key = ${B2_APPLICATION_KEY}
+hard_delete = true
 EOF
         export RCLONE_CONFIG="${rclone_conf}"
-        rclone copy "${RESULTS_DIR}" "hetzner:${HETZNER_BUCKET}/results/${RUN_ID}" --checksum --progress -P
-        rclone copy "${TRACES_DIR}" "hetzner:${HETZNER_BUCKET}/traces/${RUN_ID}" --checksum --progress -P
-        rclone copy "${LOG_DIR}" "hetzner:${HETZNER_BUCKET}/logs/${RUN_ID}" --checksum --progress -P
+        rclone copy "${RESULTS_DIR}" "b2:${B2_BUCKET}/results/${RUN_ID}" --checksum --progress -P
+        rclone copy "${TRACES_DIR}" "b2:${B2_BUCKET}/traces/${RUN_ID}" --checksum --progress -P
+        rclone copy "${LOG_DIR}" "b2:${B2_BUCKET}/logs/${RUN_ID}" --checksum --progress -P
     else
         echo "rclone not available; results remain in /tmp"
     fi

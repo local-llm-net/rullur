@@ -56,25 +56,17 @@ def search_offers(
         query["disk_space"] = {"gte": min_disk}
     if max_price:
         query["dph_total"] = {"lte": max_price}
+    query["order"] = [["dph_total", "asc"]]
+    query["type"] = "ask"
 
-    payload = {
-        "select": "*",
-        "filters": query,
-        "order": [["dph_total", "asc"]],
-        "type": "ask",
-    }
-
-    resp = requests.post(
-        f"{VAST_API_URL}/bundles",
+    resp = requests.get(
+        f"{VAST_API_URL}/bundles/",
         headers=headers,
-        json=payload,
+        params={"q": json.dumps(query)},
         timeout=30,
     )
     resp.raise_for_status()
     data = resp.json()
-    if not data.get("success"):
-        print(f"error: Vast API returned failure: {data}", file=sys.stderr)
-        sys.exit(1)
 
     offers = data.get("offers", [])
     scored = []

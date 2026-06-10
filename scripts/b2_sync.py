@@ -1,47 +1,47 @@
 #!/usr/bin/env python3
-"""Hetzner Object Storage sync wrapper (rclone-based).
+"""Backblaze B2 sync wrapper (rclone native b2 backend).
 
 Mirrors the bucket layout defined in the benchmark grid plan.
 
 Usage:
     # Download snapshots and models
-    python scripts/hetzner_sync.py down --snapshots --models tinyllama --corpus
+    python scripts/b2_sync.py down --snapshots --models tinyllama --corpus
 
     # Upload results and traces for a run
-    python scripts/hetzner_sync.py up --run-id 20250430-rtx4090
+    python scripts/b2_sync.py up --run-id 20250430-rtx4090
+
+Environment:
+    B2_APPLICATION_KEY_ID   — required (Backblaze keyID)
+    B2_APPLICATION_KEY      — required (Backblaze applicationKey)
+    B2_BUCKET               — bucket name (default: rullur-bench)
 """
 
 import argparse
-import json
 import os
 import subprocess
 import sys
 from pathlib import Path
 
-# Default layout mirrors the plan
-BUCKET = os.environ.get("HETZNER_BUCKET", "rullur-benchmark-grid")
-ENDPOINT = os.environ.get("HETZNER_ENDPOINT", "")
-ACCESS_KEY = os.environ.get("HETZNER_ACCESS_KEY", "")
-SECRET_KEY = os.environ.get("HETZNER_SECRET_KEY", "")
+BUCKET = os.environ.get("B2_BUCKET", "rullur-bench")
+KEY_ID = os.environ.get("B2_APPLICATION_KEY_ID", "")
+APP_KEY = os.environ.get("B2_APPLICATION_KEY", "")
 
-REMOTE_NAME = "hetzner"
+REMOTE_NAME = "b2"
 
 
 def rclone_config() -> str:
-    """Return a minimal rclone config string."""
+    """Return a minimal rclone config string for B2 native backend."""
     return f"""[{REMOTE_NAME}]
-type = s3
-provider = Other
-env_auth = false
-access_key_id = {ACCESS_KEY}
-secret_access_key = {SECRET_KEY}
-endpoint = {ENDPOINT}
+type = b2
+account = {KEY_ID}
+key = {APP_KEY}
+hard_delete = true
 """
 
 
 def run_rclone(*args: str) -> subprocess.CompletedProcess:
     """Run rclone with temporary config."""
-    config_dir = Path("/tmp/rclone_hetzner")
+    config_dir = Path("/tmp/rclone_b2")
     config_dir.mkdir(parents=True, exist_ok=True)
     config_file = config_dir / "rclone.conf"
     config_file.write_text(rclone_config())
@@ -54,7 +54,7 @@ def run_rclone(*args: str) -> subprocess.CompletedProcess:
 
 
 def cmd_down(args: argparse.Namespace) -> int:
-    """Download artifacts from Hetzner."""
+    """Download artifacts from B2."""
     errors = []
 
     if args.snapshots:
@@ -99,14 +99,13 @@ def cmd_down(args: argparse.Namespace) -> int:
 
 
 def cmd_up(args: argparse.Namespace) -> int:
-    """Upload results and traces to Hetzner."""
+    """Upload results and traces to B2."""
     if not args.run_id:
         print("error: --run-id required for up", file=sys.stderr)
         return 1
 
     errors = []
 
-    # Upload results
     results_dir = Path("./results") / args.run_id
     if results_dir.exists():
         rc = run_rclone(
@@ -116,7 +115,6 @@ def cmd_up(args: argparse.Namespace) -> int:
         if rc.returncode != 0:
             errors.append(f"results: {rc.stderr}")
 
-    # Upload traces
     traces_dir = Path("./traces") / args.run_id
     if traces_dir.exists():
         rc = run_rclone(
@@ -146,7 +144,7 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Hetzner Object Storage sync")
+    parser = argparse.ArgumentParser(description="Backblaze B2 sync")
     sub = parser.add_subparsers(dest="command", required=True)
 
     down = sub.add_parser("down", help="Download from bucket")
@@ -164,8 +162,12 @@ def main() -> None:
 
     args = parser.parse_args()
 
-    if not all([ENDPOINT, ACCESS_KEY, SECRET_KEY]):
-        print("error: HETZNER_ENDPOINT, HETZNER_ACCESS_KEY, HETZNER_SECRET_KEY required", file=sys.stderr)
+    if not all([KEY_ID, APP_KEY]):
+        print("error: B2_APPLICATION_KEY_ID and B2_APPLICATION_KEY required", file=sys.stderr)
+        sys.exit(1)
+
+    if not BUCKET.startswith("rullur-"):
+        print(f"error: B2_BUCKET must start with 'rullur-' (got '{BUCKET}')", file=sys.stderr)
         sys.exit(1)
 
     if args.command == "down":
