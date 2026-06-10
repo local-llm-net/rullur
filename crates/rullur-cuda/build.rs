@@ -118,10 +118,12 @@ fn compile_cuda_kernels(cuda_path: &Path) {
     // Compile each CUDA file
     let kernels = vec![
         // NOTE: flash_attention.cu (v1) is intentionally NOT compiled.
-        // Its kernel statically allocates 256 KB of shared memory per block,
-        // which only fits sm_90 (H100). It had no in-tree callers besides
-        // the now-removed flash_attention.rs / ffi.rs externs, so dropping
-        // it unblocks the build on every smaller GPU. Use flash_attention_v2.
+        // Its FA1 forward kernels statically allocate 256 KB of shared memory
+        // per block, which only fits sm_90 (H100). Use flash_attention_v2 for
+        // attention. The reachable helper kernels that used to share that TU
+        // (flattened_attention_gqa/decode_gqa + kv_cache_append) were moved
+        // into attention_helpers.cu so they keep linking.
+        "attention_helpers",
         "flash_attention_v2",
         "fused_kernels",
         "fused_rmsnorm_gemm",
