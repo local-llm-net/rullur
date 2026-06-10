@@ -1082,23 +1082,11 @@ __global__ void layernorm_kernel_bf16(
     }
 }
 
-/**
- * Fused RMSNorm + GEMM preparation kernel
- *
- * Normalizes input and prepares for GEMM in one pass.
- */
-__global__ void rmsnorm_prepare_gemm_fp32(
-    const float* __restrict__ input,
-    const float* __restrict__ weight,
-    float* __restrict__ normalized,     // Output for GEMM
-    const int batch_size,
-    const int seq_len,
-    const int hidden_size,
-    const float eps
-) {
-    // Same as rmsnorm_kernel but optimized for GEMM input layout
-    rmsnorm_kernel_fp32(input, weight, normalized, batch_size, seq_len, hidden_size, eps);
-}
+// rmsnorm_prepare_gemm_fp32 stub removed: it was an empty wrapper that tried
+// to call __global__ rmsnorm_kernel_fp32 without the <<<grid, block>>> launch
+// config (a compile error on Ampere+), had zero callers in the workspace,
+// and the launcher at line ~1195 already invokes rmsnorm_kernel_fp32 with
+// the correct launch syntax.
 
 // ============================================================================
 // C API for Rust FFI
