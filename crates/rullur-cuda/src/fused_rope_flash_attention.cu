@@ -8,6 +8,8 @@
  * Reference: https://arxiv.org/abs/2307.08691 (FA2)
  */
 
+#include <cstdio>
+#include <cstdlib>
 #include <cuda_runtime.h>
 #include <math.h>
 

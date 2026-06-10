@@ -7,6 +7,8 @@
  * - DeepSeek-style fine-grained MoE routing
  */
 
+#include <cstdio>
+#include <cstdlib>
 #include <cuda_runtime.h>
 #include <math.h>
 #include <float.h>

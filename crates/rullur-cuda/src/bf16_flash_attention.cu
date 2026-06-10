@@ -5,6 +5,8 @@
  * Target: Ampere+ (SM80+) with native BF16 tensor core support.
  */
 
+#include <cstdio>
+#include <cstdlib>
 #include <cuda_runtime.h>
 #include <cuda_bf16.h>
 #include <math.h>

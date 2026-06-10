@@ -11,6 +11,8 @@
  * - Fused attention V: compute output directly from compressed values
  */
 
+#include <cstdio>
+#include <cstdlib>
 #include <cuda_runtime.h>
 #include <math.h>
 #include <float.h>

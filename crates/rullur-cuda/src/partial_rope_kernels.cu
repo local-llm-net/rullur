@@ -5,6 +5,8 @@
  * ALiBi: Attention with Linear Biases — adds distance-based bias to attention scores
  */
 
+#include <cstdio>
+#include <cstdlib>
 #include <cuda_runtime.h>
 #include <math.h>
 

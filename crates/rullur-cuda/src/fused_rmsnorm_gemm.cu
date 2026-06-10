@@ -17,6 +17,8 @@
  * - Temp: [M, K] - workspace for normalized values
  */
 
+#include <cstdio>
+#include <cstdlib>
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <cublas_v2.h>

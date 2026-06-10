@@ -12,6 +12,8 @@
  * - Optimized for A100 tensor cores
  */
 
+#include <cstdio>
+#include <cstdlib>
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <mma.h>

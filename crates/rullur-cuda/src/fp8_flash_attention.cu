@@ -5,6 +5,8 @@
  * Target: Hopper (SM90+) with native FP8 tensor core support.
  */
 
+#include <cstdio>
+#include <cstdlib>
 #include <cuda_runtime.h>
 #include <cuda_fp8.h>
 #include <math.h>
