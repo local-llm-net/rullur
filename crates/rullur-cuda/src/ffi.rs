@@ -48,35 +48,11 @@ extern "C" {
     // Flash Attention
     // ========================================================================
 
-    /// Launch Flash Attention kernel (FP32)
-    pub fn launch_flash_attention_fp32(
-        q: *const c_float,
-        k: *const c_float,
-        v: *const c_float,
-        o: *mut c_float,
-        batch_size: c_int,
-        num_heads: c_int,
-        seq_len: c_int,
-        head_dim: c_int,
-        scale: c_float,
-        causal: bool,
-        stream: CudaStreamT,
-    );
-
-    /// Launch Flash Attention kernel (FP16)
-    pub fn launch_flash_attention_fp16(
-        q: *const c_void,
-        k: *const c_void,
-        v: *const c_void,
-        o: *mut c_void,
-        batch_size: c_int,
-        num_heads: c_int,
-        seq_len: c_int,
-        head_dim: c_int,
-        scale: c_float,
-        causal: bool,
-        stream: CudaStreamT,
-    );
+    // NOTE: Flash Attention v1 (`launch_flash_attention_fp32/fp16`) was
+    // removed: the kernel statically allocated 256 KB of shared memory
+    // (only fits H100), had zero in-tree callers besides
+    // `flash_attention.rs` (which itself was unused), and blocked the
+    // whole CUDA build on every smaller GPU. Use `FlashAttentionV2`.
 
     /// Launch correctness-first flattened attention kernel (FP32)
     pub fn launch_flattened_attention_gqa_fp32(

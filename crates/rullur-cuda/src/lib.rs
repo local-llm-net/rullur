@@ -52,8 +52,7 @@ pub mod ffi;
 
 #[cfg(feature = "cuda")]
 pub mod cuda_context;
-#[cfg(feature = "cuda")]
-pub mod flash_attention;
+// Flash Attention v1 module removed — superseded by flash_attention_v2.
 #[cfg(feature = "cuda")]
 pub mod fused;
 #[cfg(feature = "cuda")]
@@ -99,8 +98,7 @@ pub mod mamba;
 pub use awq::{AwqDequantize, AwqGemm};
 #[cfg(feature = "cuda")]
 pub use cuda_context::{CudaContext, CudaStream};
-#[cfg(feature = "cuda")]
-pub use flash_attention::{FlashAttention, FlashAttentionConfig};
+// Flash Attention v1 re-exports removed — use FlashAttentionV2 below.
 #[cfg(feature = "cuda")]
 pub use fused::{FusedGemmBiasGelu, LayerNorm, RmsNorm};
 #[cfg(feature = "cuda")]

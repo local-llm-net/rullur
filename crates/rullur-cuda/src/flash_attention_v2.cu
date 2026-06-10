@@ -21,7 +21,10 @@
 
 // FA2 uses smaller block sizes for better parallelism
 #define BLOCK_M 64   // Rows per block (reduced from 128 in FA1)
-#define BLOCK_N 64   // Cols per block (reduced from 128 in FA1)
+// BLOCK_N reduced from 64 to 32 so the four __shared__ arrays
+// (Q, K, V, scores) fit in the sm_86/sm_89 100 KB cap with HEAD_DIM=128:
+//   Q=32KB + K=16KB + V=16KB + S=8KB = 72 KB (was 112 KB — blocked RTX 4090).
+#define BLOCK_N 32   // Cols per block
 // BLOCK_HEADDIM is now a template parameter to support both 64 and 128
 
 /**
