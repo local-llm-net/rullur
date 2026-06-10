@@ -5,6 +5,7 @@
  * AWQ uses group-wise quantization with per-group scales and zero-points.
  */
 
+#include <cstdint>
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 

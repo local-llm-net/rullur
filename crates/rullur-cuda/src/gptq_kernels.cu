@@ -2,6 +2,7 @@
 //!
 //! Fast dequantization of GPTQ-quantized weights (INT4/INT8).
 
+#include <cstdint>
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 

@@ -13,6 +13,7 @@
  * Reference: https://github.com/IST-DASLab/marlin
  */
 
+#include <cstdint>
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 

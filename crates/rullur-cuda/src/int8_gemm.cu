@@ -5,6 +5,7 @@
  * Uses DP4A (dot product of 4 int8 values) instruction on compute capability 6.1+
  */
 
+#include <cstdint>
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <mma.h>
