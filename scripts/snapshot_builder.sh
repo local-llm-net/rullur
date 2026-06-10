@@ -254,13 +254,20 @@ EOF
 
     export RCLONE_CONFIG="${rclone_conf}"
 
-    # Upload snapshots
-    rclone copy "${SNAPSHOT_DIR}" "b2:${BUCKET}/snapshots" --checksum --progress -P
+    # Upload snapshot tarballs ONLY — phase 2 leaves both ${SNAPSHOT_DIR}/*.tar.gz
+    # (the things we want) and ${SNAPSHOT_DIR}/venvs/<engine>/ extracted dirs
+    # (the things we very much don't — 40k+ small files at ~200 ms/upload
+    # turns a 5 min copy into multiple hours and blew past the 180 min wall
+    # clock cap in builder #23). Use --include so rclone only picks up the
+    # tarballs, plus versions.json for the manifest.
+    rclone copy "${SNAPSHOT_DIR}" "b2:${BUCKET}/snapshots" \
+        --include "*.tar.gz" --include "versions.json" \
+        --checksum --progress -P --transfers 4
 
     # Upload models (one-by-one to avoid giant sync)
     for f in "${MODELS_DIR}"/*.tar.gz; do
         [[ -e "$f" ]] || continue
-        rclone copy "$f" "b2:${BUCKET}/models/" --checksum --progress -P
+        rclone copy "$f" "b2:${BUCKET}/models/" --checksum --progress -P --transfers 4
     done
 
     # Upload corpus
