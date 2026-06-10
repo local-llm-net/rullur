@@ -146,8 +146,18 @@ def build_sharegpt_traces() -> list[dict]:
         conv = row.get("conversations", [])
         if not conv:
             continue
-        # Build a single-turn prompt from the first user turn
-        prompt = next((c["value"] for c in conv if c.get("from") == "human"), "")
+        # Build a single-turn prompt from the first user turn. Some ShareGPT
+        # rows have non-dict items (raw strings, nested lists) — defensively
+        # skip anything that isn't a `from=human` dict so we don't crash the
+        # whole corpus build on a single malformed row.
+        prompt = next(
+            (
+                c["value"]
+                for c in conv
+                if isinstance(c, dict) and c.get("from") == "human" and "value" in c
+            ),
+            "",
+        )
         if not prompt:
             continue
         level = 1 if i < 10 else (4 if i < 30 else 16)

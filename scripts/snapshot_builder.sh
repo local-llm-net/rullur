@@ -176,10 +176,20 @@ download_model() {
         return
     fi
     echo "  [download] ${model_id}"
-    huggingface-cli download "${model_id}" \
-        --local-dir "${target}" \
-        --local-dir-use-symlinks False \
-        --token "${HF_TOKEN:-}"
+    # `huggingface-cli` was removed in huggingface_hub 1.0; the replacement is
+    # `hf download`. The new CLI also drops `--local-dir-use-symlinks` (it
+    # always copies). Pick the right command and flags for whichever is
+    # available on the instance.
+    if command -v hf &> /dev/null; then
+        hf download "${model_id}" \
+            --local-dir "${target}" \
+            --token "${HF_TOKEN:-}"
+    else
+        huggingface-cli download "${model_id}" \
+            --local-dir "${target}" \
+            --local-dir-use-symlinks False \
+            --token "${HF_TOKEN:-}"
+    fi
     # Tar for upload
     local safe_name="${model_id//\//--}"
     tar czf "${MODELS_DIR}/${safe_name}.tar.gz" -C "${MODELS_DIR}" "${model_id}"
