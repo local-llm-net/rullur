@@ -1,0 +1,383 @@
+#!/usr/bin/env python3
+"""run_cell.py — One-shot vast.ai driver for a single (model, engine, tier) cell.
+
+Drives a single GPU instance through `scripts/vast_test_payload.sh` against
+the snapshot artifacts already in B2. The pattern mirrors `build_snapshot.py`:
+the onstart script does everything — pull from B2, extract, run the payload,
+upload results back to B2, write a SUCCESS/FAIL marker. The driver polls the
+marker, destroys the instance, ledgers the spend.
+
+Usage:
+    python3 scripts/run_cell.py \\
+        --cell-id "tinyllama-1.1b:rullur:4090" \\
+        --hf-name "TinyLlama/TinyLlama-1.1B-Chat-v1.0" \\
+        --tier 4090 \\
+        --engines "rullur vllm"
+
+Cells are read from `scripts/run_state.py next --tier <T> --engine <E>` but
+this driver takes them as args so it stays uncoupled from the babysit loop.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import datetime as dt
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import requests
+
+HERE = Path(__file__).resolve().parent
+LEDGER_PATH = HERE / "spend_ledger.jsonl"
+LOG_PATH = HERE / "preflight_log.jsonl"
+
+VAST_API_URL = "https://console.vast.ai/api/v0"
+
+BUCKET = os.environ.get("B2_BUCKET", "rullur-bench")
+KEY_ID = os.environ.get("B2_APPLICATION_KEY_ID", "")
+APP_KEY = os.environ.get("B2_APPLICATION_KEY", "")
+
+# Tier → vast.ai search filter
+TIER_FILTERS = {
+    "4090": {"gpu_name_re": "RTX 4090|L40S", "min_gpu_ram_mb": 22000, "min_compute_cap": 890},
+    "a100": {"gpu_name_re": "A100", "min_gpu_ram_mb": 40000, "min_compute_cap": 800},
+    "h100": {"gpu_name_re": "H100", "min_gpu_ram_mb": 80000, "min_compute_cap": 900},
+}
+
+
+def _log(event: str, **kv) -> None:
+    rec = {"ts": dt.datetime.now(dt.timezone.utc).isoformat(), "event": event, **kv}
+    with LOG_PATH.open("a") as f:
+        f.write(json.dumps(rec) + "\n")
+    print(f"[cell] {event} {kv}", flush=True)
+
+
+def _rclone_config() -> str:
+    return f"""[b2]
+type = b2
+account = {KEY_ID}
+key = {APP_KEY}
+hard_delete = true
+"""
+
+
+def _rclone(*args: str, timeout: int = 600) -> subprocess.CompletedProcess:
+    config_dir = Path("/tmp/rclone_runcell")
+    config_dir.mkdir(parents=True, exist_ok=True)
+    config_file = config_dir / "rclone.conf"
+    config_file.write_text(_rclone_config())
+    env = os.environ.copy()
+    env["RCLONE_CONFIG"] = str(config_file)
+    return subprocess.run(
+        ["rclone", *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+def _check_env() -> None:
+    missing = [k for k in ("B2_APPLICATION_KEY_ID", "B2_APPLICATION_KEY", "VAST_AI_API_KEY")
+               if not os.environ.get(k)]
+    if missing:
+        print(f"error: missing env vars: {', '.join(missing)}", file=sys.stderr)
+        sys.exit(1)
+    if not BUCKET.startswith("rullur-"):
+        print(f"error: B2_BUCKET must start with 'rullur-' (got '{BUCKET}')", file=sys.stderr)
+        sys.exit(1)
+
+
+def _vast_headers() -> dict[str, str]:
+    return {"Authorization": f"Bearer {os.environ['VAST_AI_API_KEY']}"}
+
+
+def find_gpu_offer(tier: str, max_dph: float) -> dict | None:
+    """Pick the cheapest verified offer matching the tier."""
+    f = TIER_FILTERS[tier]
+    query = {
+        "verified": {"eq": True},
+        "external": {"eq": False},
+        "rentable": {"eq": True},
+        "dph_total": {"lte": max_dph},
+        "disk_space": {"gte": 200},
+        "gpu_ram": {"gte": f["min_gpu_ram_mb"]},
+        "cuda_max_good": {"gte": 12.1},
+        "compute_cap": {"gte": f["min_compute_cap"]},
+        "gpu_name": {"eq": f["gpu_name_re"]},
+        "order": [["dph_total", "asc"]],
+        "type": "ask",
+    }
+    resp = requests.get(
+        f"{VAST_API_URL}/bundles/",
+        headers=_vast_headers(),
+        params={"q": json.dumps(query)},
+        timeout=30,
+    )
+    resp.raise_for_status()
+    offers = resp.json().get("offers", [])
+    return offers[0] if offers else None
+
+
+def create_instance(offer: dict, label: str, onstart_b64: str) -> int | None:
+    payload = {
+        "client_id": "me",
+        "image": "pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel",
+        "disk": 200,
+        "label": label,
+        "env": {
+            "B2_APPLICATION_KEY_ID": KEY_ID,
+            "B2_APPLICATION_KEY": APP_KEY,
+            "B2_BUCKET": BUCKET,
+        },
+        "onstart": f"echo '{onstart_b64}' | base64 -d > /onstart.sh && bash /onstart.sh",
+        "runtype": "ssh",
+    }
+    resp = requests.put(
+        f"{VAST_API_URL}/asks/{offer['id']}/",
+        headers=_vast_headers(),
+        json=payload,
+        timeout=30,
+    )
+    if resp.status_code != 200:
+        _log("create_fail", status=resp.status_code, body=resp.text[:400])
+        return None
+    data = resp.json()
+    if not data.get("success"):
+        _log("create_fail_api", body=data)
+        return None
+    iid = data.get("new_contract")
+    _log("instance_created", instance_id=iid, dph=offer.get("dph_total"), gpu=offer.get("gpu_name"))
+    return iid
+
+
+def destroy_instance(iid: int) -> bool:
+    resp = requests.delete(
+        f"{VAST_API_URL}/instances/{iid}/", headers=_vast_headers(), timeout=30,
+    )
+    ok = resp.status_code == 200
+    _log("destroy", instance_id=iid, ok=ok, status=resp.status_code)
+    return ok
+
+
+def poll_marker(marker_remote: str, timeout_min: int) -> str | None:
+    deadline = time.time() + timeout_min * 60
+    tmp = Path("/tmp/runcell_marker.txt")
+    tmp.parent.mkdir(parents=True, exist_ok=True)
+    last_log = 0.0
+    while time.time() < deadline:
+        rc = _rclone("copyto", marker_remote, str(tmp), timeout=60)
+        if rc.returncode == 0 and tmp.exists():
+            return tmp.read_text().strip()
+        now = time.time()
+        if now - last_log > 60:
+            _log("poll_marker_waiting", remote=marker_remote, remaining_s=int(deadline - now))
+            last_log = now
+        time.sleep(30)
+    return None
+
+
+def append_ledger(iid: int, cost: float, run_id: str, cell_id: str) -> None:
+    rec = {
+        "ts": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "instance_id": iid,
+        "cost_usd": cost,
+        "reason": "cell",
+        "run_id": run_id,
+        "cell_id": cell_id,
+    }
+    with LEDGER_PATH.open("a") as f:
+        f.write(json.dumps(rec) + "\n")
+
+
+def build_onstart(*, run_id: str, cell_id: str, hf_name: str, gpu_tier: str,
+                  engines: str, marker_key: str) -> str:
+    safe_model = hf_name.replace("/", "--")
+    return f"""#!/usr/bin/env bash
+set -euxo pipefail
+exec > >(tee -a /var/log/rullur_cell.log) 2>&1
+echo "=== rullur cell run $(date -u +%FT%TZ) cell={cell_id} ==="
+
+# --- Tools we need ---
+apt-get update -y
+apt-get install -y --no-install-recommends \\
+    curl ca-certificates git unzip jq lsof psmisc procps
+curl -sfL https://rclone.org/install.sh | bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+
+# --- Rclone config ---
+mkdir -p ~/.config/rclone
+cat > ~/.config/rclone/rclone.conf <<EOF
+[b2]
+type = b2
+account = ${{B2_APPLICATION_KEY_ID}}
+key = ${{B2_APPLICATION_KEY}}
+hard_delete = true
+EOF
+
+# --- Background log streamer (push to B2 every 30s for live diagnostics) ---
+(
+  while true; do
+    sleep 30
+    rclone copyto /var/log/rullur_cell.log \\
+      "b2:${{B2_BUCKET}}/cells/{run_id}/{cell_id}/onstart.log" --checksum 2>/dev/null || true
+  done
+) &
+LOG_SYNC_PID=$!
+trap "kill ${{LOG_SYNC_PID}} 2>/dev/null || true" EXIT
+
+# --- Pull artifacts from B2 ---
+cd /root
+mkdir -p snapshots models benchmark-corpus scripts
+
+echo "=== pulling snapshots/ ==="
+rclone copy "b2:${{B2_BUCKET}}/snapshots/" /root/snapshots/ \\
+    --include "*.tar.gz" --include "versions.json" --transfers 4 --checksum
+
+echo "=== pulling models/{safe_model}.tar.gz ==="
+rclone copyto "b2:${{B2_BUCKET}}/models/{safe_model}.tar.gz" \\
+    /root/models/{safe_model}.tar.gz --checksum
+
+echo "=== pulling benchmark-corpus/ ==="
+rclone copy "b2:${{B2_BUCKET}}/benchmark-corpus/" /root/benchmark-corpus/ --checksum
+
+# --- Pull rullur source for scripts/vast_test_payload.sh + gpu_sampler.py etc ---
+SRC_REMOTE=$(rclone lsf "b2:${{B2_BUCKET}}/snapshots-src/" 2>/dev/null \\
+    | sort -r | head -1)
+if [[ -z "$SRC_REMOTE" ]]; then
+    echo "FAIL: no source tarball found in snapshots-src/"; exit 1
+fi
+echo "=== pulling source $SRC_REMOTE ==="
+rclone copyto "b2:${{B2_BUCKET}}/snapshots-src/$SRC_REMOTE" /root/rullur-src.tar.gz --checksum
+mkdir -p /root/rullur-src && tar -xzf /root/rullur-src.tar.gz -C /root/rullur-src
+
+# --- Stage on instance: vast_test_payload expects ./rullur, ./venvs, ./models/{model}, ./benchmark-corpus, ./scripts/* ---
+echo "=== extracting snapshots ==="
+for tar in /root/snapshots/*.tar.gz; do
+    echo "  extract $(basename $tar)"
+    tar -xzf "$tar" -C /root
+done
+
+echo "=== extracting model {safe_model} ==="
+mkdir -p /root/models
+tar -xzf /root/models/{safe_model}.tar.gz -C /root/models
+rm -f /root/models/{safe_model}.tar.gz
+
+# Copy scripts from source so vast_test_payload.sh can find sibling scripts.
+cp -r /root/rullur-src/scripts/* /root/scripts/
+
+# Verify the binary
+if [[ ! -x /root/rullur ]]; then
+    echo "FAIL: /root/rullur not found after snapshot extraction"; ls -la /root | head -20; exit 1
+fi
+ls -la /root/rullur /root/venvs 2>&1 | head -10
+
+# --- Run the payload ---
+cd /root
+export RUN_ID="{run_id}"
+export GPU_TIER="{gpu_tier}"
+export MODELS="{hf_name}"
+export DESTROY_ON_EXIT=0
+# vast_test_payload runs all 4 engines by default; SKIP_ENGINES lists which to skip.
+# Here we only ship `vllm` venv, so skip the others.
+export SKIP_ENGINES="{hf_name}:sglang {hf_name}:max"
+chmod +x scripts/vast_test_payload.sh
+
+set +e
+bash scripts/vast_test_payload.sh
+RC=$?
+set -e
+
+# --- Final marker upload ---
+if [[ $RC -eq 0 ]]; then
+    RESULT="SUCCESS cell={cell_id} rc=$RC engines='{engines}' host=$(hostname)"
+else
+    RESULT="FAIL cell={cell_id} rc=$RC host=$(hostname)"
+fi
+echo "$RESULT" > /tmp/result.txt
+rclone copyto /var/log/rullur_cell.log "b2:${{B2_BUCKET}}/cells/{run_id}/{cell_id}/onstart.log" --checksum || true
+rclone copyto /tmp/result.txt "b2:${{B2_BUCKET}}/{marker_key}" --checksum
+echo "marker uploaded to {marker_key}"
+"""
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="One-shot vast.ai cell driver")
+    ap.add_argument("--cell-id", required=True, help="e.g. tinyllama-1.1b:rullur:4090")
+    ap.add_argument("--hf-name", required=True, help="HF model id (e.g. TinyLlama/TinyLlama-1.1B-Chat-v1.0)")
+    ap.add_argument("--tier", required=True, choices=list(TIER_FILTERS), help="GPU tier")
+    ap.add_argument("--engines", default="rullur vllm", help="space-separated engines to actually benchmark (informational)")
+    ap.add_argument("--run-id", default=None, help="defaults to YYYYMMDD-HHMMSS-cell")
+    ap.add_argument("--max-dph", type=float, default=0.80, help="max $/hr")
+    ap.add_argument("--hard-cap-usd", type=float, default=5.00, help="hard $ ceiling")
+    ap.add_argument("--wallclock-min", type=int, default=90, help="payload wallclock cap (min)")
+    ap.add_argument("--poll-min", type=int, default=120, help="how long the driver polls (min)")
+    args = ap.parse_args()
+
+    _check_env()
+    run_id = args.run_id or f"{dt.datetime.now(dt.timezone.utc).strftime('%Y%m%d-%H%M%S')}-cell"
+    label = f"rullur:{run_id}"
+    marker_key = f"cells/{run_id}/{args.cell_id}/result.txt"
+    marker_remote = f"b2:{BUCKET}/{marker_key}"
+
+    onstart = build_onstart(
+        run_id=run_id,
+        cell_id=args.cell_id,
+        hf_name=args.hf_name,
+        gpu_tier=args.tier,
+        engines=args.engines,
+        marker_key=marker_key,
+    )
+    onstart_b64 = base64.b64encode(onstart.encode()).decode()
+
+    offer = find_gpu_offer(args.tier, args.max_dph)
+    if offer is None:
+        _log("no_offer", tier=args.tier, max_dph=args.max_dph)
+        print(f"error: no {args.tier} offers <= ${args.max_dph}/hr", file=sys.stderr)
+        return 1
+    dph = float(offer.get("dph_total", 0.0))
+    projected = dph * (args.wallclock_min / 60.0)
+    if projected > args.hard_cap_usd:
+        _log("hard_cap_would_breach", projected=projected, cap=args.hard_cap_usd)
+        return 1
+    _log("offer_selected",
+         offer_id=offer["id"], gpu=offer.get("gpu_name"),
+         gpu_ram=offer.get("gpu_ram"), dph=dph, projected_max_cost_usd=projected)
+
+    iid = create_instance(offer, label, onstart_b64)
+    if iid is None:
+        return 1
+
+    start = time.time()
+    try:
+        result = poll_marker(marker_remote, args.poll_min)
+        if result is None:
+            _log("poll_timeout", minutes=args.poll_min)
+            return 1
+        _log("marker_received", body=result)
+        if not result.startswith("SUCCESS"):
+            log_local = Path(f"/tmp/cell-{run_id}-{args.cell_id.replace(':', '-')}.log")
+            _rclone("copyto", f"b2:{BUCKET}/cells/{run_id}/{args.cell_id}/onstart.log",
+                    str(log_local), timeout=60)
+            if log_local.exists():
+                tail = "\n".join(log_local.read_text(errors="replace").splitlines()[-120:])
+                print(f"\n--- last 120 lines of cell onstart.log ---\n{tail}\n--- end ---\n",
+                      flush=True)
+            return 1
+        return 0
+    finally:
+        destroy_instance(iid)
+        elapsed_h = (time.time() - start) / 3600.0
+        cost = dph * elapsed_h
+        append_ledger(iid, cost, run_id, args.cell_id)
+        _log("billed", instance_id=iid, cost_usd=cost)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
