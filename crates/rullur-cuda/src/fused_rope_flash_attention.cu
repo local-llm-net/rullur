@@ -17,7 +17,11 @@
 #define MAX_THREADS_PER_BLOCK 1024
 
 #define BLOCK_M 64
-#define BLOCK_N 64
+// BLOCK_N reduced from 64 to 32 — same reasoning as flash_attention_v2.cu:
+// 4 __shared__ arrays (Q,K,V,scores) sum to 112 KB at BLOCK_N=64 / HEAD_DIM=128,
+// which exceeds sm_86/sm_89's 100 KB cap. BLOCK_N=32 brings the total to
+// 72 KB and lets RTX 30xx/40xx, L40/L40S accept the kernel.
+#define BLOCK_N 32
 // BLOCK_HEADDIM is now a template parameter to support both 64 and 128
 
 __device__ inline void apply_rope_pair(
