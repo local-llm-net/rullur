@@ -308,6 +308,8 @@ if [[ $RC -eq 0 ]]; then
 else
   echo "FAIL rc=$RC sha={sha} host=$(hostname)" > /tmp/result.txt
 fi
+# Always ship the log too, so we can diagnose failures without re-renting blind.
+rclone copyto /var/log/rullur_builder.log "b2:${{B2_BUCKET}}/builder/{run_id}/onstart.log" --checksum || true
 rclone copyto /tmp/result.txt b2:${{B2_BUCKET}}/{marker_key} --checksum
 echo "marker uploaded to {marker_key}"
 """
@@ -340,7 +342,18 @@ echo "marker uploaded to {marker_key}"
             _log("poll_timeout", minutes=args.poll_min)
             return 1
         _log("marker_received", body=result)
-        return 0 if result.startswith("SUCCESS") else 1
+        if not result.startswith("SUCCESS"):
+            # Pull the instance log so we don't have to re-rent to diagnose.
+            log_local = Path(f"/tmp/builder-{run_id}.log")
+            _rclone("copyto", f"b2:{BUCKET}/builder/{run_id}/onstart.log", str(log_local), timeout=60)
+            if log_local.exists():
+                tail = "\n".join(log_local.read_text(errors="replace").splitlines()[-120:])
+                print(f"\n--- last 120 lines of builder onstart.log ({log_local}) ---\n{tail}\n--- end log ---\n", flush=True)
+                _log("fail_log_saved", path=str(log_local))
+            else:
+                _log("fail_log_missing", expected=f"b2:{BUCKET}/builder/{run_id}/onstart.log")
+            return 1
+        return 0
     finally:
         destroy_instance(iid)
         elapsed_h = (time.time() - start_ts) / 3600.0
