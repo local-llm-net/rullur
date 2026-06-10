@@ -7,8 +7,8 @@ use crate::CudaBackend;
 use crate::{CudaError, CudaResult};
 use std::os::raw::c_int;
 
+// Symbols ship in the combined `rullur_cuda_kernels` static lib (build.rs:203).
 #[cfg(feature = "cuda")]
-#[link(name = "cuda_kernels", kind = "static")]
 extern "C" {
     fn launch_gptq_dequantize_int4(
         output: *mut f32,

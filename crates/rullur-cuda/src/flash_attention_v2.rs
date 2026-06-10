@@ -13,8 +13,8 @@ use rullur_core::DataType;
 #[cfg(feature = "cuda")]
 use std::ptr;
 
+// Symbols ship in the combined `rullur_cuda_kernels` static lib (build.rs:203).
 #[cfg(feature = "cuda")]
-#[link(name = "flash_attention_v2", kind = "static")]
 extern "C" {
     fn flash_attention_v2_forward(
         Q: *const f32,

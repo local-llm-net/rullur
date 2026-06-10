@@ -3,8 +3,10 @@
 use crate::{check_cuda_error, CudaBuffer, CudaResult};
 use std::ptr;
 
+// Symbols ship in the combined `rullur_cuda_kernels` static lib that
+// build.rs already declares (see build.rs:203). No per-file #[link]
+// attribute — those expect standalone libawq_kernels.a etc that don't exist.
 #[cfg(feature = "cuda")]
-#[link(name = "awq_kernels", kind = "static")]
 extern "C" {
     fn awq_dequantize_int4_cuda(
         qweight: *const u8,

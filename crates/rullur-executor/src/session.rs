@@ -95,7 +95,7 @@ impl InferenceSession {
     ///
     /// # Arguments
     /// * `batch_size` - Number of sequences in the current batch (used for key generation)
-    pub fn run_with_graph(&self, _batch_size: usize) -> Result<()> {
+    pub fn run_with_graph(&self, batch_size: usize) -> Result<()> {
         #[cfg(feature = "cuda")]
         {
             use rullur_core::BackendType;

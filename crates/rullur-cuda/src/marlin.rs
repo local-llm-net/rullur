@@ -19,8 +19,8 @@ use crate::{CudaBuffer, CudaResult, check_cuda_error};
 use std::ffi::c_void;
 use std::ptr;
 
+// Symbols ship in the combined `rullur_cuda_kernels` static lib (build.rs:203).
 #[cfg(feature = "cuda")]
-#[link(name = "marlin", kind = "static")]
 extern "C" {
     pub fn marlin_gemm(
         a: *const f32,

@@ -12,8 +12,8 @@ use crate::{check_cuda_error, CudaBuffer, CudaError, CudaResult};
 #[cfg(feature = "cuda")]
 use std::ptr;
 
+// Symbols ship in the combined `rullur_cuda_kernels` static lib (build.rs:203).
 #[cfg(feature = "cuda")]
-#[link(name = "tensor_cores", kind = "static")]
 extern "C" {
     fn tensor_core_gemm_fp16(
         A: *const std::ffi::c_void,
