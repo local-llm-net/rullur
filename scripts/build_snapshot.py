@@ -294,6 +294,18 @@ key = ${{B2_APPLICATION_KEY}}
 hard_delete = true
 EOF
 
+# --- Background log-sync — push the running log to B2 every 30 s so the
+#     driver can pull and read it at any time, even if the script hangs.
+(
+  while true; do
+    sleep 30
+    rclone copyto /var/log/rullur_builder.log \\
+      "b2:${{B2_BUCKET}}/builder/{run_id}/onstart.log" --checksum 2>/dev/null || true
+  done
+) &
+LOG_SYNC_PID=$!
+trap "kill ${{LOG_SYNC_PID}} 2>/dev/null || true" EXIT
+
 # --- Pull source ---
 cd /root
 rclone copyto b2:${{B2_BUCKET}}/{remote_src} /root/rullur-src.tar.gz --checksum
