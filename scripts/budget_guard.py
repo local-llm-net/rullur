@@ -146,7 +146,7 @@ def _spend_in_last_24h() -> float:
     """
     if not LEDGER_PATH.exists():
         return 0.0
-    cutoff = dt.datetime.utcnow() - dt.timedelta(hours=24)
+    cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=24)
     total = 0.0
     with open(LEDGER_PATH) as fp:
         for line in fp:
@@ -155,7 +155,10 @@ def _spend_in_last_24h() -> float:
                 continue
             try:
                 entry = json.loads(line)
-                ts = dt.datetime.fromisoformat(entry["ts"].rstrip("Z"))
+                raw_ts = entry["ts"].replace("Z", "+00:00")
+                ts = dt.datetime.fromisoformat(raw_ts)
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=dt.timezone.utc)
                 if ts >= cutoff:
                     total += float(entry.get("cost_usd", 0.0))
             except (json.JSONDecodeError, KeyError, ValueError):
