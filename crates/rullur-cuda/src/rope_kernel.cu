@@ -201,70 +201,11 @@ __global__ void precompute_rope_cache_bf16(
     sin_cache[idx] = __float2bfloat16(sinf(theta));
 }
 
-/**
- * Multi-Query Attention optimized RoPE
- *
- * For MQA, keys are shared across heads, so we only need to
- * apply RoPE once per key instead of once per head.
- */
-__global__ void rope_mqa_forward_fp32(
-    const float* __restrict__ query,    // [batch, seq_len, num_heads, head_dim]
-    const float* __restrict__ key,      // [batch, seq_len, head_dim] (shared)
-    float* __restrict__ query_out,
-    float* __restrict__ key_out,
-    const float* __restrict__ cos_cache,
-    const float* __restrict__ sin_cache,
-    const int batch_size,
-    const int seq_len,
-    const int num_heads,
-    const int head_dim
-) {
-    // Apply RoPE to queries (per head)
-    if (blockIdx.w == 0) {
-        // Query processing
-        const int batch_idx = blockIdx.z;
-        const int seq_idx = blockIdx.y;
-        const int head_idx = blockIdx.x;
-        const int dim_pair = threadIdx.x;
-
-        if (dim_pair >= head_dim / 2) return;
-
-        const int base_idx = ((batch_idx * seq_len + seq_idx) * num_heads + head_idx) * head_dim;
-        const int idx0 = base_idx + dim_pair * 2;
-        const int idx1 = idx0 + 1;
-
-        const float x0 = query[idx0];
-        const float x1 = query[idx1];
-
-        const int cache_idx = seq_idx * (head_dim / 2) + dim_pair;
-        const float cos_val = cos_cache[cache_idx];
-        const float sin_val = sin_cache[cache_idx];
-
-        query_out[idx0] = x0 * cos_val - x1 * sin_val;
-        query_out[idx1] = x0 * sin_val + x1 * cos_val;
-    } else {
-        // Key processing (shared across heads)
-        const int batch_idx = blockIdx.z;
-        const int seq_idx = blockIdx.y;
-        const int dim_pair = threadIdx.x;
-
-        if (dim_pair >= head_dim / 2) return;
-
-        const int base_idx = (batch_idx * seq_len + seq_idx) * head_dim;
-        const int idx0 = base_idx + dim_pair * 2;
-        const int idx1 = idx0 + 1;
-
-        const float x0 = key[idx0];
-        const float x1 = key[idx1];
-
-        const int cache_idx = seq_idx * (head_dim / 2) + dim_pair;
-        const float cos_val = cos_cache[cache_idx];
-        const float sin_val = sin_cache[cache_idx];
-
-        key_out[idx0] = x0 * cos_val - x1 * sin_val;
-        key_out[idx1] = x0 * sin_val + x1 * cos_val;
-    }
-}
+// rope_mqa_forward_fp32 stub removed: it indexed `blockIdx.w` (CUDA's
+// blockIdx is uint3 — there is no .w field, hard compile error), had no
+// launcher in this TU, and no callers anywhere in the workspace. The
+// MQA case is currently served by rope_forward_fp32 with the standard
+// 3D grid.
 
 // ============================================================================
 // C API for Rust FFI
