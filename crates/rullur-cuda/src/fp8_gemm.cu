@@ -78,7 +78,9 @@ int fp8_gemm_cublaslt(
     cublasDataType_t a_dtype = static_cast<cublasDataType_t>(a_type);
     cublasDataType_t b_dtype = static_cast<cublasDataType_t>(b_type);
     cublasDataType_t c_dtype = static_cast<cublasDataType_t>(c_type);
-    cublasDataType_t compute_dtype = CUBLAS_COMPUTE_32F;
+    // The matmul *compute* type is a different enum from the per-tensor data
+    // type — cublasLtMatmulDescCreate expects cublasComputeType_t for arg 2.
+    cublasComputeType_t compute_dtype = CUBLAS_COMPUTE_32F;
 
     CUBLAS_CHECK(cublasLtMatmulDescCreate(&matmulDesc, compute_dtype, CUDA_R_32F));
     CUBLAS_CHECK(cublasLtMatmulDescSetAttribute(
@@ -98,6 +100,9 @@ int fp8_gemm_cublaslt(
     CUBLAS_CHECK(cublasLtMatrixLayoutCreate(&Bdesc, b_dtype, k, m, ldb));
     CUBLAS_CHECK(cublasLtMatrixLayoutCreate(&Cdesc, c_dtype, n, m, ldc));
 
+    // cublasLtMatmul signature: ..., algo, workspace, workspaceSizeInBytes, stream
+    // (16 args total). The previous call had 15 and was passing `stream`
+    // where `workspaceSizeInBytes` (size_t) was expected.
     cublasStatus_t status = cublasLtMatmul(
         handle,
         matmulDesc,
@@ -107,9 +112,10 @@ int fp8_gemm_cublaslt(
         &beta,
         c, Cdesc,
         c, Cdesc,
-        nullptr,
-        0,
-        stream
+        nullptr,        // algo
+        nullptr,        // workspace
+        0,              // workspaceSizeInBytes
+        stream          // stream
     );
 
     cublasLtMatrixLayoutDestroy(Adesc);
