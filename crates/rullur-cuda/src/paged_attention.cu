@@ -727,22 +727,27 @@ __global__ void paged_attention_v2_split_kv_reduce_kernel(
 
     if (d >= HEAD_DIM) return;
 
+    // num_heads is not passed in; it equals gridDim.y because the launcher
+    // does `dim3 reduce_grid(batch_size, num_heads)`. Use that directly so
+    // the index math matches the writer-side kernel that DID receive num_heads.
+    const int num_heads_grid = gridDim.y;
+
     float global_max = -INFINITY;
     for (int s = 0; s < num_splits; ++s) {
-        const int idx = ((batch_idx * num_heads + head_idx) * num_splits + s);
+        const int idx = ((batch_idx * num_heads_grid + head_idx) * num_splits + s);
         global_max = fmaxf(global_max, partial_max[idx]);
     }
 
     float global_sum = 0.0f;
     float global_out = 0.0f;
     for (int s = 0; s < num_splits; ++s) {
-        const int idx = ((batch_idx * num_heads + head_idx) * num_splits + s);
+        const int idx = ((batch_idx * num_heads_grid + head_idx) * num_splits + s);
         float corr = expf(partial_max[idx] - global_max);
         global_sum += partial_sum[idx] * corr;
         global_out += partial_out[idx * HEAD_DIM + d] * corr;
     }
 
-    const int out_offset = (batch_idx * num_heads + head_idx) * HEAD_DIM + d;
+    const int out_offset = (batch_idx * num_heads_grid + head_idx) * HEAD_DIM + d;
     output[out_offset] = VecType<T>::from_float(global_out / global_sum);
 }
 
