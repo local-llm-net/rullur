@@ -61,31 +61,37 @@ phase2() {
     local venv_base="${SNAPSHOT_DIR}/venvs"
     mkdir -p "${venv_base}"
 
-    # vLLM
-    echo "Creating vLLM venv..."
-    uv venv "${venv_base}/vllm"
-    uv pip install --python "${venv_base}/vllm/bin/python" vllm
-    local vllm_ver
-    vllm_ver=$(uv run --python "${venv_base}/vllm/bin/python" -c "import vllm; print(vllm.__version__)" 2>/dev/null || echo "unknown")
-    tar czf "${SNAPSHOT_DIR}/uv-venv-vllm-latest.tar.gz" -C "${venv_base}" vllm
+    # ENGINES_FILTER controls which inference-engine venvs to build.
+    # Default to all four if unset. Set to e.g. "vllm" for a minimal first
+    # builder so we don't burn ~10GB of sglang+max wheels we won't use yet.
+    local engines="${ENGINES_FILTER:-vllm sglang max}"
+    local vllm_ver="not_built" sglang_ver="not_built" max_ver="not_built"
 
-    # SGLang
-    echo "Creating SGLang venv..."
-    uv venv "${venv_base}/sglang"
-    uv pip install --python "${venv_base}/sglang/bin/python" sglang[all]
-    local sglang_ver
-    sglang_ver=$(uv run --python "${venv_base}/sglang/bin/python" -c "import sglang; print(sglang.__version__)" 2>/dev/null || echo "unknown")
-    tar czf "${SNAPSHOT_DIR}/uv-venv-sglang-latest.tar.gz" -C "${venv_base}" sglang
+    if [[ " ${engines} " == *" vllm "* ]]; then
+        echo "Creating vLLM venv..."
+        uv venv "${venv_base}/vllm"
+        uv pip install --python "${venv_base}/vllm/bin/python" vllm
+        vllm_ver=$(uv run --python "${venv_base}/vllm/bin/python" -c "import vllm; print(vllm.__version__)" 2>/dev/null || echo "unknown")
+        tar czf "${SNAPSHOT_DIR}/uv-venv-vllm-latest.tar.gz" -C "${venv_base}" vllm
+    fi
 
-    # MAX (Modular Magic)
-    echo "Creating MAX venv..."
-    uv venv "${venv_base}/max"
-    uv pip install --python "${venv_base}/max/bin/python" modularmagic
-    local max_ver
-    max_ver=$(uv run --python "${venv_base}/max/bin/python" -c "import modularmagic; print(modularmagic.__version__)" 2>/dev/null || echo "unknown")
-    tar czf "${SNAPSHOT_DIR}/uv-venv-max-latest.tar.gz" -C "${venv_base}" max
+    if [[ " ${engines} " == *" sglang "* ]]; then
+        echo "Creating SGLang venv..."
+        uv venv "${venv_base}/sglang"
+        uv pip install --python "${venv_base}/sglang/bin/python" sglang[all]
+        sglang_ver=$(uv run --python "${venv_base}/sglang/bin/python" -c "import sglang; print(sglang.__version__)" 2>/dev/null || echo "unknown")
+        tar czf "${SNAPSHOT_DIR}/uv-venv-sglang-latest.tar.gz" -C "${venv_base}" sglang
+    fi
 
-    # Bench tools (shared evaluation deps)
+    if [[ " ${engines} " == *" max "* ]]; then
+        echo "Creating MAX venv..."
+        uv venv "${venv_base}/max"
+        uv pip install --python "${venv_base}/max/bin/python" modularmagic
+        max_ver=$(uv run --python "${venv_base}/max/bin/python" -c "import modularmagic; print(modularmagic.__version__)" 2>/dev/null || echo "unknown")
+        tar czf "${SNAPSHOT_DIR}/uv-venv-max-latest.tar.gz" -C "${venv_base}" max
+    fi
+
+    # Bench tools (shared evaluation deps) — always built; cheap.
     echo "Creating bench tools venv..."
     uv venv "${venv_base}/bench"
     uv pip install --python "${venv_base}/bench/bin/python" \
@@ -93,17 +99,17 @@ phase2() {
         requests aiohttp tqdm
     tar czf "${SNAPSHOT_DIR}/uv-venv-bench-latest.tar.gz" -C "${venv_base}" bench
 
-    # Write version manifest into snapshot dir
     cat > "${SNAPSHOT_DIR}/versions.json" <<EOF
 {
   "rullur_sha": "${GIT_SHA}",
   "vllm_version": "${vllm_ver}",
   "sglang_version": "${sglang_ver}",
   "max_version": "${max_ver}",
+  "engines_built": "${engines}",
   "build_timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
 EOF
-    echo "Venv snapshots built."
+    echo "Venv snapshots built (engines: ${engines})."
 }
 
 # ---------------------------------------------------------------------------
@@ -115,32 +121,45 @@ phase3() {
         uv pip install --system huggingface-hub
     fi
 
-    # Small models (RTX 4090 tier)
-    download_model "HuggingFaceTB/SmolLM2-135M-Instruct"
-    download_model "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
-    download_model "microsoft/Phi-3-mini-4k-instruct"
-    download_model "microsoft/Phi-4-mini-instruct"
-    download_model "google/gemma-2-2b-it"
-    download_model "ibm-granite/granite-3.1-2b-instruct"
-    download_model "state-spaces/mamba-2.8b"
-    download_model "bigcode/starcoder2-3b"
-    download_model "openai/whisper-base"
+    # MODELS_FILTER, if set, is a space-separated list of HF model names to
+    # download. Otherwise the full default set below runs. Used to scope a
+    # first builder run to just the tier-1 4090 models.
+    local default_models=(
+        # Small (RTX 4090 tier)
+        "HuggingFaceTB/SmolLM2-135M-Instruct"
+        "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
+        "microsoft/Phi-3-mini-4k-instruct"
+        "microsoft/Phi-4-mini-instruct"
+        "google/gemma-2-2b-it"
+        "ibm-granite/granite-3.1-2b-instruct"
+        "state-spaces/mamba-2.8b"
+        "bigcode/starcoder2-3b"
+        "openai/whisper-base"
+        # Medium (A100 tier)
+        "meta-llama/Llama-3.1-8B-Instruct"
+        "mistralai/Mistral-7B-Instruct-v0.3"
+        "Qwen/Qwen2.5-7B-Instruct"
+        "deepseek-ai/DeepSeek-V2-Lite"
+        "tiiuae/falcon-7b-instruct"
+        "EleutherAI/gpt-j-6b"
+        "liuhaotian/llava-v1.5-7b"
+        # Large (H100 4-bit tier)
+        "mistralai/Mixtral-8x7B-Instruct-v0.1"
+        "databricks/dbrx-instruct"
+        "CohereForAI/c4ai-command-r-08-2024"
+    )
+    local to_download
+    if [[ -n "${MODELS_FILTER:-}" ]]; then
+        read -r -a to_download <<<"${MODELS_FILTER}"
+    else
+        to_download=("${default_models[@]}")
+    fi
 
-    # Medium models (A100 tier)
-    download_model "meta-llama/Llama-3.1-8B-Instruct"
-    download_model "mistralai/Mistral-7B-Instruct-v0.3"
-    download_model "Qwen/Qwen2.5-7B-Instruct"
-    download_model "deepseek-ai/DeepSeek-V2-Lite"
-    download_model "tiiuae/falcon-7b-instruct"
-    download_model "EleutherAI/gpt-j-6b"
-    download_model "liuhaotian/llava-v1.5-7b"
+    for model_id in "${to_download[@]}"; do
+        download_model "${model_id}" || echo "  [warn] ${model_id} failed; continuing"
+    done
 
-    # Large models (H100 4-bit tier)
-    download_model "mistralai/Mixtral-8x7B-Instruct-v0.1"
-    download_model "databricks/dbrx-instruct"
-    download_model "CohereForAI/c4ai-command-r-08-2024"
-
-    echo "Model downloads complete."
+    echo "Model downloads complete (${#to_download[@]} attempted)."
 }
 
 download_model() {
