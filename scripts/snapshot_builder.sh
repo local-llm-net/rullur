@@ -180,15 +180,23 @@ download_model() {
     # `hf download`. The new CLI also drops `--local-dir-use-symlinks` (it
     # always copies). Pick the right command and flags for whichever is
     # available on the instance.
+    # Critical: do NOT pass --token when HF_TOKEN is empty. The hub CLI
+    # then sets `Authorization: Bearer ` (with a trailing space, no token)
+    # and httpx hard-errors with `LocalProtocolError: Illegal header value`,
+    # killing the download silently. For public models we want zero auth.
+    local token_args=()
+    if [[ -n "${HF_TOKEN:-}" ]]; then
+        token_args=(--token "${HF_TOKEN}")
+    fi
     if command -v hf &> /dev/null; then
         hf download "${model_id}" \
             --local-dir "${target}" \
-            --token "${HF_TOKEN:-}"
+            "${token_args[@]}"
     else
         huggingface-cli download "${model_id}" \
             --local-dir "${target}" \
             --local-dir-use-symlinks False \
-            --token "${HF_TOKEN:-}"
+            "${token_args[@]}"
     fi
     # Tar for upload
     local safe_name="${model_id//\//--}"
