@@ -20,7 +20,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-GIT_SHA=$(git -C "${PROJECT_ROOT}" rev-parse --short HEAD)
+# When run inside a `git archive` source tarball (e.g. on a builder instance)
+# there is no .git/ directory. Accept GIT_SHA from env first, then fall back
+# to a live `git rev-parse`, then to "unknown" so the script doesn't abort
+# on `set -e` just because of missing git metadata.
+GIT_SHA="${GIT_SHA:-$(git -C "${PROJECT_ROOT}" rev-parse --short HEAD 2>/dev/null || echo unknown)}"
 SNAPSHOT_DIR="${PROJECT_ROOT}/snapshots"
 MODELS_DIR="${PROJECT_ROOT}/models"
 CORPUS_DIR="${PROJECT_ROOT}/benchmark-corpus"

@@ -160,7 +160,7 @@ def find_builder_offer(max_dph: float, min_gpu_ram_mb: int = 22_000) -> dict | N
     return offers[0]
 
 
-def create_instance(offer: dict, label: str, onstart_b64: str, hf_token: str) -> int | None:
+def create_instance(offer: dict, label: str, onstart_b64: str, hf_token: str, git_sha: str) -> int | None:
     """Create the builder instance with a CUDA-devel image and the onstart blob."""
     payload = {
         "client_id": "me",
@@ -173,6 +173,7 @@ def create_instance(offer: dict, label: str, onstart_b64: str, hf_token: str) ->
             "B2_APPLICATION_KEY": APP_KEY,
             "B2_BUCKET": BUCKET,
             "HF_TOKEN": hf_token,
+            "GIT_SHA": git_sha,
         },
         "onstart": f"echo '{onstart_b64}' | base64 -d > /onstart.sh && bash /onstart.sh",
         "runtype": "ssh",
@@ -328,7 +329,7 @@ echo "marker uploaded to {marker_key}"
          gpu_ram=offer.get("gpu_ram"), dph=dph,
          projected_max_cost_usd=projected_max)
 
-    iid = create_instance(offer, label, onstart_b64, hf_token)
+    iid = create_instance(offer, label, onstart_b64, hf_token, sha)
     if iid is None:
         return 1
 
