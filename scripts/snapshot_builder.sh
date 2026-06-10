@@ -39,7 +39,9 @@ mkdir -p "${SNAPSHOT_DIR}" "${MODELS_DIR}" "${CORPUS_DIR}"
 phase1() {
     echo "--- Phase 1: Build Rullur CUDA release ---"
     cd "${PROJECT_ROOT}"
-    cargo build --release --features cuda
+    # The `rullur` binary lives in `crates/rullur-cli` (`[[bin]] name = "rullur"`);
+    # its `cuda` feature pulls in rullur-api/cuda → rullur-cuda, -executor, -distributed.
+    cargo build --release -p rullur-cli --features cuda
     tar czf "${SNAPSHOT_DIR}/rullur-cuda-release-${GIT_SHA}.tar.gz" \
         -C "${PROJECT_ROOT}/target/release" \
         rullur \
