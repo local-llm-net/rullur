@@ -134,8 +134,14 @@ def upload_source(tarball: Path, sha: str) -> str:
     return remote
 
 
-def find_builder_offer(max_dph: float, min_gpu_ram_mb: int = 22_000) -> dict | None:
-    """Pick the cheapest verified RTX 4090 / L40S with disk + cuda for builds."""
+def find_builder_offer(max_dph: float, min_gpu_ram_mb: int = 12_000) -> dict | None:
+    """Pick the cheapest verified Ampere-or-newer GPU.
+
+    `compute_cap >= 800` excludes Turing (sm_75: 2080 Ti, T4) — the rullur
+    flash-attention kernel requests ~256 KB of shared memory per block,
+    which only exists on sm_80+ (A100 has 164 KB, sm_86/89 have 100 KB,
+    sm_90 has 228 KB; Turing caps at 64 KB and ptxas hard-errors).
+    """
     query = {
         "verified": {"eq": True},
         "external": {"eq": False},
@@ -144,6 +150,7 @@ def find_builder_offer(max_dph: float, min_gpu_ram_mb: int = 22_000) -> dict | N
         "disk_space": {"gte": 150},
         "gpu_ram": {"gte": min_gpu_ram_mb},
         "cuda_max_good": {"gte": 12.1},
+        "compute_cap": {"gte": 800},
         "order": [["dph_total", "asc"]],
         "type": "ask",
     }
