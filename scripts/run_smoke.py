@@ -153,7 +153,13 @@ exec > >(tee -a /var/log/rullur_smoke.log) 2>&1
 echo "=== rullur smoke $(date -u +%FT%TZ) ==="
 
 apt-get update -y
-apt-get install -y --no-install-recommends curl ca-certificates jq lsof psmisc procps python3
+# unzip is critical: the rclone installer downloads a zip and silently
+# fails its post-install step without `unzip`/`7z`/`busybox`. Combined with
+# `set -e` upstream, that killed the entire onstart on every prior smoke
+# attempt (cpu briefly hit ~58% then fell to 0; no log ever streamed
+# because the heartbeat hadn't started yet). build_snapshot.py worked
+# because its apt-get list included unzip already.
+apt-get install -y --no-install-recommends curl ca-certificates unzip jq lsof psmisc procps python3
 curl -sfL https://rclone.org/install.sh | bash
 
 mkdir -p ~/.config/rclone
