@@ -141,12 +141,24 @@ def latest_rullur_tarball() -> str:
     return tarballs[0]
 
 
+def upload_smoke_script_to_b2() -> None:
+    """Push the local smoke_rullur.sh to B2 so the onstart can pull it.
+
+    Inlining as base64 blew past vast.ai's 16 KB onstart-args limit once
+    the config-generator grew. Keeping the script in B2 means the
+    onstart blob stays tiny and we don't have to round-trip a new
+    snapshot-src tarball every time we tweak the script.
+    """
+    src = HERE / "smoke_rullur.sh"
+    remote = f"b2:{BUCKET}/smoke-scripts/smoke_rullur.sh"
+    rc = _rclone("copyto", str(src), remote, "--checksum")
+    if rc.returncode != 0:
+        raise RuntimeError(f"failed to upload smoke_rullur.sh to B2: {rc.stderr}")
+    _log("smoke_script_uploaded", remote=remote)
+
+
 def build_onstart(*, run_id: str, hf_name: str, rullur_tar: str, marker_key: str) -> str:
     safe_model = hf_name.replace("/", "--")
-    # Inline the smoke script so we don't depend on a B2 source tarball that
-    # may not have the latest scripts/smoke_rullur.sh yet.
-    smoke_script = (HERE / "smoke_rullur.sh").read_text()
-    smoke_script_b64 = base64.b64encode(smoke_script.encode()).decode()
     return f"""#!/usr/bin/env bash
 set -euxo pipefail
 exec > >(tee -a /var/log/rullur_smoke.log) 2>&1
@@ -185,8 +197,8 @@ trap "kill $SYNC_PID 2>/dev/null || true" EXIT
 cd /root
 mkdir -p models
 
-echo "=== unpack inlined smoke_rullur.sh ==="
-echo '{smoke_script_b64}' | base64 -d > /root/smoke_rullur.sh
+echo "=== pull smoke_rullur.sh from B2 ==="
+rclone copyto "b2:${{B2_BUCKET}}/smoke-scripts/smoke_rullur.sh" /root/smoke_rullur.sh --checksum
 chmod +x /root/smoke_rullur.sh
 
 echo "=== pull rullur binary ({rullur_tar}, ~7 MB) ==="
@@ -304,6 +316,7 @@ def main() -> int:
     marker_remote = f"b2:{BUCKET}/{marker_key}"
 
     rullur_tar = latest_rullur_tarball()
+    upload_smoke_script_to_b2()
     _log("artifacts_chosen", rullur_tar=rullur_tar)
 
     onstart = build_onstart(run_id=run_id, hf_name=args.hf_name,
