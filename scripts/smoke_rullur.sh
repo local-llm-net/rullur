@@ -33,30 +33,63 @@ echo "MODEL_PATH=${MODEL_PATH}"
 echo "RULLUR_BIN=${RULLUR_BIN}"
 echo "PORT=${PORT}"
 
-# --- Generate a minimal rullur config ---
+# --- Generate a proper rullur ModelConfig TOML ---
+# Schema (from crates/rullur-api/src/model_loader.rs::ModelConfig):
+#   [model]      name, architecture, size, params (optional)
+#   [weights]    path (to safetensors), format, quantization (optional)
+#   [tokenizer]  path
+#   [runtime]    backend, max_batch_size, max_seq_len, use_kv_cache
+#   [server]     host, port, enable_cors, log_level
+#   [generation] default_max_tokens, default_temperature, default_top_p,
+#                default_top_k, stop_token_ids
+WEIGHTS=$(ls "${MODEL_PATH}"/*.safetensors 2>/dev/null | sort | head -1)
+WEIGHTS_FORMAT="safetensors"
+if [[ -z "${WEIGHTS}" ]]; then
+    WEIGHTS=$(ls "${MODEL_PATH}"/*.bin 2>/dev/null | sort | head -1)
+    WEIGHTS_FORMAT="pytorch"
+fi
+TOKENIZER="${MODEL_PATH}/tokenizer.json"
+[[ -f "${TOKENIZER}" ]] || TOKENIZER="${MODEL_PATH}"
+
 CONFIG="/tmp/rullur_smoke.toml"
 cat > "${CONFIG}" <<EOF
-[backend]
-type = "cuda"
+# Auto-generated smoke config for rullur
+
+[model]
+name = "$(basename "${MODEL_PATH}")"
+architecture = "llama"
+size = "custom"
+
+[model.params]
+
+[weights]
+path = "${WEIGHTS}"
+format = "${WEIGHTS_FORMAT}"
+
+[tokenizer]
+path = "${TOKENIZER}"
+
+[runtime]
+backend = "cuda"
+max_batch_size = 4
+max_seq_len = 2048
+use_kv_cache = true
 
 [server]
 host = "0.0.0.0"
 port = ${PORT}
+enable_cors = false
+log_level = "info"
 
-[model]
-path = "${MODEL_PATH}"
+[generation]
+default_max_tokens = 64
+default_temperature = 0.7
+default_top_p = 0.9
+default_top_k = 50
+stop_token_ids = [2]
 EOF
 echo "wrote ${CONFIG}:"
 cat "${CONFIG}"
-
-# Fall back to generate_model_config.py if the inline toml doesn't satisfy
-# rullur's schema (it's been changing); use whichever loads.
-if [[ -f /root/scripts/generate_model_config.py ]]; then
-    /root/scripts/generate_model_config.py \
-        --model-path "${MODEL_PATH}" \
-        --backend cuda --port "${PORT}" \
-        --output "${CONFIG}" 2>/dev/null || true
-fi
 
 # --- Start the server ---
 echo "starting rullur server..."
