@@ -109,33 +109,38 @@ def find_gpu_offer(tier: str, max_dph: float, skip: set[int]) -> dict | None:
 
 
 def latest_rullur_tarball() -> str:
-    """Find the most recently built rullur binary tarball in B2."""
-    rc = _rclone("lsf", f"b2:{BUCKET}/snapshots/", "--include", "rullur-cuda-release-*.tar.gz")
-    names = sorted(rc.stdout.strip().splitlines(), reverse=True)
-    if not names:
+    """Find the most recently built rullur binary tarball in B2.
+
+    `rclone lsf --include` filters on the LAST path component (the file
+    basename), not the prefix path — and `lsf` walks recursively by default,
+    so we still get nested dir entries. Use --max-depth 1 + an explicit
+    `.startswith` filter to keep only real top-level tarballs.
+    """
+    rc = _rclone("lsf", f"b2:{BUCKET}/snapshots/", "--max-depth", "1")
+    candidates = [n.strip().rstrip("/") for n in rc.stdout.splitlines() if n.strip()]
+    tarballs = sorted(
+        [n for n in candidates if n.startswith("rullur-cuda-release-") and n.endswith(".tar.gz")],
+        reverse=True,
+    )
+    if not tarballs:
         print("error: no rullur-cuda-release-*.tar.gz in b2 snapshots/", file=sys.stderr)
         sys.exit(1)
-    return names[0]
+    return tarballs[0]
 
 
-def latest_source_tarball() -> str:
-    rc = _rclone("lsf", f"b2:{BUCKET}/snapshots-src/")
-    names = sorted(rc.stdout.strip().splitlines(), reverse=True)
-    if not names:
-        print("error: no source tarball in b2 snapshots-src/", file=sys.stderr)
-        sys.exit(1)
-    return names[0]
-
-
-def build_onstart(*, run_id: str, hf_name: str, rullur_tar: str, src_tar: str, marker_key: str) -> str:
+def build_onstart(*, run_id: str, hf_name: str, rullur_tar: str, marker_key: str) -> str:
     safe_model = hf_name.replace("/", "--")
+    # Inline the smoke script so we don't depend on a B2 source tarball that
+    # may not have the latest scripts/smoke_rullur.sh yet.
+    smoke_script = (HERE / "smoke_rullur.sh").read_text()
+    smoke_script_b64 = base64.b64encode(smoke_script.encode()).decode()
     return f"""#!/usr/bin/env bash
 set -euxo pipefail
 exec > >(tee -a /var/log/rullur_smoke.log) 2>&1
 echo "=== rullur smoke $(date -u +%FT%TZ) ==="
 
 apt-get update -y
-apt-get install -y --no-install-recommends curl ca-certificates jq lsof psmisc procps
+apt-get install -y --no-install-recommends curl ca-certificates jq lsof psmisc procps python3
 curl -sfL https://rclone.org/install.sh | bash
 
 mkdir -p ~/.config/rclone
@@ -159,19 +164,18 @@ SYNC_PID=$!
 trap "kill $SYNC_PID 2>/dev/null || true" EXIT
 
 cd /root
-mkdir -p models scripts
+mkdir -p models
+
+echo "=== unpack inlined smoke_rullur.sh ==="
+echo '{smoke_script_b64}' | base64 -d > /root/smoke_rullur.sh
+chmod +x /root/smoke_rullur.sh
 
 echo "=== pull rullur binary ({rullur_tar}, ~7 MB) ==="
 rclone copyto "b2:${{B2_BUCKET}}/snapshots/{rullur_tar}" /tmp/rullur.tar.gz --checksum
 tar -xzf /tmp/rullur.tar.gz -C /root
 rm -f /tmp/rullur.tar.gz
 test -x /root/rullur || {{ echo "FAIL: no /root/rullur"; ls -la /root; exit 1; }}
-
-echo "=== pull source ({src_tar}, ~2 MB) ==="
-rclone copyto "b2:${{B2_BUCKET}}/snapshots-src/{src_tar}" /tmp/src.tar.gz --checksum
-mkdir -p /tmp/src && tar -xzf /tmp/src.tar.gz -C /tmp/src
-cp -r /tmp/src/scripts/* /root/scripts/
-rm -rf /tmp/src /tmp/src.tar.gz
+file /root/rullur || true
 
 echo "=== pull model {hf_name} (~1.7 GB) ==="
 rclone copyto "b2:${{B2_BUCKET}}/models/{safe_model}.tar.gz" /tmp/model.tar.gz --checksum
@@ -189,10 +193,9 @@ export MODEL_PATH="/root/models/{hf_name}"
 export RULLUR_BIN="/root/rullur"
 export PORT="8000"
 export SMOKE_LOG_DIR="/root/smoke_results"
-chmod +x /root/scripts/smoke_rullur.sh
 
 set +e
-bash /root/scripts/smoke_rullur.sh
+bash /root/smoke_rullur.sh
 RC=$?
 set -e
 
@@ -274,12 +277,10 @@ def main() -> int:
     marker_remote = f"b2:{BUCKET}/{marker_key}"
 
     rullur_tar = latest_rullur_tarball()
-    src_tar = latest_source_tarball()
-    _log("artifacts_chosen", rullur_tar=rullur_tar, src_tar=src_tar)
+    _log("artifacts_chosen", rullur_tar=rullur_tar)
 
     onstart = build_onstart(run_id=run_id, hf_name=args.hf_name,
-                            rullur_tar=rullur_tar, src_tar=src_tar,
-                            marker_key=marker_key)
+                            rullur_tar=rullur_tar, marker_key=marker_key)
     onstart_b64 = base64.b64encode(onstart.encode()).decode()
 
     skip_ids = {int(x) for x in args.skip_offers.split(",") if x.strip()}
