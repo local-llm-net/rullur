@@ -217,9 +217,12 @@ echo "marker uploaded to {marker_key}"
 def create_instance(offer: dict, label: str, onstart_b64: str) -> int | None:
     payload = {
         "client_id": "me",
-        # nvidia/cuda:runtime is ~2 GB vs pytorch:devel's 10 GB. We don't need
-        # nvcc on the smoke instance — just runtime libs to dlopen libcudart.
-        "image": "nvidia/cuda:12.4.1-runtime-ubuntu22.04",
+        # Use the pytorch:devel image even for smoke — it has openssh-server
+        # bundled, which vast.ai's runtype=ssh requires for the container to
+        # come up and run onstart. The plain nvidia/cuda:runtime images
+        # don't, and the instance just sits at actual_status=running with
+        # cpu=0 forever (verified on offer 30771602).
+        "image": "pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel",
         "disk": 50,
         "label": label,
         "env": {"B2_APPLICATION_KEY_ID": KEY_ID, "B2_APPLICATION_KEY": APP_KEY, "B2_BUCKET": BUCKET},
