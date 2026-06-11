@@ -112,7 +112,11 @@ path = "${TOKENIZER}"
 
 [runtime]
 backend = "cuda"
-max_batch_size = 4
+# Rullur's v1 GPU KV cache supports batch=1 only; the loader will
+# warn "clamping configured=N effective=1" and then buffers allocated
+# downstream get sized to 1, so anything else mismatches at inference
+# (`Host copy size mismatch for BufferId(...)`). Keep it 1 here.
+max_batch_size = 1
 max_seq_len = 2048
 use_kv_cache = true
 
