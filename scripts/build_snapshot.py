@@ -246,8 +246,10 @@ def main() -> int:
                     help="space-separated HF model names to download")
     ap.add_argument("--engines", default="vllm",
                     help="space-separated inference engine venvs to build (vllm sglang max)")
-    ap.add_argument("--phases", default="all", choices=["all", "rust", "venvs", "models", "corpus", "upload"],
-                    help="snapshot_builder.sh phase")
+    ap.add_argument("--phases", default="all",
+                    choices=["all", "rust", "venvs", "models", "corpus", "upload",
+                             "rust-upload", "patch"],
+                    help="snapshot_builder.sh phase (patch = rust + upload only)")
     ap.add_argument("--max-dph", type=float, default=0.80, help="max $/hr for builder instance")
     ap.add_argument("--hard-cap-usd", type=float, default=3.00, help="hard $ ceiling for this build")
     ap.add_argument("--wallclock-min", type=int, default=90, help="onstart wallclock cap (min)")
