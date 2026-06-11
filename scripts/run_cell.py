@@ -98,8 +98,14 @@ def _vast_headers() -> dict[str, str]:
     return {"Authorization": f"Bearer {os.environ['VAST_AI_API_KEY']}"}
 
 
-def find_gpu_offer(tier: str, max_dph: float) -> dict | None:
-    """Pick the cheapest verified offer matching the tier."""
+def find_gpu_offer(tier: str, max_dph: float,
+                   skip_offers: set[int] | None = None,
+                   offer_rank: int = 0) -> dict | None:
+    """Pick the cheapest verified offer matching the tier.
+
+    `skip_offers` excludes specific offer ids (e.g. ones that just timed out
+    on boot). `offer_rank` returns the N-th cheapest match (0 = cheapest).
+    """
     f = TIER_FILTERS[tier]
     query = {
         "verified": {"eq": True},
@@ -124,7 +130,11 @@ def find_gpu_offer(tier: str, max_dph: float) -> dict | None:
     )
     resp.raise_for_status()
     offers = resp.json().get("offers", [])
-    return offers[0] if offers else None
+    if skip_offers:
+        offers = [o for o in offers if o["id"] not in skip_offers]
+    if offer_rank >= len(offers):
+        return None
+    return offers[offer_rank]
 
 
 def create_instance(offer: dict, label: str, onstart_b64: str) -> int | None:
@@ -321,6 +331,8 @@ def main() -> int:
     ap.add_argument("--hard-cap-usd", type=float, default=5.00, help="hard $ ceiling")
     ap.add_argument("--wallclock-min", type=int, default=90, help="payload wallclock cap (min)")
     ap.add_argument("--poll-min", type=int, default=120, help="how long the driver polls (min)")
+    ap.add_argument("--skip-offers", default="", help="comma-separated offer IDs to exclude (eg. ones that stuck on boot)")
+    ap.add_argument("--offer-rank", type=int, default=0, help="N-th cheapest offer (0=cheapest)")
     args = ap.parse_args()
 
     _check_env()
@@ -339,7 +351,8 @@ def main() -> int:
     )
     onstart_b64 = base64.b64encode(onstart.encode()).decode()
 
-    offer = find_gpu_offer(args.tier, args.max_dph)
+    skip_ids = {int(x) for x in args.skip_offers.split(",") if x.strip()}
+    offer = find_gpu_offer(args.tier, args.max_dph, skip_offers=skip_ids, offer_rank=args.offer_rank)
     if offer is None:
         _log("no_offer", tier=args.tier, max_dph=args.max_dph)
         print(f"error: no {args.tier} offers <= ${args.max_dph}/hr", file=sys.stderr)
