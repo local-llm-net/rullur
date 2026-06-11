@@ -52,6 +52,38 @@ TOKENIZER="${MODEL_PATH}/tokenizer.json"
 [[ -f "${TOKENIZER}" ]] || TOKENIZER="${MODEL_PATH}"
 
 CONFIG="/tmp/rullur_smoke.toml"
+# Pull the per-model architecture params straight from HF's config.json
+# (read by Python rather than jq/grep to handle the inevitable trailing
+# commas and per-architecture key differences). For the smoke gate any
+# correct-looking values are enough — rullur will fail loudly if a number
+# disagrees with the weights file.
+PARAMS_JSON=$(python3 <<PY
+import json, sys
+cfg = json.load(open("${MODEL_PATH}/config.json"))
+print(json.dumps({
+    "num_layers": cfg.get("num_hidden_layers", 22),
+    "hidden_size": cfg.get("hidden_size", 2048),
+    "intermediate_size": cfg.get("intermediate_size", 5632),
+    "num_heads": cfg.get("num_attention_heads", 32),
+    "num_kv_heads": cfg.get("num_key_value_heads", cfg.get("num_attention_heads", 32)),
+    "vocab_size": cfg.get("vocab_size", 32000),
+    "max_seq_len": cfg.get("max_position_embeddings", 2048),
+    "rope_theta": cfg.get("rope_theta", 10000.0),
+    "rms_norm_eps": cfg.get("rms_norm_eps", 1e-5),
+}))
+PY
+)
+echo "extracted params: ${PARAMS_JSON}"
+NUM_LAYERS=$(echo "${PARAMS_JSON}" | python3 -c 'import json,sys;print(json.load(sys.stdin)["num_layers"])')
+HIDDEN_SIZE=$(echo "${PARAMS_JSON}" | python3 -c 'import json,sys;print(json.load(sys.stdin)["hidden_size"])')
+INTERMEDIATE=$(echo "${PARAMS_JSON}" | python3 -c 'import json,sys;print(json.load(sys.stdin)["intermediate_size"])')
+NUM_HEADS=$(echo "${PARAMS_JSON}" | python3 -c 'import json,sys;print(json.load(sys.stdin)["num_heads"])')
+NUM_KV_HEADS=$(echo "${PARAMS_JSON}" | python3 -c 'import json,sys;print(json.load(sys.stdin)["num_kv_heads"])')
+VOCAB_SIZE=$(echo "${PARAMS_JSON}" | python3 -c 'import json,sys;print(json.load(sys.stdin)["vocab_size"])')
+MAX_SEQ=$(echo "${PARAMS_JSON}" | python3 -c 'import json,sys;print(json.load(sys.stdin)["max_seq_len"])')
+ROPE_THETA=$(echo "${PARAMS_JSON}" | python3 -c 'import json,sys;print(json.load(sys.stdin)["rope_theta"])')
+RMS_NORM_EPS=$(echo "${PARAMS_JSON}" | python3 -c 'import json,sys;print(json.load(sys.stdin)["rms_norm_eps"])')
+
 cat > "${CONFIG}" <<EOF
 # Auto-generated smoke config for rullur
 
@@ -61,6 +93,15 @@ architecture = "llama"
 size = "custom"
 
 [model.params]
+num_layers = ${NUM_LAYERS}
+hidden_size = ${HIDDEN_SIZE}
+intermediate_size = ${INTERMEDIATE}
+num_heads = ${NUM_HEADS}
+num_kv_heads = ${NUM_KV_HEADS}
+vocab_size = ${VOCAB_SIZE}
+max_seq_len = ${MAX_SEQ}
+rope_theta = ${ROPE_THETA}
+rms_norm_eps = ${RMS_NORM_EPS}
 
 [weights]
 path = "${WEIGHTS}"
