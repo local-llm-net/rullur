@@ -44,7 +44,10 @@ APP_KEY = os.environ.get("B2_APPLICATION_KEY", "")
 
 # Tier → vast.ai search filter. The `gpu_name` field accepts a single value
 # in `{eq: ...}`; regex/OR doesn't work, so each tier picks one model.
+# `3060` is for end-to-end validation only — same instances that built the
+# snapshots, so reliability is known-good even at the cheapest tier.
 TIER_FILTERS = {
+    "3060": {"gpu_name": "RTX 3060", "min_gpu_ram_mb": 11000, "min_compute_cap": 860},
     "4090": {"gpu_name": "RTX 4090", "min_gpu_ram_mb": 22000, "min_compute_cap": 890},
     "a100": {"gpu_name": "A100",     "min_gpu_ram_mb": 40000, "min_compute_cap": 800},
     "h100": {"gpu_name": "H100",     "min_gpu_ram_mb": 80000, "min_compute_cap": 900},
