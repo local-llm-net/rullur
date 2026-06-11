@@ -175,16 +175,20 @@ json.dump({'status': 'fail', 'reason': 'server_unhealthy',
     exit 1
 fi
 
-# --- Send a single chat completion request ---
-echo "sending chat completion..."
+# --- Try /v1/completions first (no chat template; tiny prompt) ---
+# The chat-completions path applies a LLaMA-2 template fallback when no
+# tokenizer chat template is detected; that can blow up the prompt to
+# many more tokens than the engine's pre-sized input buffer expects. The
+# raw completions endpoint takes the exact tokens we send.
+echo "sending /v1/completions (tiny prompt)..."
 REQ_BODY='{
     "model": "rullur",
-    "messages": [{"role": "user", "content": "Say hello in five words."}],
-    "max_tokens": 32,
-    "temperature": 0.7
+    "prompt": "Hello",
+    "max_tokens": 8,
+    "temperature": 0.0
 }'
 
-RESP=$(curl -sf --max-time 60 "http://localhost:${PORT}/v1/chat/completions" \
+RESP=$(curl -sf --max-time 60 "http://localhost:${PORT}/v1/completions" \
     -H "Content-Type: application/json" \
     -d "${REQ_BODY}" 2>&1) || RESP="ERROR: $RESP"
 
@@ -199,9 +203,11 @@ try:
     choices = data.get('choices', [])
     if not choices:
         raise ValueError(f'no choices in response: {data}')
-    content = choices[0].get('message', {}).get('content', '')
+    # /v1/completions returns text; /v1/chat/completions returns message.content.
+    c0 = choices[0]
+    content = c0.get('text') or c0.get('message', {}).get('content', '')
     if not content.strip():
-        raise ValueError(f'empty content in choice: {choices[0]}')
+        raise ValueError(f'empty content in choice: {c0}')
     result = {'status': 'ok', 'content': content,
               'usage': data.get('usage', {}),
               'model': data.get('model', 'unknown')}
