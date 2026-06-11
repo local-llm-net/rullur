@@ -93,12 +93,25 @@ def _vast_headers() -> dict[str, str]:
 
 
 def find_gpu_offer(tier: str, max_dph: float, skip: set[int]) -> dict | None:
+    """Pick the cheapest verified offer that is also reliable.
+
+    We've burned through several cheap-but-flaky hosts (image-pull stalls,
+    onstart-never-fires, mid-tar hangs). The vast.ai marketplace exposes:
+      - reliability2: rolling host-uptime probability (1.0 best)
+      - disk_bw    : MB/s disk bandwidth — low values correlate with
+                     the hang-during-tar failure mode we kept hitting.
+
+    Require reliability2 >= 0.99 and disk_bw >= 500 MB/s — still cheap on
+    the 3060 tier (plenty of offers at $0.06-$0.12/hr meet both).
+    """
     f = TIER_FILTERS[tier]
     query = {
         "verified": {"eq": True}, "external": {"eq": False}, "rentable": {"eq": True},
         "dph_total": {"lte": max_dph}, "disk_space": {"gte": 50},
         "gpu_ram": {"gte": f["min_gpu_ram_mb"]}, "cuda_max_good": {"gte": 12.1},
         "compute_cap": {"gte": f["min_compute_cap"]}, "gpu_name": {"eq": f["gpu_name"]},
+        "reliability2": {"gte": 0.99},
+        "disk_bw": {"gte": 500},
         "order": [["dph_total", "asc"]], "type": "ask",
     }
     resp = requests.get(f"{VAST_API_URL}/bundles/", headers=_vast_headers(),
