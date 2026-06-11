@@ -257,7 +257,7 @@ echo "=== pulling source $SRC_REMOTE ==="
 rclone copyto "b2:${{B2_BUCKET}}/snapshots-src/$SRC_REMOTE" /root/rullur-src.tar.gz --checksum
 mkdir -p /root/rullur-src && tar -xzf /root/rullur-src.tar.gz -C /root/rullur-src
 
-# --- Stage on instance: vast_test_payload expects ./rullur, ./venvs, ./models/{model}, ./benchmark-corpus, ./scripts/* ---
+# --- Stage on instance: vast_test_payload expects ./rullur, ./venvs, ./models/{{model}}, ./benchmark-corpus, ./scripts/* ---
 echo "=== extracting snapshots ==="
 for tar in /root/snapshots/*.tar.gz; do
     echo "  extract $(basename $tar)"
