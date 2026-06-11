@@ -240,7 +240,12 @@ def create_instance(offer: dict, label: str, onstart_b64: str) -> int | None:
         "label": label,
         "env": {"B2_APPLICATION_KEY_ID": KEY_ID, "B2_APPLICATION_KEY": APP_KEY, "B2_BUCKET": BUCKET},
         "onstart": f"echo '{onstart_b64}' | base64 -d > /onstart.sh && bash /onstart.sh",
-        "runtype": "ssh",
+        # runtype=ssh wasn't actually firing onstart on several hosts (the
+        # container was running and sshd was up, but onstart never executed).
+        # runtype=args makes onstart the container's main command, so it
+        # always runs. We don't need sshd or jupyter for the smoke flow —
+        # everything's marker- and log-driven through B2.
+        "runtype": "args",
     }
     resp = requests.put(f"{VAST_API_URL}/asks/{offer['id']}/", headers=_vast_headers(),
                         json=payload, timeout=30)
