@@ -42,11 +42,12 @@ BUCKET = os.environ.get("B2_BUCKET", "rullur-bench")
 KEY_ID = os.environ.get("B2_APPLICATION_KEY_ID", "")
 APP_KEY = os.environ.get("B2_APPLICATION_KEY", "")
 
-# Tier → vast.ai search filter
+# Tier → vast.ai search filter. The `gpu_name` field accepts a single value
+# in `{eq: ...}`; regex/OR doesn't work, so each tier picks one model.
 TIER_FILTERS = {
-    "4090": {"gpu_name_re": "RTX 4090|L40S", "min_gpu_ram_mb": 22000, "min_compute_cap": 890},
-    "a100": {"gpu_name_re": "A100", "min_gpu_ram_mb": 40000, "min_compute_cap": 800},
-    "h100": {"gpu_name_re": "H100", "min_gpu_ram_mb": 80000, "min_compute_cap": 900},
+    "4090": {"gpu_name": "RTX 4090", "min_gpu_ram_mb": 22000, "min_compute_cap": 890},
+    "a100": {"gpu_name": "A100",     "min_gpu_ram_mb": 40000, "min_compute_cap": 800},
+    "h100": {"gpu_name": "H100",     "min_gpu_ram_mb": 80000, "min_compute_cap": 900},
 }
 
 
@@ -105,11 +106,13 @@ def find_gpu_offer(tier: str, max_dph: float) -> dict | None:
         "external": {"eq": False},
         "rentable": {"eq": True},
         "dph_total": {"lte": max_dph},
-        "disk_space": {"gte": 200},
+        # Need disk for: source tarball + 7 GB models + ~7 GB venvs + a few
+        # GB scratch. 100 GB is plenty and keeps cheap offers in scope.
+        "disk_space": {"gte": 100},
         "gpu_ram": {"gte": f["min_gpu_ram_mb"]},
         "cuda_max_good": {"gte": 12.1},
         "compute_cap": {"gte": f["min_compute_cap"]},
-        "gpu_name": {"eq": f["gpu_name_re"]},
+        "gpu_name": {"eq": f["gpu_name"]},
         "order": [["dph_total", "asc"]],
         "type": "ask",
     }
