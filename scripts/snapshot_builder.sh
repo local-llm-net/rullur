@@ -294,6 +294,10 @@ main() {
         models|3) phase3 ;;
         corpus|4) phase4 ;;
         upload|5) phase5 ;;
+        # Quick patch path: rebuild rullur binary, then ship just it.
+        # Reuses venvs/models/corpus already in B2 — saves ~40 min of
+        # redundant work when iterating on a rullur source fix.
+        rust-upload|patch) phase1; phase5 ;;
         *) echo "Unknown phase: ${phases}"; exit 1 ;;
     esac
 }
