@@ -3708,10 +3708,16 @@ fn detect_backend_type() -> BackendType {
         .to_ascii_lowercase();
 
     match runtime_value.as_str() {
-        "sm_80" | "sm80" | "cuda-ampere" | "ampere" | "a100" | "a30" | "a40" => {
+        // sm_86 (RTX 3060/3070/3080/3090) is architecturally Ampere even though
+        // its compute-cap minor version is 6 rather than 0. Classifying it as
+        // CudaAda made `sm_version()` return 89, which lit up the "Ada+"
+        // CUDA-graph-capture path on Ampere-consumer cards and hit a buffer-
+        // resize crash in step_loop ("Host copy size mismatch: 56 != 4").
+        "sm_80" | "sm80" | "sm_86" | "sm86" | "cuda-ampere" | "ampere"
+        | "a100" | "a30" | "a40" | "rtx3060" | "rtx3070" | "rtx3080" | "rtx3090" => {
             BackendType::CudaAmpere
         }
-        "sm_89" | "sm89" | "sm_86" | "sm86" | "cuda-ada" | "ada" | "4090" | "l40s" => {
+        "sm_89" | "sm89" | "cuda-ada" | "ada" | "4090" | "l40s" => {
             BackendType::CudaAda
         }
         "sm_90" | "sm90" | "cuda-hopper" | "hopper" | "h100" | "h200" => BackendType::CudaHopper,

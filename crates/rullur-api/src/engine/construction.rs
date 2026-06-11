@@ -199,16 +199,43 @@ impl InferenceEngine {
             max_seq_len
         );
 
-        // Enable CUDA graph capture on Ampere+ GPUs for static-shape decode steps.
+        // CUDA graph capture is currently safe to enable only on sm_89+ (Ada+).
+        // Earlier compute caps (sm_86 RTX 30xx, sm_80 A100) hit a buffer-resize
+        // mismatch when the captured decode graph runs across prefills of
+        // varying prompt length — see step_loop logs:
+        //   "Host copy size mismatch for BufferId(N): 56 != 4"
+        // Env overrides for operators who want to test:
+        //   RULLUR_DISABLE_CUDA_GRAPH=1 → force off, even on Ada+/Hopper
+        //   RULLUR_FORCE_CUDA_GRAPH=1   → force on, even on Ampere/older
         #[cfg(feature = "cuda")]
         {
             if let Some(cuda_backend) = backend.as_any().downcast_ref::<rullur_cuda::CudaBackend>()
             {
-                if cuda_backend.backend_type().is_cuda() && cuda_backend.sm_version() >= 80 {
+                let disabled = std::env::var("RULLUR_DISABLE_CUDA_GRAPH")
+                    .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                    .unwrap_or(false);
+                let forced = std::env::var("RULLUR_FORCE_CUDA_GRAPH")
+                    .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                    .unwrap_or(false);
+
+                let auto_on = cuda_backend.backend_type().is_cuda()
+                    && cuda_backend.sm_version() >= 89;
+
+                if !disabled && (forced || auto_on) {
                     cuda_backend.set_graph_capture_enabled(true);
                     tracing::info!(
-                        "CUDA graph capture enabled for decode steps (SM{}+)",
-                        cuda_backend.sm_version()
+                        "CUDA graph capture enabled (sm_version={}, forced={}, auto_on={})",
+                        cuda_backend.sm_version(),
+                        forced,
+                        auto_on
+                    );
+                } else {
+                    tracing::info!(
+                        "CUDA graph capture disabled (sm_version={}, disabled={}, auto_on={}, forced={})",
+                        cuda_backend.sm_version(),
+                        disabled,
+                        auto_on,
+                        forced
                     );
                 }
             }
