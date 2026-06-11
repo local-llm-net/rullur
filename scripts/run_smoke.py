@@ -230,22 +230,22 @@ echo "marker uploaded to {marker_key}"
 def create_instance(offer: dict, label: str, onstart_b64: str) -> int | None:
     payload = {
         "client_id": "me",
-        # Use the pytorch:devel image even for smoke — it has openssh-server
-        # bundled, which vast.ai's runtype=ssh requires for the container to
-        # come up and run onstart. The plain nvidia/cuda:runtime images
-        # don't, and the instance just sits at actual_status=running with
-        # cpu=0 forever (verified on offer 30771602).
+        # Match build_snapshot.py exactly — that script ran 24 successful
+        # builders on the same vast.ai marketplace with this exact payload
+        # shape. The only ENV difference there (HF_TOKEN, GIT_SHA) doesn't
+        # affect onstart firing.
         "image": "pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel",
-        "disk": 50,
+        "disk": 100,
         "label": label,
-        "env": {"B2_APPLICATION_KEY_ID": KEY_ID, "B2_APPLICATION_KEY": APP_KEY, "B2_BUCKET": BUCKET},
+        "env": {
+            "B2_APPLICATION_KEY_ID": KEY_ID,
+            "B2_APPLICATION_KEY": APP_KEY,
+            "B2_BUCKET": BUCKET,
+            "HF_TOKEN": "",
+            "GIT_SHA": "",
+        },
         "onstart": f"echo '{onstart_b64}' | base64 -d > /onstart.sh && bash /onstart.sh",
-        # runtype=ssh wasn't actually firing onstart on several hosts (the
-        # container was running and sshd was up, but onstart never executed).
-        # runtype=args makes onstart the container's main command, so it
-        # always runs. We don't need sshd or jupyter for the smoke flow —
-        # everything's marker- and log-driven through B2.
-        "runtype": "args",
+        "runtype": "ssh",
     }
     resp = requests.put(f"{VAST_API_URL}/asks/{offer['id']}/", headers=_vast_headers(),
                         json=payload, timeout=30)
