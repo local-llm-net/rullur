@@ -224,6 +224,12 @@ export MODEL_PATH="/root/models/{hf_name}"
 export RULLUR_BIN="/root/rullur"
 export PORT="8000"
 export SMOKE_LOG_DIR="/root/smoke_results"
+# Hard-force CUDA graph capture off. The runtime classifier in rullur-cuda
+# reads RULLUR_CUDA_ARCH/CUDA_ARCH and defaults to "cuda-ada" (sm_version=89)
+# when neither is set, which incorrectly turns on graph capture on Ampere
+# (sm_86) hardware. The captured decode graph then collides with
+# variable-length prefill input_ids and dies with "Host copy size mismatch".
+export RULLUR_DISABLE_CUDA_GRAPH="1"
 
 set +e
 bash /root/smoke_rullur.sh
@@ -261,6 +267,13 @@ def create_instance(offer: dict, label: str, onstart_b64: str) -> int | None:
             "B2_BUCKET": BUCKET,
             "HF_TOKEN": "",
             "GIT_SHA": "",
+            # Force CUDA graph capture off — the runtime classifier in
+            # rullur-cuda reads RULLUR_CUDA_ARCH/CUDA_ARCH and defaults to
+            # "cuda-ada" (sm_version=89) when neither is set, which incorrectly
+            # turns on graph capture on Ampere (sm_86) hardware. The captured
+            # decode graph then collides with variable-length prefill input_ids
+            # and dies with "Host copy size mismatch ... 56 != 4".
+            "RULLUR_DISABLE_CUDA_GRAPH": "1",
         },
         "onstart": f"echo '{onstart_b64}' | base64 -d > /onstart.sh && bash /onstart.sh",
         "runtype": "ssh",
