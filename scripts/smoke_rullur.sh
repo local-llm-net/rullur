@@ -193,13 +193,24 @@ RESP=$(curl -sf --max-time 60 "http://localhost:${PORT}/v1/completions" \
     -d "${REQ_BODY}" 2>&1) || RESP="ERROR: $RESP"
 
 echo "response: ${RESP:0:500}"
-echo "${RESP}" > "${SMOKE_LOG_DIR}/response.json"
+# Write via printf '%s' (not echo) so the JSON's `\n` escape sequences and
+# trailing-newline handling don't get mangled. The previous validator embedded
+# ${RESP} inside a Python triple-quoted heredoc, where bash substitutes the
+# raw bytes and Python then interprets `\n` as a real newline, breaking
+# json.loads with "Invalid control character" even though the response was
+# valid JSON. Read it back as bytes from the file instead.
+printf '%s' "${RESP}" > "${SMOKE_LOG_DIR}/response.json"
 
 # --- Validate ---
-python3 - <<PY
-import json, sys
+export RESPONSE_PATH="${SMOKE_LOG_DIR}/response.json"
+export RESULT_PATH="${RESULT_JSON}"
+python3 - <<'PY'
+import json, os, sys
+resp_path = os.environ['RESPONSE_PATH']
+result_path = os.environ['RESULT_PATH']
+raw = open(resp_path).read()
 try:
-    data = json.loads("""${RESP}""")
+    data = json.loads(raw)
     choices = data.get('choices', [])
     if not choices:
         raise ValueError(f'no choices in response: {data}')
@@ -211,12 +222,11 @@ try:
     result = {'status': 'ok', 'content': content,
               'usage': data.get('usage', {}),
               'model': data.get('model', 'unknown')}
-    json.dump(result, open('${RESULT_JSON}', 'w'), indent=2)
+    json.dump(result, open(result_path, 'w'), indent=2)
     print(f'SMOKE PASS: content={content[:200]!r}')
 except Exception as e:
-    json.dump({'status': 'fail', 'reason': str(e),
-               'raw_response': """${RESP}"""[:4096]},
-              open('${RESULT_JSON}', 'w'))
+    json.dump({'status': 'fail', 'reason': str(e), 'raw_response': raw[:4096]},
+              open(result_path, 'w'))
     print(f'SMOKE FAIL: {e}')
     sys.exit(1)
 PY
