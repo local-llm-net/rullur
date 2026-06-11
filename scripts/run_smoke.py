@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+"""run_smoke.py — Minimal end-to-end rullur smoke test on a vast.ai GPU.
+
+The full vast_test_payload.sh path needs ~22 GB of disk (rullur binary +
+bench venv + vllm venv + model + corpus) and routinely hangs partway
+through the extract phase on shared cheap hosts. Smoke skips everything
+except what's strictly required to prove rullur boots and responds:
+
+  rullur binary tarball (~7 MB)
+  ONE model tarball (TinyLlama ~1.7 GB compressed → 4 GB extracted)
+  source tarball for sibling scripts (~2 MB)
+
+That's ~5 GB of disk peak — fits anywhere — and pulls in ~30 s on a
+decent host. Total per-cell GPU time should drop to ~5 min.
+
+Usage:
+    python3 scripts/run_smoke.py \\
+        --hf-name "TinyLlama/TinyLlama-1.1B-Chat-v1.0" \\
+        --tier 3060 --max-dph 0.10
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import datetime as dt
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import requests
+
+HERE = Path(__file__).resolve().parent
+LEDGER_PATH = HERE / "spend_ledger.jsonl"
+LOG_PATH = HERE / "preflight_log.jsonl"
+
+VAST_API_URL = "https://console.vast.ai/api/v0"
+
+BUCKET = os.environ.get("B2_BUCKET", "rullur-bench")
+KEY_ID = os.environ.get("B2_APPLICATION_KEY_ID", "")
+APP_KEY = os.environ.get("B2_APPLICATION_KEY", "")
+
+TIER_FILTERS = {
+    "3060": {"gpu_name": "RTX 3060", "min_gpu_ram_mb": 11000, "min_compute_cap": 860},
+    "4090": {"gpu_name": "RTX 4090", "min_gpu_ram_mb": 22000, "min_compute_cap": 890},
+    "a100": {"gpu_name": "A100",     "min_gpu_ram_mb": 40000, "min_compute_cap": 800},
+    "h100": {"gpu_name": "H100",     "min_gpu_ram_mb": 80000, "min_compute_cap": 900},
+}
+
+
+def _log(event: str, **kv) -> None:
+    rec = {"ts": dt.datetime.now(dt.timezone.utc).isoformat(), "event": event, **kv}
+    with LOG_PATH.open("a") as f:
+        f.write(json.dumps(rec) + "\n")
+    print(f"[smoke] {event} {kv}", flush=True)
+
+
+def _rclone_config() -> str:
+    return f"""[b2]
+type = b2
+account = {KEY_ID}
+key = {APP_KEY}
+hard_delete = true
+"""
+
+
+def _rclone(*args: str, timeout: int = 300) -> subprocess.CompletedProcess:
+    config_dir = Path("/tmp/rclone_smoke")
+    config_dir.mkdir(parents=True, exist_ok=True)
+    config_file = config_dir / "rclone.conf"
+    config_file.write_text(_rclone_config())
+    env = os.environ.copy()
+    env["RCLONE_CONFIG"] = str(config_file)
+    return subprocess.run(["rclone", *args], env=env, capture_output=True, text=True, timeout=timeout)
+
+
+def _check_env() -> None:
+    missing = [k for k in ("B2_APPLICATION_KEY_ID", "B2_APPLICATION_KEY", "VAST_AI_API_KEY")
+               if not os.environ.get(k)]
+    if missing:
+        print(f"error: missing env vars: {', '.join(missing)}", file=sys.stderr)
+        sys.exit(1)
+    if not BUCKET.startswith("rullur-"):
+        print(f"error: B2_BUCKET must start with 'rullur-' (got '{BUCKET}')", file=sys.stderr)
+        sys.exit(1)
+
+
+def _vast_headers() -> dict[str, str]:
+    return {"Authorization": f"Bearer {os.environ['VAST_AI_API_KEY']}"}
+
+
+def find_gpu_offer(tier: str, max_dph: float, skip: set[int]) -> dict | None:
+    f = TIER_FILTERS[tier]
+    query = {
+        "verified": {"eq": True}, "external": {"eq": False}, "rentable": {"eq": True},
+        "dph_total": {"lte": max_dph}, "disk_space": {"gte": 50},
+        "gpu_ram": {"gte": f["min_gpu_ram_mb"]}, "cuda_max_good": {"gte": 12.1},
+        "compute_cap": {"gte": f["min_compute_cap"]}, "gpu_name": {"eq": f["gpu_name"]},
+        "order": [["dph_total", "asc"]], "type": "ask",
+    }
+    resp = requests.get(f"{VAST_API_URL}/bundles/", headers=_vast_headers(),
+                        params={"q": json.dumps(query)}, timeout=30)
+    resp.raise_for_status()
+    offers = [o for o in resp.json().get("offers", []) if o["id"] not in skip]
+    return offers[0] if offers else None
+
+
+def latest_rullur_tarball() -> str:
+    """Find the most recently built rullur binary tarball in B2."""
+    rc = _rclone("lsf", f"b2:{BUCKET}/snapshots/", "--include", "rullur-cuda-release-*.tar.gz")
+    names = sorted(rc.stdout.strip().splitlines(), reverse=True)
+    if not names:
+        print("error: no rullur-cuda-release-*.tar.gz in b2 snapshots/", file=sys.stderr)
+        sys.exit(1)
+    return names[0]
+
+
+def latest_source_tarball() -> str:
+    rc = _rclone("lsf", f"b2:{BUCKET}/snapshots-src/")
+    names = sorted(rc.stdout.strip().splitlines(), reverse=True)
+    if not names:
+        print("error: no source tarball in b2 snapshots-src/", file=sys.stderr)
+        sys.exit(1)
+    return names[0]
+
+
+def build_onstart(*, run_id: str, hf_name: str, rullur_tar: str, src_tar: str, marker_key: str) -> str:
+    safe_model = hf_name.replace("/", "--")
+    return f"""#!/usr/bin/env bash
+set -euxo pipefail
+exec > >(tee -a /var/log/rullur_smoke.log) 2>&1
+echo "=== rullur smoke $(date -u +%FT%TZ) ==="
+
+apt-get update -y
+apt-get install -y --no-install-recommends curl ca-certificates jq lsof psmisc procps
+curl -sfL https://rclone.org/install.sh | bash
+
+mkdir -p ~/.config/rclone
+cat > ~/.config/rclone/rclone.conf <<EOF
+[b2]
+type = b2
+account = ${{B2_APPLICATION_KEY_ID}}
+key = ${{B2_APPLICATION_KEY}}
+hard_delete = true
+EOF
+
+# Background log streamer
+(
+  while true; do
+    sleep 20
+    rclone copyto /var/log/rullur_smoke.log \\
+      "b2:${{B2_BUCKET}}/smoke/{run_id}/onstart.log" --checksum 2>/dev/null || true
+  done
+) &
+SYNC_PID=$!
+trap "kill $SYNC_PID 2>/dev/null || true" EXIT
+
+cd /root
+mkdir -p models scripts
+
+echo "=== pull rullur binary ({rullur_tar}, ~7 MB) ==="
+rclone copyto "b2:${{B2_BUCKET}}/snapshots/{rullur_tar}" /tmp/rullur.tar.gz --checksum
+tar -xzf /tmp/rullur.tar.gz -C /root
+rm -f /tmp/rullur.tar.gz
+test -x /root/rullur || {{ echo "FAIL: no /root/rullur"; ls -la /root; exit 1; }}
+
+echo "=== pull source ({src_tar}, ~2 MB) ==="
+rclone copyto "b2:${{B2_BUCKET}}/snapshots-src/{src_tar}" /tmp/src.tar.gz --checksum
+mkdir -p /tmp/src && tar -xzf /tmp/src.tar.gz -C /tmp/src
+cp -r /tmp/src/scripts/* /root/scripts/
+rm -rf /tmp/src /tmp/src.tar.gz
+
+echo "=== pull model {hf_name} (~1.7 GB) ==="
+rclone copyto "b2:${{B2_BUCKET}}/models/{safe_model}.tar.gz" /tmp/model.tar.gz --checksum
+mkdir -p /root/models
+tar -xzf /tmp/model.tar.gz -C /root/models
+rm -f /tmp/model.tar.gz
+ls -la /root/models/
+
+echo "=== disk + memory state before smoke ==="
+df -h /root | head -3
+free -h | head -3
+
+echo "=== run smoke test ==="
+export MODEL_PATH="/root/models/{hf_name}"
+export RULLUR_BIN="/root/rullur"
+export PORT="8000"
+export SMOKE_LOG_DIR="/root/smoke_results"
+chmod +x /root/scripts/smoke_rullur.sh
+
+set +e
+bash /root/scripts/smoke_rullur.sh
+RC=$?
+set -e
+
+# Upload results + log regardless of outcome
+rclone copy /root/smoke_results/ "b2:${{B2_BUCKET}}/smoke/{run_id}/results/" --checksum || true
+rclone copyto /var/log/rullur_smoke.log "b2:${{B2_BUCKET}}/smoke/{run_id}/onstart.log" --checksum || true
+
+if [[ $RC -eq 0 ]]; then
+    RESULT="SUCCESS rullur={rullur_tar} model={hf_name} host=$(hostname)"
+else
+    RESULT="FAIL rc=$RC rullur={rullur_tar} model={hf_name} host=$(hostname)"
+fi
+echo "$RESULT" > /tmp/marker.txt
+rclone copyto /tmp/marker.txt "b2:${{B2_BUCKET}}/{marker_key}" --checksum
+echo "marker uploaded to {marker_key}"
+"""
+
+
+def create_instance(offer: dict, label: str, onstart_b64: str) -> int | None:
+    payload = {
+        "client_id": "me",
+        # nvidia/cuda:runtime is ~2 GB vs pytorch:devel's 10 GB. We don't need
+        # nvcc on the smoke instance — just runtime libs to dlopen libcudart.
+        "image": "nvidia/cuda:12.4.1-runtime-ubuntu22.04",
+        "disk": 50,
+        "label": label,
+        "env": {"B2_APPLICATION_KEY_ID": KEY_ID, "B2_APPLICATION_KEY": APP_KEY, "B2_BUCKET": BUCKET},
+        "onstart": f"echo '{onstart_b64}' | base64 -d > /onstart.sh && bash /onstart.sh",
+        "runtype": "ssh",
+    }
+    resp = requests.put(f"{VAST_API_URL}/asks/{offer['id']}/", headers=_vast_headers(),
+                        json=payload, timeout=30)
+    if resp.status_code != 200:
+        _log("create_fail", status=resp.status_code, body=resp.text[:400]); return None
+    data = resp.json()
+    if not data.get("success"):
+        _log("create_fail_api", body=data); return None
+    iid = data.get("new_contract")
+    _log("instance_created", instance_id=iid, dph=offer.get("dph_total"), gpu=offer.get("gpu_name"))
+    return iid
+
+
+def destroy_instance(iid: int) -> bool:
+    resp = requests.delete(f"{VAST_API_URL}/instances/{iid}/", headers=_vast_headers(), timeout=30)
+    return resp.status_code == 200
+
+
+def poll_marker(remote: str, timeout_min: int) -> str | None:
+    deadline = time.time() + timeout_min * 60
+    tmp = Path("/tmp/smoke_marker.txt")
+    last_log = 0.0
+    while time.time() < deadline:
+        rc = _rclone("copyto", remote, str(tmp), timeout=60)
+        if rc.returncode == 0 and tmp.exists():
+            return tmp.read_text().strip()
+        now = time.time()
+        if now - last_log > 45:
+            _log("poll_waiting", remote=remote, remaining_s=int(deadline - now))
+            last_log = now
+        time.sleep(20)
+    return None
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="One-shot rullur smoke on vast.ai")
+    ap.add_argument("--hf-name", default="TinyLlama/TinyLlama-1.1B-Chat-v1.0")
+    ap.add_argument("--tier", default="3060", choices=list(TIER_FILTERS))
+    ap.add_argument("--max-dph", type=float, default=0.10)
+    ap.add_argument("--hard-cap-usd", type=float, default=1.0)
+    ap.add_argument("--wallclock-min", type=int, default=30)
+    ap.add_argument("--poll-min", type=int, default=40)
+    ap.add_argument("--skip-offers", default="")
+    args = ap.parse_args()
+
+    _check_env()
+    run_id = f"smoke-{int(time.time())}"
+    label = f"rullur-smoke:{run_id}"
+    marker_key = f"smoke/{run_id}/result.txt"
+    marker_remote = f"b2:{BUCKET}/{marker_key}"
+
+    rullur_tar = latest_rullur_tarball()
+    src_tar = latest_source_tarball()
+    _log("artifacts_chosen", rullur_tar=rullur_tar, src_tar=src_tar)
+
+    onstart = build_onstart(run_id=run_id, hf_name=args.hf_name,
+                            rullur_tar=rullur_tar, src_tar=src_tar,
+                            marker_key=marker_key)
+    onstart_b64 = base64.b64encode(onstart.encode()).decode()
+
+    skip_ids = {int(x) for x in args.skip_offers.split(",") if x.strip()}
+    offer = find_gpu_offer(args.tier, args.max_dph, skip_ids)
+    if offer is None:
+        print(f"error: no {args.tier} offers <= ${args.max_dph}/hr", file=sys.stderr); return 1
+    dph = float(offer["dph_total"])
+    projected = dph * (args.wallclock_min / 60.0)
+    if projected > args.hard_cap_usd:
+        _log("would_exceed_cap", projected=projected, cap=args.hard_cap_usd); return 1
+    _log("offer_selected", offer_id=offer["id"], gpu=offer.get("gpu_name"),
+         dph=dph, projected_max=projected)
+
+    iid = create_instance(offer, label, onstart_b64)
+    if iid is None: return 1
+
+    start = time.time()
+    try:
+        result = poll_marker(marker_remote, args.poll_min)
+        if result is None:
+            _log("poll_timeout", minutes=args.poll_min)
+            return 1
+        _log("marker_received", body=result)
+        if not result.startswith("SUCCESS"):
+            log_local = Path(f"/tmp/smoke-{run_id}.log")
+            _rclone("copyto", f"b2:{BUCKET}/smoke/{run_id}/onstart.log", str(log_local), timeout=60)
+            if log_local.exists():
+                tail = "\n".join(log_local.read_text(errors="replace").splitlines()[-100:])
+                print(f"\n--- last 100 lines of smoke onstart.log ---\n{tail}\n--- end ---\n",
+                      flush=True)
+            return 1
+        return 0
+    finally:
+        destroy_instance(iid)
+        elapsed_h = (time.time() - start) / 3600.0
+        cost = dph * elapsed_h
+        rec = {"ts": dt.datetime.now(dt.timezone.utc).isoformat(),
+               "instance_id": iid, "cost_usd": cost, "reason": "smoke", "run_id": run_id}
+        with LEDGER_PATH.open("a") as f:
+            f.write(json.dumps(rec) + "\n")
+        _log("billed", instance_id=iid, cost_usd=cost)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
