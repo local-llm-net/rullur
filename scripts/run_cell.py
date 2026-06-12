@@ -119,7 +119,11 @@ def find_gpu_offer(tier: str, max_dph: float,
         # GB scratch. 100 GB is plenty and keeps cheap offers in scope.
         "disk_space": {"gte": 100},
         "gpu_ram": {"gte": f["min_gpu_ram_mb"]},
-        "cuda_max_good": {"gte": 12.1},
+        # The rullur binary is built against cudart 12.4 (pytorch:2.4.0-cuda12.4
+        # builder image). Hosts with cuda_max_good < 12.4 fail at the very
+        # first cudaStreamCreate ("Failed to create CUDA stream"). See
+        # scripts/run_smoke.py for the same filter and the underlying root cause.
+        "cuda_max_good": {"gte": 12.4},
         "compute_cap": {"gte": f["min_compute_cap"]},
         "gpu_name": {"eq": f["gpu_name"]},
         "order": [["dph_total", "asc"]],
@@ -150,6 +154,14 @@ def create_instance(offer: dict, label: str, onstart_b64: str) -> int | None:
             "B2_APPLICATION_KEY_ID": KEY_ID,
             "B2_APPLICATION_KEY": APP_KEY,
             "B2_BUCKET": BUCKET,
+            # Disable CUDA graph capture for the same reason as the smoke:
+            # the runtime classifier in rullur-cuda defaults to "cuda-ada"
+            # (sm_version=89) when RULLUR_CUDA_ARCH/CUDA_ARCH are unset, which
+            # turns on graph capture even on Ampere where the captured decode
+            # graph collides with variable-length prefill input_ids. Until
+            # the underlying bug is fixed in rullur-cuda we leave capture off
+            # everywhere by default.
+            "RULLUR_DISABLE_CUDA_GRAPH": "1",
         },
         "onstart": f"echo '{onstart_b64}' | base64 -d > /onstart.sh && bash /onstart.sh",
         "runtype": "ssh",
@@ -274,11 +286,27 @@ rclone copyto "b2:${{B2_BUCKET}}/snapshots-src/$SRC_REMOTE" /root/rullur-src.tar
 mkdir -p /root/rullur-src && tar -xzf /root/rullur-src.tar.gz -C /root/rullur-src
 
 # --- Stage on instance: vast_test_payload expects ./rullur, ./venvs, ./models/{{model}}, ./benchmark-corpus, ./scripts/* ---
-echo "=== extracting snapshots ==="
+echo "=== extracting snapshots (newest rullur binary wins) ==="
+# Extract every snapshot tarball. The rullur-cuda-release-*.tar.gz tarballs
+# all unpack a `/root/rullur` binary at the same path; the alphabetically-
+# last tarball would win the for-loop, but the basename is a git SHA which
+# is not chronological. Extract non-rullur tarballs first, then explicitly
+# extract the newest rullur-cuda-release tarball last so it wins.
 for tar in /root/snapshots/*.tar.gz; do
-    echo "  extract $(basename $tar)"
+    base=$(basename "$tar")
+    case "$base" in
+        rullur-cuda-release-*) continue ;;  # handled below
+    esac
+    echo "  extract $base"
     tar -xzf "$tar" -C /root
 done
+NEWEST_RULLUR=$(ls -t /root/snapshots/rullur-cuda-release-*.tar.gz 2>/dev/null | head -1)
+if [[ -z "$NEWEST_RULLUR" ]]; then
+    echo "FAIL: no rullur-cuda-release-*.tar.gz in snapshots/"; exit 1
+fi
+echo "  extract newest rullur binary: $(basename "$NEWEST_RULLUR")"
+tar -xzf "$NEWEST_RULLUR" -C /root
+test -x /root/rullur || {{ echo "FAIL: tar did not produce /root/rullur"; exit 1; }}
 
 echo "=== extracting model {safe_model} ==="
 mkdir -p /root/models
@@ -300,6 +328,10 @@ export RUN_ID="{run_id}"
 export GPU_TIER="{gpu_tier}"
 export MODELS="{hf_name}"
 export DESTROY_ON_EXIT=0
+# Belt-and-suspenders: also export RULLUR_DISABLE_CUDA_GRAPH here so
+# vast_test_payload subprocesses inherit it regardless of how vast.ai
+# propagates the container-level env into nested shells.
+export RULLUR_DISABLE_CUDA_GRAPH="1"
 # vast_test_payload runs all 4 engines by default; SKIP_ENGINES lists which to skip.
 # Here we only ship `vllm` venv, so skip the others.
 export SKIP_ENGINES="{hf_name}:sglang {hf_name}:max"
