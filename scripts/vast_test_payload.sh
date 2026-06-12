@@ -36,6 +36,21 @@ CORPUS_DIR="./benchmark-corpus"
 # post-run-parseable from `*_rullur.log` without regex.
 export RULLUR_LOG_FORMAT="json"
 
+# Resolve the bench/eval-runner Python. Both runners `import aiohttp`, which
+# isn't in the container's default `python` (conda pytorch image). The
+# snapshot builder ships ./venvs/bench with aiohttp + datasets + transformers
+# preinstalled — use it. Fall back to system python only so the script is
+# still runnable in a manual debug session without the snapshot venv.
+if [[ -x "./venvs/bench/bin/python" ]]; then
+    BENCH_PY="./venvs/bench/bin/python"
+elif command -v python3 >/dev/null; then
+    BENCH_PY="python3"
+else
+    BENCH_PY="python"
+fi
+echo "Using BENCH_PY=${BENCH_PY}"
+export BENCH_PY
+
 mkdir -p "${RESULTS_DIR}" "${TRACES_DIR}" "${LOG_DIR}"
 
 # ---------------------------------------------------------------------------
@@ -326,14 +341,14 @@ run_grid() {
                 emit_event "engine" "ready_snapshot" "engine=rullur" "model=${model}" \
                     "snapshot=${LOG_DIR}/${safe_model}_rullur_ready.json"
 
-                run_step "rullur_bench" python ./scripts/bench_runner.py \
+                run_step "rullur_bench" "${BENCH_PY}" ./scripts/bench_runner.py \
                     --engine rullur --model "${model}" --base-url http://localhost:8000 \
                     --suite synthetic,sharegpt \
                     --corpus "${CORPUS_DIR}" \
                     --output "${RESULTS_DIR}/${safe_model}_rullur.json" \
                     --trace "${TRACES_DIR}/${safe_model}_rullur_requests.jsonl" || true
 
-                run_step "rullur_eval" python ./scripts/eval_runner.py \
+                run_step "rullur_eval" "${BENCH_PY}" ./scripts/eval_runner.py \
                     --engine rullur --model "${model}" --base-url http://localhost:8000 \
                     --suite correctness \
                     --corpus "${CORPUS_DIR}" \
@@ -370,7 +385,7 @@ run_grid() {
                     --model "${MODELS_DIR}/${model}" --port 8001 \
                     > "${LOG_DIR}/${safe_model}_vllm.log" 2>&1 &
                 if wait_for_server 8001; then
-                    python ./scripts/bench_runner.py \
+                    "${BENCH_PY}" ./scripts/bench_runner.py \
                         --engine vllm --model "${model}" --base-url http://localhost:8001 \
                         --suite synthetic,sharegpt \
                         --corpus "${CORPUS_DIR}" \
@@ -394,7 +409,7 @@ run_grid() {
                     --model "${MODELS_DIR}/${model}" --port 8002 \
                     > "${LOG_DIR}/${safe_model}_sglang.log" 2>&1 &
                 if wait_for_server 8002; then
-                    python ./scripts/bench_runner.py \
+                    "${BENCH_PY}" ./scripts/bench_runner.py \
                         --engine sglang --model "${model}" --base-url http://localhost:8002 \
                         --suite synthetic,sharegpt \
                         --corpus "${CORPUS_DIR}" \
@@ -418,7 +433,7 @@ run_grid() {
                     --model "${MODELS_DIR}/${model}" --port 8003 \
                     > "${LOG_DIR}/${safe_model}_max.log" 2>&1 &
                 if wait_for_server 8003; then
-                    python ./scripts/bench_runner.py \
+                    "${BENCH_PY}" ./scripts/bench_runner.py \
                         --engine max --model "${model}" --base-url http://localhost:8003 \
                         --suite synthetic,sharegpt \
                         --corpus "${CORPUS_DIR}" \
