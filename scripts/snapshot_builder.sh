@@ -297,10 +297,10 @@ main() {
             phase4
             phase5
             ;;
-        rust|1) phase1 ;;
-        venvs|2) phase2 ;;
-        models|3) phase3 ;;
-        corpus|4) phase4 ;;
+        rust|1) phase1; phase5 ;;
+        venvs|2) phase2; phase5 ;;
+        models|3) phase3; phase5 ;;
+        corpus|4) phase4; phase5 ;;
         upload|5) phase5 ;;
         # Quick patch path: rebuild rullur binary, then ship just it.
         # Reuses venvs/models/corpus already in B2 — saves ~40 min of
