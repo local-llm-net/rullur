@@ -99,13 +99,32 @@ fn compile_cuda_kernels(cuda_path: &Path) {
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let nvcc = cuda_path.join("bin/nvcc");
 
-    // Detect GPU architecture
-    let arch = detect_gpu_arch();
-    println!("cargo:warning=Compiling for GPU architecture: {}", arch);
+    // Architecture targets. `CUDA_ARCH` accepts either a single sm name
+    // ("sm_86") for a tight binary, or a semicolon-separated list
+    // ("sm_80;sm_86;sm_89;sm_90") to emit a multi-arch fatbin that loads on
+    // any of them. The latter is what shipping snapshots use so a single
+    // binary covers Ampere/Ada/Hopper grid cells.
+    let archs: Vec<String> = detect_gpu_arch()
+        .split(';')
+        .filter_map(|s| {
+            let s = s.trim();
+            if s.is_empty() {
+                None
+            } else {
+                Some(s.to_string())
+            }
+        })
+        .collect();
+    println!(
+        "cargo:warning=Compiling for GPU architectures: {}",
+        archs.join(",")
+    );
 
-    // Common NVCC flags
-    let common_flags = vec![
-        format!("-arch={}", arch),
+    // Common NVCC flags. For each requested sm we emit
+    // `-gencode arch=compute_XX,code=sm_XX`. Embedding the matching
+    // `compute_XX` PTX would also enable JIT to newer archs, but we keep
+    // the binary lean and rely on explicit gencode for each grid tier.
+    let mut common_flags = vec![
         "-O3".to_string(),
         "--compiler-options".to_string(),
         "-fPIC".to_string(),
@@ -114,6 +133,11 @@ fn compile_cuda_kernels(cuda_path: &Path) {
         "--use_fast_math".to_string(),
         "-lineinfo".to_string(), // For profiling
     ];
+    for arch in &archs {
+        let num = arch.trim_start_matches("sm_").trim_start_matches("sm");
+        common_flags.push("-gencode".to_string());
+        common_flags.push(format!("arch=compute_{num},code=sm_{num}"));
+    }
 
     // Compile each CUDA file
     let kernels = vec![

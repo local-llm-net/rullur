@@ -45,6 +45,14 @@ phase1() {
     cd "${PROJECT_ROOT}"
     # The `rullur` binary lives in `crates/rullur-cli` (`[[bin]] name = "rullur"`);
     # its `cuda` feature pulls in rullur-api/cuda → rullur-cuda, -executor, -distributed.
+    #
+    # CUDA_ARCH is read by `crates/rullur-cuda/build.rs` and forwarded to nvcc.
+    # Without it the build picks whatever GPU the builder happened to grab, which
+    # leaves a binary that only runs on that one sm. The grid spans sm_80
+    # (A100), sm_86 (RTX 3060/3090), sm_89 (RTX 4090 / L40S) and sm_90 (H100);
+    # a multi-arch fatbin covers all four with one rebuild.
+    export CUDA_ARCH="${CUDA_ARCH:-sm_80;sm_86;sm_89;sm_90}"
+    echo "Compiling CUDA kernels for: ${CUDA_ARCH}"
     cargo build --release -p rullur-cli --features cuda
     tar czf "${SNAPSHOT_DIR}/rullur-cuda-release-${GIT_SHA}.tar.gz" \
         -C "${PROJECT_ROOT}/target/release" \
