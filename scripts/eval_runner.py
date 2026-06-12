@@ -34,13 +34,30 @@ class EvalResult:
 
 
 def load_corpus(corpus_dir: str, dataset: str) -> list[dict[str, Any]]:
+    """Load benchmark corpus file. Accepts both JSONL (one object per line) and
+    a single top-level JSON array — the files in benchmark-corpus/ today ship
+    as `.jsonl` extensions but actually contain JSON arrays, which the strict
+    per-line loader rejected with "Expecting value: line 2 column 1". Skips
+    blank lines for tolerance to either format with trailing newlines.
+    """
     path = os.path.join(corpus_dir, f"{dataset}.jsonl")
     if not os.path.exists(path):
         return []
-    items = []
     with open(path) as f:
-        for line in f:
-            items.append(json.loads(line))
+        raw = f.read()
+    stripped = raw.lstrip()
+    if stripped.startswith("["):
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            return []
+        return data if isinstance(data, list) else []
+    items: list[dict[str, Any]] = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        items.append(json.loads(line))
     return items
 
 

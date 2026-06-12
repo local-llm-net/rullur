@@ -25,22 +25,39 @@ from typing import Any
 import aiohttp
 
 
+def _read_corpus_file(path: str) -> list[dict[str, Any]]:
+    """Accept either a JSON array or JSONL (one object per line).
+    Files in benchmark-corpus/ today are named `.jsonl` but actually
+    contain JSON arrays — the strict per-line loader died on line 2
+    (the first array element) with "Expecting value". Skip blank lines
+    either way."""
+    if not os.path.exists(path):
+        return []
+    with open(path) as f:
+        raw = f.read()
+    stripped = raw.lstrip()
+    if stripped.startswith("["):
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            return []
+        return data if isinstance(data, list) else []
+    out: list[dict[str, Any]] = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        out.append(json.loads(line))
+    return out
+
+
 def load_corpus(corpus_dir: str, suite: str) -> list[dict[str, Any]]:
     """Load prompts from the benchmark corpus."""
-    prompts: list[dict[str, Any]] = []
     if suite == "synthetic":
-        path = os.path.join(corpus_dir, "synthetic-prompts.jsonl")
-        if os.path.exists(path):
-            with open(path) as f:
-                for line in f:
-                    prompts.append(json.loads(line))
-    elif suite == "sharegpt":
-        path = os.path.join(corpus_dir, "sharegpt-traces.jsonl")
-        if os.path.exists(path):
-            with open(path) as f:
-                for line in f:
-                    prompts.append(json.loads(line))
-    return prompts
+        return _read_corpus_file(os.path.join(corpus_dir, "synthetic-prompts.jsonl"))
+    if suite == "sharegpt":
+        return _read_corpus_file(os.path.join(corpus_dir, "sharegpt-traces.jsonl"))
+    return []
 
 
 @dataclass
