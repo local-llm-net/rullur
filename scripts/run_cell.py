@@ -126,6 +126,17 @@ def find_gpu_offer(tier: str, max_dph: float,
         "cuda_max_good": {"gte": 12.4},
         "compute_cap": {"gte": f["min_compute_cap"]},
         "gpu_name": {"eq": f["gpu_name"]},
+        # gpu_frac < 0.5 = heavily-shared GPU host. We've seen these stall
+        # in `actual_status=None` for >1 h before ever booting the container
+        # while still billing. Demand a mostly-dedicated GPU.
+        "gpu_frac": {"gte": 0.5},
+        # disk_bw < 500 MB/s correlates with mid-tar-extract hangs and very
+        # slow image pulls. Filter aggressively — there are plenty of >2 GB/s
+        # 4090 offers at this price point.
+        "disk_bw": {"gte": 500},
+        # reliability2 < 0.99 hosts have been the source of every "container
+        # never starts" failure today. Same filter the smoke driver uses.
+        "reliability2": {"gte": 0.99},
         "order": [["dph_total", "asc"]],
         "type": "ask",
     }
