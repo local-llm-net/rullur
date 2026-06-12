@@ -189,12 +189,18 @@ wait_for_server() {
     local port="$1"
     # Default 300s. rullur is normally ready in 5-15s; vllm cold-loads with
     # cudagraph capture for 60-180s on a 1B-class model and longer on phi/llama.
-    # The previous 60s default killed vllm before its first ready response
-    # (we saw vllm log activity at +60s with no failure — just kill_server fired).
     local timeout="${2:-300}"
+    # Optional 3rd arg: pid of the server process. If it exits during the
+    # poll loop, return early instead of waiting the full timeout — saves
+    # ~5 min on rullur model-load crashes (e.g. unsupported architecture).
+    local server_pid="${3:-}"
     for ((i=0; i<timeout; i++)); do
         if curl -s "http://localhost:${port}/health" > /dev/null 2>&1; then
             return 0
+        fi
+        if [[ -n "${server_pid}" ]] && ! kill -0 "${server_pid}" 2>/dev/null; then
+            echo "server pid ${server_pid} exited before /health came up"
+            return 2
         fi
         sleep 1
     done
@@ -333,7 +339,7 @@ run_grid() {
             local rullur_pid=$!
             emit_event "engine" "server_starting" "engine=rullur" "model=${model}" "pid=${rullur_pid}"
 
-            if wait_for_server 8000; then
+            if wait_for_server 8000 60 "${rullur_pid}"; then
                 emit_event "engine" "ready" "engine=rullur" "model=${model}"
 
                 # Probe the readiness endpoint to capture pre-bench fallback
@@ -385,10 +391,17 @@ run_grid() {
             echo "--- vLLM ---"
             kill_server 8001
             if [[ -d "./venvs/vllm" ]]; then
+                # --served-model-name aliases the served name to the HF id
+                # that the bench client sends in its payload. Without it,
+                # vllm registers the model under its filesystem path
+                # ("./models/microsoft/Phi-3-mini-4k-instruct") and every
+                # bench request 404s with "The model X does not exist".
                 uv run --python ./venvs/vllm/bin/python -m vllm.entrypoints.openai.api_server \
                     --model "${MODELS_DIR}/${model}" --port 8001 \
+                    --served-model-name "${model}" \
                     > "${LOG_DIR}/${safe_model}_vllm.log" 2>&1 &
-                if wait_for_server 8001; then
+                local vllm_pid=$!
+                if wait_for_server 8001 300 "${vllm_pid}"; then
                     "${BENCH_PY}" ./scripts/bench_runner.py \
                         --engine vllm --model "${model}" --base-url http://localhost:8001 \
                         --suite synthetic,sharegpt \
@@ -411,8 +424,10 @@ run_grid() {
             if [[ -d "./venvs/sglang" ]]; then
                 uv run --python ./venvs/sglang/bin/python -m sglang.launch_server \
                     --model "${MODELS_DIR}/${model}" --port 8002 \
+                    --served-model-name "${model}" \
                     > "${LOG_DIR}/${safe_model}_sglang.log" 2>&1 &
-                if wait_for_server 8002; then
+                local sglang_pid=$!
+                if wait_for_server 8002 300 "${sglang_pid}"; then
                     "${BENCH_PY}" ./scripts/bench_runner.py \
                         --engine sglang --model "${model}" --base-url http://localhost:8002 \
                         --suite synthetic,sharegpt \
@@ -435,8 +450,10 @@ run_grid() {
             if [[ -d "./venvs/max" ]]; then
                 uv run --python ./venvs/max/bin/python -m modularmagic.serve \
                     --model "${MODELS_DIR}/${model}" --port 8003 \
+                    --served-model-name "${model}" \
                     > "${LOG_DIR}/${safe_model}_max.log" 2>&1 &
-                if wait_for_server 8003; then
+                local max_pid=$!
+                if wait_for_server 8003 300 "${max_pid}"; then
                     "${BENCH_PY}" ./scripts/bench_runner.py \
                         --engine max --model "${model}" --base-url http://localhost:8003 \
                         --suite synthetic,sharegpt \
