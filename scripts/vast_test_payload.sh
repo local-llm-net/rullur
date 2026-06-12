@@ -187,7 +187,11 @@ trap cleanup EXIT INT TERM
 # ---------------------------------------------------------------------------
 wait_for_server() {
     local port="$1"
-    local timeout="${2:-60}"
+    # Default 300s. rullur is normally ready in 5-15s; vllm cold-loads with
+    # cudagraph capture for 60-180s on a 1B-class model and longer on phi/llama.
+    # The previous 60s default killed vllm before its first ready response
+    # (we saw vllm log activity at +60s with no failure — just kill_server fired).
+    local timeout="${2:-300}"
     for ((i=0; i<timeout; i++)); do
         if curl -s "http://localhost:${port}/health" > /dev/null 2>&1; then
             return 0
