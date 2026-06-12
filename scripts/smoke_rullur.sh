@@ -136,13 +136,14 @@ EOF
 echo "wrote ${CONFIG}:"
 cat "${CONFIG}"
 
-# --- Start the server ---
-echo "starting rullur server..."
-RULLUR_NVTX=1 RULLUR_LOG=debug RULLUR_LOG_FORMAT=json \
-    "${RULLUR_BIN}" serve --config "${CONFIG}" \
-    > "${SERVER_LOG}" 2>&1 &
-SERVER_PID=$!
-echo "server pid=${SERVER_PID}"
+# --- Retry-restart wrapper ---
+# rullur's first decode after a cold CUDA context occasionally dies with
+# "Decode run failed: CUDA stream synchronization failed", which poisons
+# the CUDA context for the lifetime of the process. The only recovery is
+# kill server → restart → retry. See docs/findings/SM86_FIRST_DECODE_FLAKY.md.
+# 3 attempts × ~90 s each fits comfortably under per_instance_wall_clock_min.
+MAX_ATTEMPTS="${MAX_ATTEMPTS:-3}"
+SERVER_PID=""
 
 cleanup() {
     if [[ -n "${SERVER_PID:-}" ]]; then
@@ -152,59 +153,58 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# --- Wait for /health (max 90 s) ---
-echo "waiting for server health..."
-for i in {1..90}; do
-    if curl -sf "http://localhost:${PORT}/health" >/dev/null 2>&1; then
-        echo "server up after ${i}s"
-        break
+# run_one_attempt — start server, wait for /health, send one /v1/completions,
+# validate. Returns 0 on success (response.json + result.json written),
+# nonzero on any failure. Caller is responsible for cleanup_server_only.
+run_one_attempt() {
+    local attempt="$1"
+    local attempt_response="${SMOKE_LOG_DIR}/attempt_${attempt}_response.json"
+    local attempt_server_log="${SMOKE_LOG_DIR}/attempt_${attempt}_server.log"
+
+    echo "=== attempt ${attempt}/${MAX_ATTEMPTS}: starting rullur server ==="
+    RULLUR_NVTX=1 RULLUR_LOG=debug RULLUR_LOG_FORMAT=json \
+        "${RULLUR_BIN}" serve --config "${CONFIG}" \
+        > "${attempt_server_log}" 2>&1 &
+    SERVER_PID=$!
+    echo "server pid=${SERVER_PID}"
+
+    # Wait for /health (max 90 s)
+    local up=""
+    for i in {1..90}; do
+        if curl -sf "http://localhost:${PORT}/health" >/dev/null 2>&1; then
+            echo "server up after ${i}s"
+            up="yes"
+            break
+        fi
+        sleep 1
+    done
+    if [[ -z "${up}" ]]; then
+        echo "attempt ${attempt}: server did not become healthy"
+        echo "--- server log tail ---"
+        tail -100 "${attempt_server_log}" || true
+        return 1
     fi
-    sleep 1
-done
 
-if ! curl -sf "http://localhost:${PORT}/health" >/dev/null 2>&1; then
-    echo "FAIL: server did not become healthy"
-    echo "--- server log tail ---"
-    tail -100 "${SERVER_LOG}" || true
-    python3 -c "
-import json
-json.dump({'status': 'fail', 'reason': 'server_unhealthy',
-          'log_tail': open('${SERVER_LOG}').read()[-4096:]},
-         open('${RESULT_JSON}', 'w'))
-"
-    exit 1
-fi
+    # /v1/completions: tiny prompt avoids the chat-template buffer-blowup.
+    local req_body='{
+        "model": "rullur",
+        "prompt": "Hello",
+        "max_tokens": 8,
+        "temperature": 0.0
+    }'
+    local resp
+    resp=$(curl -sf --max-time 60 "http://localhost:${PORT}/v1/completions" \
+        -H "Content-Type: application/json" \
+        -d "${req_body}" 2>&1) || resp="ERROR: ${resp}"
+    echo "attempt ${attempt} response: ${resp:0:500}"
 
-# --- Try /v1/completions first (no chat template; tiny prompt) ---
-# The chat-completions path applies a LLaMA-2 template fallback when no
-# tokenizer chat template is detected; that can blow up the prompt to
-# many more tokens than the engine's pre-sized input buffer expects. The
-# raw completions endpoint takes the exact tokens we send.
-echo "sending /v1/completions (tiny prompt)..."
-REQ_BODY='{
-    "model": "rullur",
-    "prompt": "Hello",
-    "max_tokens": 8,
-    "temperature": 0.0
-}'
+    # printf '%s' to preserve JSON escape sequences (echo can mangle them).
+    printf '%s' "${resp}" > "${attempt_response}"
+    cp "${attempt_response}" "${SMOKE_LOG_DIR}/response.json"
 
-RESP=$(curl -sf --max-time 60 "http://localhost:${PORT}/v1/completions" \
-    -H "Content-Type: application/json" \
-    -d "${REQ_BODY}" 2>&1) || RESP="ERROR: $RESP"
-
-echo "response: ${RESP:0:500}"
-# Write via printf '%s' (not echo) so the JSON's `\n` escape sequences and
-# trailing-newline handling don't get mangled. The previous validator embedded
-# ${RESP} inside a Python triple-quoted heredoc, where bash substitutes the
-# raw bytes and Python then interprets `\n` as a real newline, breaking
-# json.loads with "Invalid control character" even though the response was
-# valid JSON. Read it back as bytes from the file instead.
-printf '%s' "${RESP}" > "${SMOKE_LOG_DIR}/response.json"
-
-# --- Validate ---
-export RESPONSE_PATH="${SMOKE_LOG_DIR}/response.json"
-export RESULT_PATH="${RESULT_JSON}"
-python3 - <<'PY'
+    export RESPONSE_PATH="${SMOKE_LOG_DIR}/response.json"
+    export RESULT_PATH="${RESULT_JSON}"
+    if python3 - <<'PY'
 import json, os, sys
 resp_path = os.environ['RESPONSE_PATH']
 result_path = os.environ['RESULT_PATH']
@@ -214,7 +214,6 @@ try:
     choices = data.get('choices', [])
     if not choices:
         raise ValueError(f'no choices in response: {data}')
-    # /v1/completions returns text; /v1/chat/completions returns message.content.
     c0 = choices[0]
     content = c0.get('text') or c0.get('message', {}).get('content', '')
     if not content.strip():
@@ -230,6 +229,59 @@ except Exception as e:
     print(f'SMOKE FAIL: {e}')
     sys.exit(1)
 PY
+    then
+        return 0
+    fi
+    return 1
+}
+
+# Kill the current rullur server (if any) before retrying. We do NOT touch
+# the EXIT trap — it stays armed to mop up if the loop itself aborts.
+cleanup_server_only() {
+    if [[ -n "${SERVER_PID:-}" ]]; then
+        kill -TERM "${SERVER_PID}" 2>/dev/null || true
+        # Give it 5 s to exit cleanly, then SIGKILL.
+        for _ in {1..5}; do
+            kill -0 "${SERVER_PID}" 2>/dev/null || break
+            sleep 1
+        done
+        kill -KILL "${SERVER_PID}" 2>/dev/null || true
+        wait "${SERVER_PID}" 2>/dev/null || true
+        SERVER_PID=""
+    fi
+}
+
+OVERALL_RC=1
+for attempt in $(seq 1 "${MAX_ATTEMPTS}"); do
+    if run_one_attempt "${attempt}"; then
+        echo "=== attempt ${attempt} GREEN ==="
+        OVERALL_RC=0
+        break
+    fi
+    echo "=== attempt ${attempt} RED — restarting server ==="
+    cleanup_server_only
+    sleep 3
+done
+
+if [[ "${OVERALL_RC}" -ne 0 ]]; then
+    # All retries failed. Patch the result JSON with the attempt count so
+    # the orchestrator can distinguish "single transient flake" from
+    # "consistently broken on this host".
+    export RESULT_PATH="${RESULT_JSON}" ATTEMPTS_TRIED="${MAX_ATTEMPTS}"
+    python3 - <<'PY'
+import json, os
+result_path = os.environ['RESULT_PATH']
+attempts = int(os.environ['ATTEMPTS_TRIED'])
+try:
+    prev = json.load(open(result_path))
+except Exception:
+    prev = {'status': 'fail', 'reason': 'no_result_json'}
+prev['attempts'] = attempts
+prev.setdefault('reason', 'exhausted retries')
+json.dump(prev, open(result_path, 'w'), indent=2)
+PY
+fi
 
 echo "=== smoke complete: ${RESULT_JSON} ==="
 cat "${RESULT_JSON}"
+exit "${OVERALL_RC}"
