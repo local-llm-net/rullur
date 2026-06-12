@@ -237,6 +237,13 @@ def append_ledger(iid: int, cost: float, run_id: str, cell_id: str) -> None:
 def build_onstart(*, run_id: str, cell_id: str, hf_name: str, gpu_tier: str,
                   engines: str, marker_key: str) -> str:
     safe_model = hf_name.replace("/", "--")
+    # Derive SKIP_ENGINES so vast_test_payload.sh runs only what --engines asked
+    # for. Every other engine becomes `<hf_name>:<engine>` in SKIP_ENGINES.
+    all_engines = ["rullur", "vllm", "sglang", "max"]
+    wanted = {e.strip() for e in engines.replace(",", " ").split() if e.strip()}
+    skip_engines = " ".join(
+        f"{hf_name}:{eng}" for eng in all_engines if eng not in wanted
+    )
     return f"""#!/usr/bin/env bash
 set -euxo pipefail
 exec > >(tee -a /var/log/rullur_cell.log) 2>&1
@@ -387,9 +394,12 @@ export DESTROY_ON_EXIT=0
 # vast_test_payload subprocesses inherit it regardless of how vast.ai
 # propagates the container-level env into nested shells.
 export RULLUR_DISABLE_CUDA_GRAPH="1"
-# vast_test_payload runs all 4 engines by default; SKIP_ENGINES lists which to skip.
-# Here we only ship `vllm` venv, so skip the others.
-export SKIP_ENGINES="{hf_name}:sglang {hf_name}:max"
+# vast_test_payload.sh runs all 4 engines unconditionally unless SKIP_ENGINES
+# names them. Derive SKIP_ENGINES from --engines so a "--engines vllm" cell
+# actually runs only vllm (otherwise rullur runs first for 10 minutes and
+# we pay for engine work the cell didn't ask for, as happened on cells
+# v1-v7 of the dry-run).
+export SKIP_ENGINES="{skip_engines}"
 chmod +x scripts/vast_test_payload.sh
 
 set +e
