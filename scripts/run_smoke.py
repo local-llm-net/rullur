@@ -103,12 +103,20 @@ def find_gpu_offer(tier: str, max_dph: float, skip: set[int]) -> dict | None:
 
     Require reliability2 >= 0.99 and disk_bw >= 500 MB/s — still cheap on
     the 3060 tier (plenty of offers at $0.06-$0.12/hr meet both).
+
+    `cuda_max_good >= 12.4`: the rullur binary is built inside
+    pytorch:2.4.0-cuda12.4-cudnn9-devel, which links cudart 12.4. Hosts
+    with an older driver (cuda_max_good=12.2, driver=535.x) load the
+    binary but fail at the first `cudaStreamCreate` with
+    "Failed to create CUDA stream" because the runtime can't talk to the
+    older driver. Filter those out at offer time rather than wasting
+    a $0.005 instance discovering it the hard way.
     """
     f = TIER_FILTERS[tier]
     query = {
         "verified": {"eq": True}, "external": {"eq": False}, "rentable": {"eq": True},
         "dph_total": {"lte": max_dph}, "disk_space": {"gte": 50},
-        "gpu_ram": {"gte": f["min_gpu_ram_mb"]}, "cuda_max_good": {"gte": 12.1},
+        "gpu_ram": {"gte": f["min_gpu_ram_mb"]}, "cuda_max_good": {"gte": 12.4},
         "compute_cap": {"gte": f["min_compute_cap"]}, "gpu_name": {"eq": f["gpu_name"]},
         "reliability2": {"gte": 0.99},
         "disk_bw": {"gte": 500},
@@ -208,6 +216,13 @@ trap "kill $SYNC_PID 2>/dev/null || true" EXIT
 
 cd /root
 mkdir -p models
+
+echo "=== nvidia-smi state ==="
+nvidia-smi --query-gpu=name,driver_version,compute_cap,memory.total --format=csv 2>&1 || echo "nvidia-smi not available"
+echo "--- nvcc ---"
+nvcc --version 2>&1 | tail -3 || echo "nvcc not in PATH"
+echo "--- cudart ---"
+ldconfig -p 2>/dev/null | grep -i cudart | head -3 || echo "ldconfig cudart not found"
 
 echo "=== pull smoke_rullur.sh from B2 ==="
 rclone copyto "b2:${{B2_BUCKET}}/smoke-scripts/smoke_rullur.sh" /root/smoke_rullur.sh --checksum
