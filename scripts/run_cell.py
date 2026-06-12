@@ -239,8 +239,13 @@ def build_onstart(*, run_id: str, cell_id: str, hf_name: str, gpu_tier: str,
     safe_model = hf_name.replace("/", "--")
     # Derive SKIP_ENGINES so vast_test_payload.sh runs only what --engines asked
     # for. Every other engine becomes `<hf_name>:<engine>` in SKIP_ENGINES.
+    # Also normalize the engines list to whitespace-separated so the bash
+    # `for engine in {engines_list}` loop iterates per-engine. With a raw
+    # comma-separated string ("rullur,vllm,sglang,max") bash treats the whole
+    # thing as a single token and the per-engine venv pull never fires.
     all_engines = ["rullur", "vllm", "sglang", "max"]
     wanted = {e.strip() for e in engines.replace(",", " ").split() if e.strip()}
+    engines_list = " ".join(e for e in all_engines if e in wanted)
     skip_engines = " ".join(
         f"{hf_name}:{eng}" for eng in all_engines if eng not in wanted
     )
@@ -309,7 +314,7 @@ rclone copyto "b2:${{B2_BUCKET}}/snapshots/uv-venv-bench-latest.tar.gz" \\
 rclone copyto "b2:${{B2_BUCKET}}/snapshots/versions.json" \\
     /root/snapshots/versions.json --checksum 2>/dev/null || true
 
-for engine in {engines}; do
+for engine in {engines_list}; do
     case "$engine" in
         rullur) ;;  # binary already pulled above
         vllm|sglang|max)
