@@ -124,21 +124,33 @@ def find_gpu_offer(tier: str, max_dph: float, skip: set[int]) -> dict | None:
 def latest_rullur_tarball() -> str:
     """Find the most recently built rullur binary tarball in B2.
 
-    `rclone lsf --include` filters on the LAST path component (the file
-    basename), not the prefix path — and `lsf` walks recursively by default,
-    so we still get nested dir entries. Use --max-depth 1 + an explicit
-    `.startswith` filter to keep only real top-level tarballs.
+    The filename suffix is a git SHA, which sorts alphabetically — not
+    chronologically. A build with sha=0c574cc would otherwise lose to an
+    older sha=d17e613. Use `rclone lsf --format tp` so we get
+    (timestamp, path) and pick the highest timestamp; fall back to
+    reverse-alphabetic if the format string isn't honored by this rclone
+    version.
     """
-    rc = _rclone("lsf", f"b2:{BUCKET}/snapshots/", "--max-depth", "1")
-    candidates = [n.strip().rstrip("/") for n in rc.stdout.splitlines() if n.strip()]
-    tarballs = sorted(
-        [n for n in candidates if n.startswith("rullur-cuda-release-") and n.endswith(".tar.gz")],
-        reverse=True,
-    )
-    if not tarballs:
+    rc = _rclone("lsf", f"b2:{BUCKET}/snapshots/", "--max-depth", "1",
+                 "--format", "tp", "--separator", "|")
+    candidates: list[tuple[str, str]] = []
+    for line in rc.stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if "|" in line:
+            ts, name = line.split("|", 1)
+        else:
+            ts, name = "", line
+        name = name.rstrip("/")
+        if name.startswith("rullur-cuda-release-") and name.endswith(".tar.gz"):
+            candidates.append((ts, name))
+    if not candidates:
         print("error: no rullur-cuda-release-*.tar.gz in b2 snapshots/", file=sys.stderr)
         sys.exit(1)
-    return tarballs[0]
+    # Sort by (timestamp DESC, name DESC). Empty ts falls to the bottom.
+    candidates.sort(key=lambda x: (x[0] or "", x[1]), reverse=True)
+    return candidates[0][1]
 
 
 def upload_smoke_script_to_b2() -> None:
