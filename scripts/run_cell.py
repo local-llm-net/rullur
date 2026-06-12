@@ -265,8 +265,44 @@ cd /root
 mkdir -p snapshots models benchmark-corpus scripts
 
 echo "=== pulling snapshots/ ==="
-rclone copy "b2:${{B2_BUCKET}}/snapshots/" /root/snapshots/ \\
-    --include "*.tar.gz" --include "versions.json" --transfers 4 --checksum
+# Pull only what this cell needs. The previous bulk `rclone copy snapshots/`
+# fetched ~7 GB of vllm/sglang/max venvs even when --engines was just
+# "rullur", and a single hung tar -xzf of uv-venv-vllm-latest.tar.gz
+# stalled the cell for 50+ min in our first attempt. Drive artifact
+# selection from the --engines list instead.
+#
+# Always-needed: the newest rullur binary + the bench client venv + versions.json.
+# Per requested engine: only that engine's venv tarball.
+NEWEST_RULLUR_REMOTE=$(rclone lsf "b2:${{B2_BUCKET}}/snapshots/" --max-depth 1 \\
+    --format tp --separator "|" 2>/dev/null \\
+    | awk -F'|' '$2 ~ /^rullur-cuda-release-.*\\.tar\\.gz$/ {{print $1"|"$2}}' \\
+    | sort -r | head -1 | cut -d'|' -f2)
+if [[ -z "$NEWEST_RULLUR_REMOTE" ]]; then
+    echo "FAIL: no rullur-cuda-release-*.tar.gz in snapshots/"; exit 1
+fi
+echo "  pull rullur binary: $NEWEST_RULLUR_REMOTE"
+rclone copyto "b2:${{B2_BUCKET}}/snapshots/$NEWEST_RULLUR_REMOTE" \\
+    /root/snapshots/$NEWEST_RULLUR_REMOTE --checksum
+
+echo "  pull bench venv"
+rclone copyto "b2:${{B2_BUCKET}}/snapshots/uv-venv-bench-latest.tar.gz" \\
+    /root/snapshots/uv-venv-bench-latest.tar.gz --checksum
+
+rclone copyto "b2:${{B2_BUCKET}}/snapshots/versions.json" \\
+    /root/snapshots/versions.json --checksum 2>/dev/null || true
+
+for engine in {engines}; do
+    case "$engine" in
+        rullur) ;;  # binary already pulled above
+        vllm|sglang|max)
+            venv_tar="uv-venv-${{engine}}-latest.tar.gz"
+            echo "  pull engine venv: $venv_tar"
+            rclone copyto "b2:${{B2_BUCKET}}/snapshots/$venv_tar" \\
+                "/root/snapshots/$venv_tar" --checksum
+            ;;
+        *) echo "  unknown engine '$engine'; skipping venv pull" ;;
+    esac
+done
 
 echo "=== pulling models/{safe_model}.tar.gz ==="
 rclone copyto "b2:${{B2_BUCKET}}/models/{safe_model}.tar.gz" \\
