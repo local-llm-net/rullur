@@ -121,6 +121,57 @@ def find_tokenizer(path: Path) -> str:
     return str(path)
 
 
+def extract_model_params(path: Path) -> dict:
+    """Pull the [model.params] fields rullur's ModelConfig requires straight from
+    HF config.json. Rullur fails to load the server otherwise:
+
+        Failed to parse config: TOML parse error at line 8, column 1
+        | [model.params]
+        | missing field `num_layers`
+
+    HF config.json key names vary per family; collapse them to rullur's
+    `num_layers / hidden_size / intermediate_size / num_heads / num_kv_heads /
+    vocab_size / max_seq_len / rope_theta / rms_norm_eps`. Falls back to safe
+    llama-ish defaults if config.json is missing so the script keeps working
+    on minimal model dirs.
+    """
+    config_json = path / "config.json"
+    defaults = {
+        "num_layers": 22,
+        "hidden_size": 2048,
+        "intermediate_size": 5632,
+        "num_heads": 32,
+        "num_kv_heads": 32,
+        "vocab_size": 32000,
+        "max_seq_len": 2048,
+        "rope_theta": 10000.0,
+        "rms_norm_eps": 1e-5,
+    }
+    if not config_json.exists():
+        return defaults
+    try:
+        with open(config_json) as f:
+            cfg = json.load(f)
+    except Exception:
+        return defaults
+    num_heads = cfg.get("num_attention_heads", defaults["num_heads"])
+    return {
+        "num_layers": cfg.get("num_hidden_layers", defaults["num_layers"]),
+        "hidden_size": cfg.get("hidden_size", defaults["hidden_size"]),
+        "intermediate_size": cfg.get(
+            "intermediate_size", defaults["intermediate_size"]
+        ),
+        "num_heads": num_heads,
+        "num_kv_heads": cfg.get("num_key_value_heads", num_heads),
+        "vocab_size": cfg.get("vocab_size", defaults["vocab_size"]),
+        "max_seq_len": cfg.get(
+            "max_position_embeddings", defaults["max_seq_len"]
+        ),
+        "rope_theta": cfg.get("rope_theta", defaults["rope_theta"]),
+        "rms_norm_eps": cfg.get("rms_norm_eps", defaults["rms_norm_eps"]),
+    }
+
+
 def generate_config(
     model_path: str,
     architecture: str | None,
@@ -139,6 +190,7 @@ def generate_config(
 
     # Derive model name from directory
     model_name = path.name
+    params = extract_model_params(path)
 
     lines = [
         "# Auto-generated model config for Rullur benchmark grid",
@@ -149,7 +201,15 @@ def generate_config(
         'size = "custom"',
         "",
         "[model.params]",
-        "# Parameters are auto-detected from config.json when possible",
+        f'num_layers = {params["num_layers"]}',
+        f'hidden_size = {params["hidden_size"]}',
+        f'intermediate_size = {params["intermediate_size"]}',
+        f'num_heads = {params["num_heads"]}',
+        f'num_kv_heads = {params["num_kv_heads"]}',
+        f'vocab_size = {params["vocab_size"]}',
+        f'max_seq_len = {params["max_seq_len"]}',
+        f'rope_theta = {params["rope_theta"]}',
+        f'rms_norm_eps = {params["rms_norm_eps"]}',
         "",
         "[weights]",
         f'path = "{weights_path}"',
@@ -186,8 +246,13 @@ def main() -> None:
     parser.add_argument("--architecture", default=None, help="Override architecture detection")
     parser.add_argument("--backend", default="cuda", help="Runtime backend")
     parser.add_argument("--port", type=int, default=8000, help="Server port")
-    parser.add_argument("--max-batch-size", type=int, default=8, help="Max batch size")
-    parser.add_argument("--max-seq-len", type=int, default=4096, help="Max sequence length")
+    # Rullur's v1 GPU KV cache supports batch=1 only; the loader clamps higher
+    # values back down to 1 and the downstream input/output buffers end up sized
+    # for 1, so any value >1 causes a "Host copy size mismatch for BufferId(N)"
+    # at request time. Match the smoke driver's default until rullur graduates
+    # to continuous batching.
+    parser.add_argument("--max-batch-size", type=int, default=1, help="Max batch size")
+    parser.add_argument("--max-seq-len", type=int, default=2048, help="Max sequence length")
     parser.add_argument("--output", default=None, help="Output file (default stdout)")
     args = parser.parse_args()
 

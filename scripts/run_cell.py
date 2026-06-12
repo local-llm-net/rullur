@@ -323,8 +323,13 @@ echo "=== pulling benchmark-corpus/ ==="
 rclone copy "b2:${{B2_BUCKET}}/benchmark-corpus/" /root/benchmark-corpus/ --checksum
 
 # --- Pull rullur source for scripts/vast_test_payload.sh + gpu_sampler.py etc ---
-SRC_REMOTE=$(rclone lsf "b2:${{B2_BUCKET}}/snapshots-src/" 2>/dev/null \\
-    | sort -r | head -1)
+# Same B2-mtime sort as the binary selector — the filename suffix is a git SHA
+# which is alphabetical, not chronological, so a plain `sort -r` would pick an
+# older src tarball over a newly built one whose SHA happens to start with 0.
+SRC_REMOTE=$(rclone lsf "b2:${{B2_BUCKET}}/snapshots-src/" --max-depth 1 \\
+    --format tp --separator "|" 2>/dev/null \\
+    | awk -F'|' '$2 ~ /\\.tar\\.gz$/ {{print $1"|"$2}}' \\
+    | sort -r | head -1 | cut -d'|' -f2)
 if [[ -z "$SRC_REMOTE" ]]; then
     echo "FAIL: no source tarball found in snapshots-src/"; exit 1
 fi
