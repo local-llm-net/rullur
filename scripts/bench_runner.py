@@ -122,32 +122,65 @@ async def run_single_request(
                 m.error = f"HTTP {resp.status}: {text[:200]}"
                 return m
 
-            async for line in resp.content:
-                line = line.decode("utf-8").strip()
-                if not line.startswith("data: "):
-                    continue
-                data = line[6:]
-                if data == "[DONE]":
-                    break
-                try:
-                    chunk = json.loads(data)
-                except json.JSONDecodeError:
-                    continue
+            # Sniff Content-Type to decide SSE vs single-JSON. rullur's
+            # /v1/chat/completions ignores the stream flag and returns one
+            # JSON body — bench previously left token_count at 0 because no
+            # line started with "data: ". vllm/sglang/max all honor stream.
+            content_type = resp.headers.get("Content-Type", "").lower()
+            is_sse = "text/event-stream" in content_type
 
+            if is_sse:
+                async for line in resp.content:
+                    line = line.decode("utf-8").strip()
+                    if not line.startswith("data: "):
+                        continue
+                    data = line[6:]
+                    if data == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data)
+                    except json.JSONDecodeError:
+                        continue
+
+                    now = time.time()
+                    if first_token_time is None:
+                        first_token_time = now
+                        m.first_token_ts = first_token_time
+
+                    choices = chunk.get("choices", [])
+                    for c in choices:
+                        delta = c.get("delta", {})
+                        if delta.get("content"):
+                            token_count += 1
+                            m.token_timestamps.append(now)
+
+                    last_token_time = now
+            else:
+                # Single JSON response. We can't see per-token timing here, so
+                # TTFT collapses to total_time and TPOT is total / token_count.
+                # Better than reporting zeros.
+                body = await resp.read()
                 now = time.time()
-                if first_token_time is None:
-                    first_token_time = now
-                    m.first_token_ts = first_token_time
-
-                # Count tokens from choices
-                choices = chunk.get("choices", [])
-                for c in choices:
-                    delta = c.get("delta", {})
-                    if delta.get("content"):
-                        token_count += 1
-                        m.token_timestamps.append(now)
-
+                first_token_time = now
                 last_token_time = now
+                try:
+                    chunk = json.loads(body)
+                except json.JSONDecodeError:
+                    chunk = {}
+                for c in chunk.get("choices", []):
+                    msg = c.get("message", {})
+                    content = msg.get("content")
+                    if not content:
+                        # /v1/completions-style fallback
+                        content = c.get("text")
+                    if content:
+                        # Token count from usage if available, else rough split.
+                        usage = chunk.get("usage", {}) or {}
+                        token_count = int(
+                            usage.get("completion_tokens", 0)
+                        ) or len(content.split())
+                        if token_count:
+                            m.token_timestamps.append(now)
 
         m.last_token_ts = last_token_time
         m.input_tokens = prompt.get("input_tokens", 0)
