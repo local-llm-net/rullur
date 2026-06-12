@@ -321,21 +321,20 @@ echo "=== pulling source $SRC_REMOTE ==="
 rclone copyto "b2:${{B2_BUCKET}}/snapshots-src/$SRC_REMOTE" /root/rullur-src.tar.gz --checksum
 mkdir -p /root/rullur-src && tar -xzf /root/rullur-src.tar.gz -C /root/rullur-src
 
-# --- Stage on instance: vast_test_payload expects ./rullur, ./venvs, ./models/{{model}}, ./benchmark-corpus, ./scripts/* ---
-echo "=== extracting snapshots (newest rullur binary wins) ==="
-# Extract every snapshot tarball. The rullur-cuda-release-*.tar.gz tarballs
-# all unpack a `/root/rullur` binary at the same path; the alphabetically-
-# last tarball would win the for-loop, but the basename is a git SHA which
-# is not chronological. Extract non-rullur tarballs first, then explicitly
-# extract the newest rullur-cuda-release tarball last so it wins.
-for tar in /root/snapshots/*.tar.gz; do
+# --- Stage on instance: vast_test_payload expects ./rullur, ./venvs/{{engine}}, ./models/{{model}}, ./benchmark-corpus, ./scripts/* ---
+echo "=== extracting snapshots ==="
+# Venv tarballs have top-level entries `bench/`, `vllm/`, `sglang/`, `max/`
+# (per snapshot_builder.sh phase2: `tar czf ... -C ${{venv_base}} <engine>`).
+# Extract them under /root/venvs/ so they land at /root/venvs/<engine>/ —
+# which is where vast_test_payload.sh looks (`if [[ -d ./venvs/<engine> ]]`).
+mkdir -p /root/venvs
+for tar in /root/snapshots/uv-venv-*.tar.gz; do
+    [[ -e "$tar" ]] || continue
     base=$(basename "$tar")
-    case "$base" in
-        rullur-cuda-release-*) continue ;;  # handled below
-    esac
-    echo "  extract $base"
-    tar -xzf "$tar" -C /root
+    echo "  extract $base -> /root/venvs/"
+    tar -xzf "$tar" -C /root/venvs
 done
+
 NEWEST_RULLUR=$(ls -t /root/snapshots/rullur-cuda-release-*.tar.gz 2>/dev/null | head -1)
 if [[ -z "$NEWEST_RULLUR" ]]; then
     echo "FAIL: no rullur-cuda-release-*.tar.gz in snapshots/"; exit 1
@@ -356,7 +355,11 @@ cp -r /root/rullur-src/scripts/* /root/scripts/
 if [[ ! -x /root/rullur ]]; then
     echo "FAIL: /root/rullur not found after snapshot extraction"; ls -la /root | head -20; exit 1
 fi
-ls -la /root/rullur /root/venvs 2>&1 | head -10
+# Diagnostic only — don't let a missing /root/venvs (or empty listing) abort the
+# whole onstart via `set -euo pipefail`. The actual existence check is per-engine
+# inside vast_test_payload.sh (`if [[ -d ./venvs/<engine> ]]`).
+ls -la /root/rullur 2>&1 | head -5 || true
+ls -la /root/venvs/ 2>&1 | head -10 || true
 
 # --- Run the payload ---
 cd /root
