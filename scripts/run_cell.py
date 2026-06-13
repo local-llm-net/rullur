@@ -257,7 +257,8 @@ echo "=== rullur cell run $(date -u +%FT%TZ) cell={cell_id} ==="
 # --- Tools we need ---
 apt-get update -y
 apt-get install -y --no-install-recommends \\
-    curl ca-certificates git unzip jq lsof psmisc procps
+    curl ca-certificates git unzip jq lsof psmisc procps \\
+    libnuma1
 curl -sfL https://rclone.org/install.sh | bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
