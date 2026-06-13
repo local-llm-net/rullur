@@ -155,25 +155,29 @@ def find_gpu_offer(tier: str, max_dph: float,
     return offers[offer_rank]
 
 
-def create_instance(offer: dict, label: str, onstart_b64: str) -> int | None:
+def create_instance(offer: dict, label: str, onstart_b64: str,
+                    enable_cuda_graph: bool = False) -> int | None:
+    # CUDA graph capture default: OFF. The runtime classifier in rullur-cuda
+    # defaults to "cuda-ada" (sm_version=89) when RULLUR_CUDA_ARCH/CUDA_ARCH
+    # are unset, which turns capture on even on Ampere where the captured
+    # decode graph collides with variable-length prefill input_ids. Leaving
+    # it off across the grid until the underlying bug is fixed.
+    # The --enable-cuda-graph flag forces it on for sm_89 TTFT experiments.
+    env = {
+        "B2_APPLICATION_KEY_ID": KEY_ID,
+        "B2_APPLICATION_KEY": APP_KEY,
+        "B2_BUCKET": BUCKET,
+    }
+    if enable_cuda_graph:
+        env["RULLUR_FORCE_CUDA_GRAPH"] = "1"
+    else:
+        env["RULLUR_DISABLE_CUDA_GRAPH"] = "1"
     payload = {
         "client_id": "me",
         "image": "pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel",
         "disk": 200,
         "label": label,
-        "env": {
-            "B2_APPLICATION_KEY_ID": KEY_ID,
-            "B2_APPLICATION_KEY": APP_KEY,
-            "B2_BUCKET": BUCKET,
-            # Disable CUDA graph capture for the same reason as the smoke:
-            # the runtime classifier in rullur-cuda defaults to "cuda-ada"
-            # (sm_version=89) when RULLUR_CUDA_ARCH/CUDA_ARCH are unset, which
-            # turns on graph capture even on Ampere where the captured decode
-            # graph collides with variable-length prefill input_ids. Until
-            # the underlying bug is fixed in rullur-cuda we leave capture off
-            # everywhere by default.
-            "RULLUR_DISABLE_CUDA_GRAPH": "1",
-        },
+        "env": env,
         "onstart": f"echo '{onstart_b64}' | base64 -d > /onstart.sh && bash /onstart.sh",
         "runtype": "ssh",
     }
@@ -235,7 +239,13 @@ def append_ledger(iid: int, cost: float, run_id: str, cell_id: str) -> None:
 
 
 def build_onstart(*, run_id: str, cell_id: str, hf_name: str, gpu_tier: str,
-                  engines: str, marker_key: str) -> str:
+                  engines: str, marker_key: str,
+                  enable_cuda_graph: bool = False) -> str:
+    cuda_graph_env = (
+        'RULLUR_FORCE_CUDA_GRAPH="1"'
+        if enable_cuda_graph
+        else 'RULLUR_DISABLE_CUDA_GRAPH="1"'
+    )
     safe_model = hf_name.replace("/", "--")
     # Derive SKIP_ENGINES so vast_test_payload.sh runs only what --engines asked
     # for. Every other engine becomes `<hf_name>:<engine>` in SKIP_ENGINES.
@@ -396,10 +406,11 @@ export RUN_ID="{run_id}"
 export GPU_TIER="{gpu_tier}"
 export MODELS="{hf_name}"
 export DESTROY_ON_EXIT=0
-# Belt-and-suspenders: also export RULLUR_DISABLE_CUDA_GRAPH here so
+# Belt-and-suspenders: also export the CUDA graph flag here so
 # vast_test_payload subprocesses inherit it regardless of how vast.ai
-# propagates the container-level env into nested shells.
-export RULLUR_DISABLE_CUDA_GRAPH="1"
+# propagates the container-level env into nested shells. Mirrors the
+# choice made in create_instance.
+export {cuda_graph_env}
 # vast_test_payload.sh runs all 4 engines unconditionally unless SKIP_ENGINES
 # names them. Derive SKIP_ENGINES from --engines so a "--engines vllm" cell
 # actually runs only vllm (otherwise rullur runs first for 10 minutes and
@@ -439,6 +450,8 @@ def main() -> int:
     ap.add_argument("--poll-min", type=int, default=120, help="how long the driver polls (min)")
     ap.add_argument("--skip-offers", default="", help="comma-separated offer IDs to exclude (eg. ones that stuck on boot)")
     ap.add_argument("--offer-rank", type=int, default=0, help="N-th cheapest offer (0=cheapest)")
+    ap.add_argument("--enable-cuda-graph", action="store_true",
+                    help="Set RULLUR_FORCE_CUDA_GRAPH=1 (default disables capture)")
     args = ap.parse_args()
 
     _check_env()
@@ -454,6 +467,7 @@ def main() -> int:
         gpu_tier=args.tier,
         engines=args.engines,
         marker_key=marker_key,
+        enable_cuda_graph=args.enable_cuda_graph,
     )
     onstart_b64 = base64.b64encode(onstart.encode()).decode()
 
@@ -472,7 +486,8 @@ def main() -> int:
          offer_id=offer["id"], gpu=offer.get("gpu_name"),
          gpu_ram=offer.get("gpu_ram"), dph=dph, projected_max_cost_usd=projected)
 
-    iid = create_instance(offer, label, onstart_b64)
+    iid = create_instance(offer, label, onstart_b64,
+                          enable_cuda_graph=args.enable_cuda_graph)
     if iid is None:
         return 1
 
