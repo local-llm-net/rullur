@@ -102,12 +102,23 @@ def guess_architecture(model_path: str) -> str | None:
 
 
 def find_weights(path: Path) -> tuple[str, str]:
-    """Find the first safetensors or pytorch weights file."""
+    """Find the first safetensors or pytorch weights file.
+
+    Skip macOS AppleDouble files (`._<name>`) — they sort before real
+    `.safetensors` files alphabetically, and rullur's SafeTensors parser
+    blows up on them with "HeaderTooLarge". We saw this on SmolLM2-1.7B
+    where a Mac-built tarball carried `._model.safetensors` next to
+    `model.safetensors`.
+    """
     # Prefer .safetensors
     for f in sorted(path.glob("*.safetensors")):
+        if f.name.startswith("._") or f.name.startswith("."):
+            continue
         return str(f), "safetensors"
     # Fallback to bin
     for f in sorted(path.glob("*.bin")):
+        if f.name.startswith("._") or f.name.startswith("."):
+            continue
         return str(f), "pytorch"
     return "", "safetensors"
 
