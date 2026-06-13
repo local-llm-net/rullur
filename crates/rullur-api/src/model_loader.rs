@@ -137,6 +137,10 @@ pub struct ModelInfo {
     pub params: Option<CustomModelParams>,
 }
 
+fn default_tie_word_embeddings() -> bool {
+    false
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CustomModelParams {
     pub num_layers: usize,
@@ -148,6 +152,13 @@ pub struct CustomModelParams {
     pub max_seq_len: usize,
     pub rope_theta: f32,
     pub rms_norm_eps: f32,
+    /// Whether the language-model head shares weights with the input
+    /// embedding (llama-family default for small models like SmolLM2, Phi-3,
+    /// etc.). When true, the model file ships no `lm_head.weight` tensor —
+    /// the loader reuses `embed_tokens.weight` instead. Defaults to false
+    /// to preserve the prior TOML schema.
+    #[serde(default = "default_tie_word_embeddings")]
+    pub tie_word_embeddings: bool,
 }
 
 /// Quantization format for model weights
@@ -252,7 +263,7 @@ impl ModelConfig {
                 first_moe_layer: None,
                 routed_scaling_factor: None,
                 rope_head_dim: None,
-                tie_word_embeddings: false,
+                tie_word_embeddings: params.tie_word_embeddings,
                 eos_token_id: None,
             });
         }

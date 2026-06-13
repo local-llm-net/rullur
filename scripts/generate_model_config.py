@@ -180,6 +180,11 @@ def extract_model_params(path: Path) -> dict:
         ),
         "rope_theta": cfg.get("rope_theta", defaults["rope_theta"]),
         "rms_norm_eps": cfg.get("rms_norm_eps", defaults["rms_norm_eps"]),
+        # llama-family models like SmolLM2, Phi-3, TinyLlama-large vary on this.
+        # If the HF config sets it, rullur's loader needs to know so it reuses
+        # the input embedding weight as lm_head rather than expecting a
+        # separate lm_head.weight tensor (which the file doesn't ship).
+        "tie_word_embeddings": bool(cfg.get("tie_word_embeddings", False)),
     }
 
 
@@ -221,6 +226,7 @@ def generate_config(
         f'max_seq_len = {params["max_seq_len"]}',
         f'rope_theta = {params["rope_theta"]}',
         f'rms_norm_eps = {params["rms_norm_eps"]}',
+        f'tie_word_embeddings = {str(params["tie_word_embeddings"]).lower()}',
         "",
         "[weights]",
         f'path = "{weights_path}"',
