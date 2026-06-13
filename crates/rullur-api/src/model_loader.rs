@@ -466,8 +466,13 @@ impl ModelLoader {
         tracing::info!(batch = kv_batch, "KV cache initialized");
 
         // Step 4: Build compute graph
+        // build_graph_for_metadata dispatches on metadata.architecture across
+        // llama/phi/gemma/qwen/mistral/etc, while the older self.build_graph
+        // hardcoded Llama and errored with "Currently only LLaMA architecture
+        // is supported" for everything else. Use the dispatcher so phi-3,
+        // gemma-2, qwen2.5 etc. all work from the [model] config-file path.
         tracing::info!("Building compute graph...");
-        let (graph, weight_tensor_ids) = self.build_graph(&metadata)?;
+        let (graph, weight_tensor_ids) = Self::build_graph_for_metadata(&metadata)?;
         tracing::info!(
             "Built graph with {} ops, {} tensors",
             graph.ops.len(),
@@ -625,7 +630,12 @@ impl ModelLoader {
         create_backend_from_type(backend_type)
     }
 
-    /// Build compute graph for the model
+    /// Build compute graph for the model — DEPRECATED, kept for reference.
+    /// Replaced by Self::build_graph_for_metadata which dispatches across
+    /// architectures (llama/phi/gemma/qwen/mistral/...). This method only
+    /// builds the llama graph and errored with "Currently only LLaMA
+    /// architecture is supported" for everything else.
+    #[allow(dead_code)]
     fn build_graph(&self, metadata: &ModelMetadata) -> ApiResult<(ComputeGraph, Vec<TensorId>)> {
         // Currently only supports LLaMA architecture
         if metadata.architecture != ModelArchitecture::Llama {
