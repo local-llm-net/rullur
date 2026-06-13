@@ -111,6 +111,7 @@ impl InferenceEngine {
         tokenizer_path: &str,
         session: Arc<InferenceSession>,
         max_seq_len: usize,
+        max_batch_size: usize,
         eos_token_id_override: Option<u32>,
         dtype: DataType,
     ) -> ApiResult<Self> {
@@ -120,6 +121,7 @@ impl InferenceEngine {
             session,
             None,
             max_seq_len,
+            max_batch_size,
             eos_token_id_override,
             dtype,
         )
@@ -132,6 +134,7 @@ impl InferenceEngine {
         session: Arc<InferenceSession>,
         draft_session: Option<Arc<InferenceSession>>,
         max_seq_len: usize,
+        max_batch_size: usize,
         eos_token_id_override: Option<u32>,
         dtype: DataType,
     ) -> ApiResult<Self> {
@@ -190,12 +193,24 @@ impl InferenceEngine {
 
         // Initialize GPU-resident KV cache for autoregressive generation.
         // This eliminates host↔device copies on every attention layer.
+        //
+        // Use max_batch_size from the runtime config rather than a hardcoded
+        // 32. v1 GPU KV cache supports batch=1 only; for larger configurations
+        // the model_loader caps to 1 with a warning. Hardcoding 32 here meant
+        // we allocated 32x the KV cache the runtime would ever use, which
+        // OOMed on a 4090 for any model with 32 KV heads (SmolLM2: 24 layers
+        // x 32 heads x 64 hd x 2 (k+v) x 4 bytes x 2048 seq x 32 batch = 24
+        // GB, exceeds 4090 VRAM). The model_loader's pre-call had already
+        // sized the cache correctly; this second call was silently
+        // overwriting it with the oversized one.
+        let kv_batch = max_batch_size.max(1).min(1);
         backend
-            .init_kv_cache(num_layers, 32, max_seq_len, num_kv_heads, head_dim)
+            .init_kv_cache(num_layers, kv_batch, max_seq_len, num_kv_heads, head_dim)
             .map_err(|e| ApiError::Internal(format!("Failed to initialize KV cache: {}", e)))?;
         tracing::info!(
-            "GPU-resident KV cache initialized: {} layers, batch=32, seq_len={}",
+            "GPU-resident KV cache initialized: {} layers, batch={}, seq_len={}",
             num_layers,
+            kv_batch,
             max_seq_len
         );
 
@@ -242,7 +257,12 @@ impl InferenceEngine {
         }
 
         let serving_config = ServingConfig {
-            max_batch_size: 32,
+            // Use the configured max_batch_size. The serving engine handles
+            // dynamic scheduling, but the GPU KV cache (v1) is single-active-
+            // request, so anything >1 here would only matter for the CPU
+            // path / paged attention infra. Track the same value to avoid
+            // surprises across layers.
+            max_batch_size: max_batch_size.max(1),
             max_tokens_per_batch: 4096,
             block_size: 16,
             max_blocks: 1024,

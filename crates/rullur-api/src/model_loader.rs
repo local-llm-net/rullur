@@ -520,6 +520,7 @@ impl ModelLoader {
             session,
             draft_session,
             self.config.runtime.max_seq_len,
+            self.config.runtime.max_batch_size,
             metadata.eos_token_id,
             dtype,
         )?;
@@ -886,6 +887,9 @@ impl ModelLoader {
             session,
             draft_session,
             effective_max_seq_len,
+            // HF-directory load path: no runtime config available, default
+            // to batch=1 (matches the v1 GPU KV cache cap).
+            1,
             metadata.eos_token_id,
             dtype,
         )?;
