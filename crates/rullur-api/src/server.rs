@@ -233,11 +233,15 @@ impl ApiServer {
         // Rate limit state
         let rate_limit_state = RateLimitState::new(&self.config.security.rate_limit);
 
-        // OpenAI-compatible routes
+        // OpenAI-compatible routes. /v1/completions and /v1/chat/completions
+        // dispatch internally on the request's `stream` flag so a single
+        // endpoint serves both SSE-streaming and full-body JSON consumers,
+        // matching OpenAI's behavior. The explicit `/stream` routes remain
+        // for clients that want to bypass the dispatch.
         let openai_routes = Router::new()
             .route("/v1/models", get(list_models))
-            .route("/v1/completions", post(create_completion))
-            .route("/v1/chat/completions", post(create_chat_completion))
+            .route("/v1/completions", post(create_completion_dispatch))
+            .route("/v1/chat/completions", post(create_chat_completion_dispatch))
             .route("/v1/embeddings", post(create_embedding))
             .route("/v1/completions/stream", post(create_completion_stream))
             .route(

@@ -13,7 +13,10 @@ use crate::models::{
 };
 use axum::{
     extract::State,
-    response::sse::{Event, Sse},
+    response::{
+        sse::{Event, Sse},
+        IntoResponse, Response,
+    },
     Json,
 };
 use futures::stream::Stream;
@@ -509,6 +512,50 @@ pub async fn create_chat_completion(
     };
 
     Ok(Json(response))
+}
+
+/// Dispatcher for `/v1/chat/completions`. Routes to the streaming handler
+/// when `request.stream == true` (SSE per-token), and otherwise to the
+/// non-streaming handler (single JSON body). Matches OpenAI's behavior.
+///
+/// Without this dispatch, rullur ignored the stream flag and always returned
+/// a single JSON body — bench_runner's SSE loop never matched `data: ` lines
+/// and reported `output_tokens = 0`, collapsing TTFT to total-time. See
+/// `docs/findings/FIRST_CROSS_ENGINE_NUMBERS.md`.
+pub async fn create_chat_completion_dispatch(
+    State(state): State<AppState>,
+    Json(request): Json<ChatCompletionRequest>,
+) -> Response {
+    if request.stream {
+        match create_chat_completion_stream(State(state), Json(request)).await {
+            Ok(sse) => sse.into_response(),
+            Err(e) => e.into_response(),
+        }
+    } else {
+        match create_chat_completion(State(state), Json(request)).await {
+            Ok(json) => json.into_response(),
+            Err(e) => e.into_response(),
+        }
+    }
+}
+
+/// Dispatcher for `/v1/completions`. Same pattern as the chat-completions
+/// dispatcher.
+pub async fn create_completion_dispatch(
+    State(state): State<AppState>,
+    Json(request): Json<CompletionRequest>,
+) -> Response {
+    if request.stream {
+        match create_completion_stream(State(state), Json(request)).await {
+            Ok(sse) => sse.into_response(),
+            Err(e) => e.into_response(),
+        }
+    } else {
+        match create_completion(State(state), Json(request)).await {
+            Ok(json) => json.into_response(),
+            Err(e) => e.into_response(),
+        }
+    }
 }
 
 /// Generate handler (vLLM compatible)
