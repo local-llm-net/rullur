@@ -486,9 +486,15 @@ impl ModelLoader {
                 .map_err(|e| ApiError::Internal(format!("Failed to create session: {}", e)))?,
         );
 
-        // Step 6: Load weights into session
+        // Step 6: Load weights into session.
+        // load_weights_for_metadata dispatches per-architecture (llama, phi,
+        // gemma, qwen, mistral, ...) the same way build_graph_for_metadata
+        // does; the older self.load_weights_into_session hardcoded Llama and
+        // failed with "Weight loading currently only supports LLaMA
+        // architecture, got Phi" once the graph builder switch (bb2dfe1)
+        // let phi-3 reach step 6.
         tracing::info!("Loading weights into session...");
-        self.load_weights_into_session(&session, &model_weights, &weight_tensor_ids)?;
+        Self::load_weights_for_metadata(&session, &model_weights, &weight_tensor_ids, &metadata)?;
 
         // Step 6b: Load draft model for speculative decoding (optional)
         let draft_session = if let Some(ref draft_path) = self.config.draft_model {
