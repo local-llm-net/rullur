@@ -3664,6 +3664,15 @@ impl Backend for CudaBackend {
         // sees the same counters the bridge increments.
         Self::fallback_counts(self)
     }
+
+    fn clear_graph_cache(&self) {
+        // Captured CUDA graphs hold GPU memory pointers baked in at capture
+        // time. When the executor resizes a buffer (free old, allocate new),
+        // any cached graph that referenced the old buffer would replay
+        // against freed memory. Drop the whole cache so the next
+        // run_with_graph re-captures against the live buffer table.
+        self.graph_cache.write().clear();
+    }
 }
 
 #[cfg(feature = "cuda")]

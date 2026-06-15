@@ -103,6 +103,17 @@ pub trait Backend: Send + Sync {
         Ok(())
     }
 
+    /// Discard any cached forward-pass artifacts that depend on the current
+    /// buffer table being stable — most importantly, CUDA graph captures
+    /// whose recorded kernel parameters reference specific GPU memory
+    /// addresses. Called by the executor whenever a graph buffer is resized
+    /// (which frees the old buffer and allocates a new one), so subsequent
+    /// `run_with_graph` calls recapture against the live addresses.
+    ///
+    /// Default implementation is a no-op; CUDA overrides to clear its
+    /// `graph_cache` HashMap.
+    fn clear_graph_cache(&self) {}
+
     /// Report per-op fallback counts: micro-op name → number of times that op
     /// fell back to a host bridge instead of executing natively.
     ///

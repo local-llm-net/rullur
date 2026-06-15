@@ -62,6 +62,15 @@ impl Executor {
     /// Allocates a new buffer with the required size and replaces the existing one.
     /// This is used for KV caching where decode steps need to inject larger
     /// K/V tensors into the attention computation.
+    ///
+    /// Any backend-level cached forward-pass artifacts that reference the old
+    /// buffer's GPU address (notably, CUDA graph captures) get evicted via
+    /// `backend.clear_graph_cache()` so subsequent runs recapture against the
+    /// live buffer table. Without this, a prefill that resizes input_ids
+    /// from [1,1] -> [1,N] would silently leave the previously-captured
+    /// decode graph referencing freed GPU memory, causing the
+    /// "Host copy size mismatch" / "cudaMemcpy failed" class of bugs
+    /// documented in docs/findings/KV_CACHE_AND_GRAPH_CAPTURE.md.
     pub fn resize_buffer(
         &self,
         tensor_id: TensorId,
@@ -74,6 +83,10 @@ impl Executor {
             // Free the old buffer
             self.backend.free_buffer(old_buffer_id)?;
         }
+        drop(buffers);
+
+        // Drop any captured graphs that may reference the old GPU address.
+        self.backend.clear_graph_cache();
 
         Ok(())
     }
