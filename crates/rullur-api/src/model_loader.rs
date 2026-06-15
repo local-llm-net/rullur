@@ -22,7 +22,7 @@ use rullur_model_loader::{
     GraniteWeightNames, GteQwenWeightNames, InternLMWeightNames, InternVLWeightNames,
     LLaVAWeightNames, Llama4WeightNames, Mamba2WeightNames, MambaWeightNames, MistralWeightNames,
     MixtralWeightNames, ModelArchitecture, ModelMetadata, ModelWeights, MptWeightNames,
-    Phi3VisionWeightNames, Phi4WeightNames, PhiWeightNames, Qwen25WeightNames, Qwen2VLWeightNames,
+    Phi3VisionWeightNames, Phi4WeightNames, Qwen25WeightNames, Qwen2VLWeightNames,
     QwenWeightNames, StableLMWeightNames, StarCoderWeightNames, WhisperWeightNames,
 };
 use serde::{Deserialize, Serialize};
@@ -1550,6 +1550,203 @@ impl ModelLoader {
     }
 
     /// Load weights into session based on model architecture
+    /// Bridge between Phi-3's on-disk fused-projection layout and the
+    /// rullur graph's split-projection topology.
+    ///
+    /// HF Phi-3 ships `model.layers.{i}.self_attn.qkv_proj.weight` and
+    /// `model.layers.{i}.mlp.gate_up_proj.weight` as contiguous fused
+    /// tensors; the graph allocates separate q/k/v and gate/up slots.
+    /// This loader walks the 291-entry tensor-ID list in graph order
+    /// and resolves each entry to a byte slice — direct lookup for the
+    /// already-separate tensors, sub-slice into the fused buffer for
+    /// the rest.
+    fn load_phi_weights(
+        session: &InferenceSession,
+        model_weights: &ModelWeights,
+        weight_tensor_ids: &[TensorId],
+        metadata: &ModelMetadata,
+    ) -> ApiResult<()> {
+        // ModelWeights converts everything to F32 on load (see
+        // weight_loader.rs::convert_to_f32), so the byte arithmetic
+        // here can assume 4-byte elements.
+        const ELEM_BYTES: usize = 4;
+
+        let hidden = metadata.hidden_size;
+        let head_dim = hidden / metadata.num_heads;
+        let kv_hidden = metadata.num_kv_heads * head_dim;
+        let intermediate = metadata.intermediate_size;
+
+        // Build the (per-tensor-ID) source descriptor list in the exact
+        // order `PhiModel::get_weight_tensor_ids` returns.
+        enum Src {
+            Direct(String),
+            Slice {
+                fused: String,
+                offset: usize,
+                len: usize,
+            },
+        }
+
+        let mut srcs: Vec<Src> = Vec::with_capacity(weight_tensor_ids.len());
+        srcs.push(Src::Direct("model.embed_tokens.weight".to_string()));
+
+        let q_bytes = hidden * hidden * ELEM_BYTES;
+        let kv_bytes = kv_hidden * hidden * ELEM_BYTES;
+        let gate_bytes = intermediate * hidden * ELEM_BYTES;
+
+        for layer in 0..metadata.num_layers {
+            srcs.push(Src::Direct(format!(
+                "model.layers.{}.input_layernorm.weight",
+                layer
+            )));
+
+            let qkv = format!("model.layers.{}.self_attn.qkv_proj.weight", layer);
+            srcs.push(Src::Slice {
+                fused: qkv.clone(),
+                offset: 0,
+                len: q_bytes,
+            });
+            srcs.push(Src::Slice {
+                fused: qkv.clone(),
+                offset: q_bytes,
+                len: kv_bytes,
+            });
+            srcs.push(Src::Slice {
+                fused: qkv,
+                offset: q_bytes + kv_bytes,
+                len: kv_bytes,
+            });
+
+            srcs.push(Src::Direct(format!(
+                "model.layers.{}.self_attn.o_proj.weight",
+                layer
+            )));
+            srcs.push(Src::Direct(format!(
+                "model.layers.{}.post_attention_layernorm.weight",
+                layer
+            )));
+
+            let gu = format!("model.layers.{}.mlp.gate_up_proj.weight", layer);
+            srcs.push(Src::Slice {
+                fused: gu.clone(),
+                offset: 0,
+                len: gate_bytes,
+            });
+            srcs.push(Src::Slice {
+                fused: gu,
+                offset: gate_bytes,
+                len: gate_bytes,
+            });
+
+            srcs.push(Src::Direct(format!(
+                "model.layers.{}.mlp.down_proj.weight",
+                layer
+            )));
+        }
+
+        srcs.push(Src::Direct("model.norm.weight".to_string()));
+        srcs.push(Src::Direct("lm_head.weight".to_string()));
+
+        if weight_tensor_ids.len() != srcs.len() {
+            return Err(ApiError::Internal(format!(
+                "Phi weight loader: graph has {} tensor IDs but split layout \
+                 expected {} (hidden={}, kv_hidden={}, intermediate={}, layers={})",
+                weight_tensor_ids.len(),
+                srcs.len(),
+                hidden,
+                kv_hidden,
+                intermediate,
+                metadata.num_layers,
+            )));
+        }
+
+        tracing::info!(
+            "Loading {} Phi-3 weight tensors ({} from disk, splitting fused QKV + gate_up)...",
+            srcs.len(),
+            srcs.len()
+                .saturating_sub(2 * metadata.num_layers) // each layer contributes 2 splits (3+2 splits from 2 fused tensors)
+        );
+
+        let graph = session.graph();
+        let mut loaded = 0;
+        let mut missing: Vec<String> = Vec::new();
+
+        for (tensor_id, src) in weight_tensor_ids.iter().zip(srcs.iter()) {
+            let (label, bytes): (&str, &[u8]) = match src {
+                Src::Direct(name) => match model_weights.get(name) {
+                    Some(b) => (name.as_str(), b),
+                    None => {
+                        missing.push(name.clone());
+                        continue;
+                    }
+                },
+                Src::Slice { fused, offset, len } => match model_weights.get(fused) {
+                    Some(buf) => {
+                        let end = offset.checked_add(*len).ok_or_else(|| {
+                            ApiError::Internal(format!(
+                                "Phi split overflow on '{}': offset={} len={}",
+                                fused, offset, len
+                            ))
+                        })?;
+                        if end > buf.len() {
+                            return Err(ApiError::Internal(format!(
+                                "Phi split out of range on '{}': need bytes \
+                                 [{}..{}) but tensor is {} bytes — check \
+                                 hidden/kv_hidden/intermediate vs fused shape",
+                                fused,
+                                offset,
+                                end,
+                                buf.len()
+                            )));
+                        }
+                        (fused.as_str(), &buf[*offset..end])
+                    }
+                    None => {
+                        missing.push(fused.clone());
+                        continue;
+                    }
+                },
+            };
+
+            if let Some(expected_shape) = graph.tensor_shapes.get(tensor_id) {
+                let expected_bytes = expected_shape.size_bytes();
+                if bytes.len() != expected_bytes {
+                    return Err(ApiError::Internal(format!(
+                        "Phi weight shape mismatch for '{}' (slot {:?}): expected {} bytes ({:?}), got {} bytes",
+                        label, tensor_id, expected_bytes, expected_shape, bytes.len()
+                    )));
+                }
+            }
+
+            session.set_tensor_data(*tensor_id, bytes).map_err(|e| {
+                ApiError::Internal(format!(
+                    "Phi: failed to set tensor data for '{}': {}",
+                    label, e
+                ))
+            })?;
+            loaded += 1;
+
+            if loaded % 50 == 0 {
+                tracing::debug!("Loaded {}/{} Phi weights", loaded, srcs.len());
+            }
+        }
+
+        if !missing.is_empty() {
+            tracing::warn!(
+                "Phi: missing {} weights: {:?}",
+                missing.len(),
+                &missing[..missing.len().min(5)]
+            );
+            return Err(ApiError::Internal(format!(
+                "Phi: missing {} required weights from model file",
+                missing.len()
+            )));
+        }
+
+        tracing::info!("Successfully loaded all {} Phi-3 weights", loaded);
+        Ok(())
+    }
+
     fn load_weights_for_metadata(
         session: &InferenceSession,
         model_weights: &ModelWeights,
@@ -1559,6 +1756,20 @@ impl ModelLoader {
         // TODO: When tensor parallelism size > 1, weights must be sharded per TP rank
         // before being loaded into the session.
         use rullur_model_loader::LlamaWeightNames;
+
+        // Phi-3 ships fused `qkv_proj` and `gate_up_proj` tensors on disk
+        // (195 names) but the rullur graph allocates them split (291
+        // tensor IDs: q/k/v and gate/up are separate). Route through a
+        // dedicated loader that slices the fused bytes on the fly instead
+        // of trying to reconcile the counts after the fact.
+        if matches!(metadata.architecture, ModelArchitecture::Phi) {
+            return Self::load_phi_weights(
+                session,
+                model_weights,
+                weight_tensor_ids,
+                metadata,
+            );
+        }
 
         let all_names: Vec<String> = match metadata.architecture {
             ModelArchitecture::Llama
@@ -1592,14 +1803,6 @@ impl ModelLoader {
             ModelArchitecture::Gemma => {
                 let weight_names =
                     GemmaWeightNames::new(metadata.num_layers, metadata.tie_word_embeddings);
-                weight_names
-                    .all_names()
-                    .into_iter()
-                    .map(|s| s.to_string())
-                    .collect()
-            }
-            ModelArchitecture::Phi => {
-                let weight_names = PhiWeightNames::new(metadata.num_layers);
                 weight_names
                     .all_names()
                     .into_iter()
