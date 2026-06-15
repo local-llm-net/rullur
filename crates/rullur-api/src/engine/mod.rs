@@ -26,7 +26,7 @@ use tokenizers::Tokenizer;
 use tokio::sync::mpsc;
 
 // Sub-modules: split from the original `engine.rs`.
-mod construction;
+pub(crate) mod construction;
 mod distributed;
 mod generation;
 mod inspection;

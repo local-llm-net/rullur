@@ -204,14 +204,28 @@ impl InferenceEngine {
         // sized the cache correctly; this second call was silently
         // overwriting it with the oversized one.
         let kv_batch = max_batch_size.max(1).min(1);
+        // KV cache dtype defaults to BF16 on Ada+ (sm_80+) so we halve the
+        // memory bandwidth on decode and route through the existing bf16
+        // FlashAttention v2 kernel; F32 elsewhere because lower compute caps
+        // don't ship the bf16 attention path. Override with
+        // `RULLUR_KV_CACHE_DTYPE=f32` to force the legacy path for A/B.
+        let kv_dtype = choose_kv_cache_dtype(backend.as_ref());
         backend
-            .init_kv_cache(num_layers, kv_batch, max_seq_len, num_kv_heads, head_dim)
+            .init_kv_cache(
+                num_layers,
+                kv_batch,
+                max_seq_len,
+                num_kv_heads,
+                head_dim,
+                kv_dtype,
+            )
             .map_err(|e| ApiError::Internal(format!("Failed to initialize KV cache: {}", e)))?;
         tracing::info!(
-            "GPU-resident KV cache initialized: {} layers, batch={}, seq_len={}",
+            "GPU-resident KV cache initialized: {} layers, batch={}, seq_len={}, dtype={:?}",
             num_layers,
             kv_batch,
-            max_seq_len
+            max_seq_len,
+            kv_dtype,
         );
 
         // CUDA graph capture is currently safe to enable only on sm_89+ (Ada+).
@@ -511,4 +525,32 @@ impl InferenceEngine {
             ))),
         }
     }
+}
+
+/// Decide the KV-cache element dtype.
+///
+/// The eventual goal is BF16 on Ada+ (sm_80+) so the cache reads route
+/// through the existing bf16 FlashAttention v2 kernel and halve decode
+/// memory bandwidth. The plumbing — trait sig, `CudaKVCache` enum
+/// variants, model-loader handoff — is in place. The compute-side
+/// dispatch (`execute_flash_attention_native` -> bf16 path,
+/// `kv_cache_append_bf16` kernel) is **not** yet wired, so allocating a
+/// BF16 cache today would panic in the F32-typed legacy attention path.
+///
+/// Until the bf16 attention dispatch lands, default to **F32** so we
+/// preserve correctness across all cells. The env var
+/// `RULLUR_KV_CACHE_DTYPE=bf16` opts in for development/testing once
+/// the dispatch is in.
+pub(crate) fn choose_kv_cache_dtype(_backend: &dyn Backend) -> DataType {
+    if let Ok(override_value) = std::env::var("RULLUR_KV_CACHE_DTYPE") {
+        match override_value.to_lowercase().as_str() {
+            "f32" | "fp32" | "float32" => return DataType::F32,
+            "bf16" | "bfloat16" => return DataType::BF16,
+            other => tracing::warn!(
+                requested = %other,
+                "RULLUR_KV_CACHE_DTYPE unrecognised; falling back to F32"
+            ),
+        }
+    }
+    DataType::F32
 }

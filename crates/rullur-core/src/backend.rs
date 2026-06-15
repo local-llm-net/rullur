@@ -58,6 +58,10 @@ pub trait Backend: Send + Sync {
     /// * `max_seq_len` - Maximum sequence length
     /// * `num_kv_heads` - Number of KV attention heads
     /// * `head_dim` - Dimension per head
+    /// * `dtype` - Element dtype for K/V buffers (F32 for the legacy path,
+    ///   BF16 when the backend supports the bf16 attention kernel — see
+    ///   `docs/findings/KV_CACHE_AND_GRAPH_CAPTURE.md`). Backends without
+    ///   bf16 paths fall back to F32 silently.
     ///
     /// Default implementation is a no-op.
     fn init_kv_cache(
@@ -67,6 +71,7 @@ pub trait Backend: Send + Sync {
         _max_seq_len: usize,
         _num_kv_heads: usize,
         _head_dim: usize,
+        _dtype: crate::DataType,
     ) -> Result<()> {
         Ok(())
     }

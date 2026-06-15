@@ -1056,6 +1056,7 @@ impl Backend for RocmBackend {
         _max_seq_len: usize,
         _num_kv_heads: usize,
         _head_dim: usize,
+        _dtype: rullur_core::DataType,
     ) -> RullurResult<()> {
         // ROCm GPU-resident KV cache is not yet implemented.
         // For now, the CPU-side PagedKVCache handles KV storage.

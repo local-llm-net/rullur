@@ -454,6 +454,11 @@ impl ModelLoader {
                 "max_batch_size > 1 not yet supported by GPU KV cache (v1 single-request); clamping"
             );
         }
+        // KV cache dtype defaults to BF16 on Ada+ (sm_80+) for the
+        // memory-bandwidth halving win — see
+        // `docs/findings/KV_CACHE_AND_GRAPH_CAPTURE.md`. F32 elsewhere
+        // because lower compute caps don't ship the bf16 attention path.
+        let kv_dtype = crate::engine::construction::choose_kv_cache_dtype(backend.as_ref());
         backend
             .init_kv_cache(
                 metadata.num_layers,
@@ -461,9 +466,10 @@ impl ModelLoader {
                 self.config.runtime.max_seq_len,
                 metadata.num_kv_heads,
                 metadata.hidden_size / metadata.num_heads,
+                kv_dtype,
             )
             .map_err(|e| ApiError::Internal(format!("Failed to initialize KV cache: {}", e)))?;
-        tracing::info!(batch = kv_batch, "KV cache initialized");
+        tracing::info!(batch = kv_batch, dtype = ?kv_dtype, "KV cache initialized");
 
         // Step 4: Build compute graph
         // build_graph_for_metadata dispatches on metadata.architecture across

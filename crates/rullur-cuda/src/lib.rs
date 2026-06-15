@@ -515,8 +515,16 @@ impl CudaBackend {
         max_seq_len: usize,
         num_kv_heads: usize,
         head_dim: usize,
+        dtype: rullur_core::DataType,
     ) -> CudaResult<()> {
-        let cache = CudaKVCache::new(num_layers, batch_size, max_seq_len, num_kv_heads, head_dim)?;
+        let cache = CudaKVCache::new(
+            num_layers,
+            batch_size,
+            max_seq_len,
+            num_kv_heads,
+            head_dim,
+            dtype,
+        )?;
         *self.kv_cache.write() = Some(cache);
         self.attn_layer_counter.store(0, Ordering::SeqCst);
         // Reset slot allocator: all batch indices are free
@@ -3607,8 +3615,9 @@ impl Backend for CudaBackend {
         max_seq_len: usize,
         num_kv_heads: usize,
         head_dim: usize,
+        dtype: rullur_core::DataType,
     ) -> RullurResult<()> {
-        self.create_kv_cache(num_layers, batch_size, max_seq_len, num_kv_heads, head_dim)
+        self.create_kv_cache(num_layers, batch_size, max_seq_len, num_kv_heads, head_dim, dtype)
             .map_err(|e| RullurError::Backend(format!("Failed to create CUDA KV cache: {}", e)))
     }
 
