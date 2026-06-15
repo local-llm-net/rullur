@@ -92,6 +92,23 @@ extern "C" {
         stream: CudaStreamT,
     );
 
+    /// Append rows to a BF16 KV cache. Same indexing semantics as the
+    /// fp32 sibling; pointers carry `__nv_bfloat16` values. Typed as
+    /// `*const c_void` here to match how the rest of the bf16 FFI
+    /// decls work (avoids the half-crate ABI cost on the Rust side).
+    pub fn launch_kv_cache_append_bf16(
+        new_k: *const c_void,
+        new_v: *const c_void,
+        key_cache: *mut c_void,
+        value_cache: *mut c_void,
+        batch_size: c_int,
+        seq_len: c_int,
+        cache_seq_len: c_int,
+        kv_hidden: c_int,
+        max_seq_len: c_int,
+        stream: CudaStreamT,
+    );
+
     /// Launch decode-mode flattened attention with KV cache (FP32, GQA).
     ///
     /// Q:  `[batch, q_seq_len, num_q_heads * head_dim]`
@@ -103,6 +120,44 @@ extern "C" {
         q: *const c_float,
         k_cache: *const c_float,
         v_cache: *const c_float,
+        o: *mut c_float,
+        batch_size: c_int,
+        q_seq_len: c_int,
+        kv_seq_len: c_int,
+        num_q_heads: c_int,
+        num_kv_heads: c_int,
+        head_dim: c_int,
+        causal: bool,
+        max_seq_len: c_int,
+        stream: CudaStreamT,
+    );
+
+    /// Append F32 K/V into a BF16 cache (downcast on write).
+    ///
+    /// The Phase-2 BF16-cache path keeps the rest of the F32 graph
+    /// intact: K/V arrive in F32 from the projection GEMMs, get
+    /// downcast inside this kernel, and land in the BF16 cache without
+    /// any scratch buffer.
+    pub fn launch_kv_cache_append_f32_to_bf16(
+        new_k: *const c_float,
+        new_v: *const c_float,
+        key_cache: *mut c_void,
+        value_cache: *mut c_void,
+        batch_size: c_int,
+        seq_len: c_int,
+        cache_seq_len: c_int,
+        kv_hidden: c_int,
+        max_seq_len: c_int,
+        stream: CudaStreamT,
+    );
+
+    /// Decode-mode flattened attention with BF16 KV cache (F32 Q in,
+    /// F32 O out). The cache walk reads 2 bytes/elem instead of 4,
+    /// which is the bandwidth win this kernel exists for.
+    pub fn launch_flattened_attention_decode_gqa_bf16_cache(
+        q: *const c_float,
+        k_cache: *const c_void,
+        v_cache: *const c_void,
         o: *mut c_float,
         batch_size: c_int,
         q_seq_len: c_int,

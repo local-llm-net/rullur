@@ -532,25 +532,40 @@ impl InferenceEngine {
 /// The eventual goal is BF16 on Ada+ (sm_80+) so the cache reads route
 /// through the existing bf16 FlashAttention v2 kernel and halve decode
 /// memory bandwidth. The plumbing — trait sig, `CudaKVCache` enum
-/// variants, model-loader handoff — is in place. The compute-side
-/// dispatch (`execute_flash_attention_native` -> bf16 path,
-/// `kv_cache_append_bf16` kernel) is **not** yet wired, so allocating a
-/// BF16 cache today would panic in the F32-typed legacy attention path.
+/// Pick a KV cache dtype for the active backend.
 ///
-/// Until the bf16 attention dispatch lands, default to **F32** so we
-/// preserve correctness across all cells. The env var
-/// `RULLUR_KV_CACHE_DTYPE=bf16` opts in for development/testing once
-/// the dispatch is in.
-pub(crate) fn choose_kv_cache_dtype(_backend: &dyn Backend) -> DataType {
+/// Decode is bandwidth-bound on the KV cache walk, and bf16 halves that
+/// bandwidth versus f32. The Phase-2 dispatch wires bf16 append and
+/// decode kernels on the CUDA path
+/// (`kv_cache_append_f32_to_bf16`, `flattened_attention_decode_gqa_bf16_cache`),
+/// so any sm_80+ CUDA backend (Ampere/Ada/Hopper/Blackwell) defaults to
+/// BF16. Everything else stays on F32.
+///
+/// `RULLUR_KV_CACHE_DTYPE=f32` forces the legacy path for A/B comparison
+/// or when triaging an accuracy regression; `RULLUR_KV_CACHE_DTYPE=bf16`
+/// forces the new path even on backends where it isn't the default.
+pub(crate) fn choose_kv_cache_dtype(backend: &dyn Backend) -> DataType {
     if let Ok(override_value) = std::env::var("RULLUR_KV_CACHE_DTYPE") {
         match override_value.to_lowercase().as_str() {
             "f32" | "fp32" | "float32" => return DataType::F32,
             "bf16" | "bfloat16" => return DataType::BF16,
             other => tracing::warn!(
                 requested = %other,
-                "RULLUR_KV_CACHE_DTYPE unrecognised; falling back to F32"
+                "RULLUR_KV_CACHE_DTYPE unrecognised; falling back to backend default"
             ),
         }
     }
-    DataType::F32
+
+    let bt = backend.backend_type();
+    if matches!(
+        bt,
+        BackendType::CudaAmpere
+            | BackendType::CudaAda
+            | BackendType::CudaHopper
+            | BackendType::CudaBlackwell
+    ) {
+        DataType::BF16
+    } else {
+        DataType::F32
+    }
 }

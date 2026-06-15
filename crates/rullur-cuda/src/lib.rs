@@ -1663,49 +1663,71 @@ impl CudaBackend {
 
             // Read current cache state for the active request's slot
             let batch_idx = self.current_batch_idx();
-            let (cache_seq_len_before, max_seq_len) = {
+            let (cache_seq_len_before, max_seq_len, cache_dtype) = {
                 let cache_guard = self.kv_cache.read();
                 let cache = cache_guard.as_ref().unwrap();
-                (cache.seq_len_batch(layer_idx, batch_idx), cache.max_seq_len)
+                (
+                    cache.seq_len_batch(layer_idx, batch_idx),
+                    cache.max_seq_len,
+                    cache.dtype,
+                )
             };
 
             let total_kv_seq_len = cache_seq_len_before + q_seq_len;
             let is_decode = cache_seq_len_before > 0 && q_seq_len == 1;
 
-            // Append K/V to cache (write lock)
+            // Append K/V to cache (write lock). The byte-offset math uses
+            // the live element size so the same code drives F32 and BF16
+            // caches.
             {
                 let mut cache_guard = self.kv_cache.write();
                 let cache = cache_guard.as_mut().unwrap();
                 let layer = &mut cache.layers[layer_idx];
+                let elem_size = layer.key_cache.elem_size();
 
-                // Offset cache pointers to this request's slot
                 let cache_offset = batch_idx * max_seq_len * kv_hidden;
                 let cache_k_ptr = unsafe {
-                    layer
-                        .key_cache
-                        .as_ptr()
-                        .add(cache_offset * std::mem::size_of::<f32>())
-                } as *mut f32;
+                    layer.key_cache.as_raw_ptr().add(cache_offset * elem_size)
+                };
                 let cache_v_ptr = unsafe {
-                    layer
-                        .value_cache
-                        .as_ptr()
-                        .add(cache_offset * std::mem::size_of::<f32>())
-                } as *mut f32;
+                    layer.value_cache.as_raw_ptr().add(cache_offset * elem_size)
+                };
 
-                unsafe {
-                    ffi::launch_kv_cache_append_fp32(
-                        k_ptr,
-                        v_ptr,
-                        cache_k_ptr,
-                        cache_v_ptr,
-                        q_batch as i32,
-                        q_seq_len as i32,
-                        cache_seq_len_before as i32,
-                        kv_hidden as i32,
-                        max_seq_len as i32,
-                        self.stream,
-                    );
+                match cache_dtype {
+                    DataType::F32 => unsafe {
+                        ffi::launch_kv_cache_append_fp32(
+                            k_ptr,
+                            v_ptr,
+                            cache_k_ptr as *mut f32,
+                            cache_v_ptr as *mut f32,
+                            q_batch as i32,
+                            q_seq_len as i32,
+                            cache_seq_len_before as i32,
+                            kv_hidden as i32,
+                            max_seq_len as i32,
+                            self.stream,
+                        );
+                    },
+                    DataType::BF16 => unsafe {
+                        ffi::launch_kv_cache_append_f32_to_bf16(
+                            k_ptr,
+                            v_ptr,
+                            cache_k_ptr as *mut std::ffi::c_void,
+                            cache_v_ptr as *mut std::ffi::c_void,
+                            q_batch as i32,
+                            q_seq_len as i32,
+                            cache_seq_len_before as i32,
+                            kv_hidden as i32,
+                            max_seq_len as i32,
+                            self.stream,
+                        );
+                    },
+                    _ => {
+                        return Err(RullurError::UnsupportedOp(format!(
+                            "Unsupported KV cache dtype for append: {:?}",
+                            cache_dtype
+                        )));
+                    }
                 }
 
                 layer.seq_lens[batch_idx] = total_kv_seq_len;
@@ -1716,37 +1738,57 @@ impl CudaBackend {
                 let cache_guard = self.kv_cache.read();
                 let cache = cache_guard.as_ref().unwrap();
                 let layer = &cache.layers[layer_idx];
+                let elem_size = layer.key_cache.elem_size();
 
                 let cache_offset = batch_idx * max_seq_len * kv_hidden;
                 let cache_k_ptr = unsafe {
-                    layer
-                        .key_cache
-                        .as_ptr()
-                        .add(cache_offset * std::mem::size_of::<f32>())
-                } as *const f32;
+                    layer.key_cache.as_raw_ptr().add(cache_offset * elem_size)
+                };
                 let cache_v_ptr = unsafe {
-                    layer
-                        .value_cache
-                        .as_ptr()
-                        .add(cache_offset * std::mem::size_of::<f32>())
-                } as *const f32;
+                    layer.value_cache.as_raw_ptr().add(cache_offset * elem_size)
+                };
 
-                unsafe {
-                    ffi::launch_flattened_attention_decode_gqa_fp32(
-                        q_ptr,
-                        cache_k_ptr,
-                        cache_v_ptr,
-                        out_ptr,
-                        q_batch as i32,
-                        q_seq_len as i32,
-                        total_kv_seq_len as i32,
-                        num_heads as i32,
-                        num_kv_heads as i32,
-                        head_dim as i32,
-                        causal,
-                        cache.max_seq_len as i32,
-                        self.stream,
-                    );
+                match cache_dtype {
+                    DataType::F32 => unsafe {
+                        ffi::launch_flattened_attention_decode_gqa_fp32(
+                            q_ptr,
+                            cache_k_ptr as *const f32,
+                            cache_v_ptr as *const f32,
+                            out_ptr,
+                            q_batch as i32,
+                            q_seq_len as i32,
+                            total_kv_seq_len as i32,
+                            num_heads as i32,
+                            num_kv_heads as i32,
+                            head_dim as i32,
+                            causal,
+                            cache.max_seq_len as i32,
+                            self.stream,
+                        );
+                    },
+                    DataType::BF16 => unsafe {
+                        ffi::launch_flattened_attention_decode_gqa_bf16_cache(
+                            q_ptr,
+                            cache_k_ptr as *const std::ffi::c_void,
+                            cache_v_ptr as *const std::ffi::c_void,
+                            out_ptr,
+                            q_batch as i32,
+                            q_seq_len as i32,
+                            total_kv_seq_len as i32,
+                            num_heads as i32,
+                            num_kv_heads as i32,
+                            head_dim as i32,
+                            causal,
+                            cache.max_seq_len as i32,
+                            self.stream,
+                        );
+                    },
+                    _ => {
+                        return Err(RullurError::UnsupportedOp(format!(
+                            "Unsupported KV cache dtype for decode: {:?}",
+                            cache_dtype
+                        )));
+                    }
                 }
             } else {
                 // Prefill mode: use standard kernel, K/V already appended to cache
