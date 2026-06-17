@@ -494,11 +494,7 @@ impl ModelLoader {
 
         // Step 6: Load weights into session.
         // load_weights_for_metadata dispatches per-architecture (llama, phi,
-        // gemma, qwen, mistral, ...) the same way build_graph_for_metadata
-        // does; the older self.load_weights_into_session hardcoded Llama and
-        // failed with "Weight loading currently only supports LLaMA
-        // architecture, got Phi" once the graph builder switch (bb2dfe1)
-        // let phi-3 reach step 6.
+        // gemma, qwen, mistral, ...) the same way build_graph_for_metadata does.
         tracing::info!("Loading weights into session...");
         Self::load_weights_for_metadata(&session, &model_weights, &weight_tensor_ids, &metadata)?;
 
@@ -624,8 +620,30 @@ impl ModelLoader {
         }
 
         match self.config.weights.format.as_str() {
-            "safetensors" => ModelWeights::from_safetensors(path, metadata.clone())
-                .map_err(|e| ApiError::Internal(format!("Failed to load SafeTensors: {}", e))),
+            "safetensors" => {
+                // Sharded HF layout (e.g. Phi-3, gemma-2b) ships
+                // `model-XXXX-of-YYYY.safetensors` shards alongside a
+                // `model.safetensors.index.json`. The single-file loader only
+                // reads one shard; when an index is present next to `path` (path
+                // is a shard file, or a directory holding the shards), dispatch to
+                // the directory loader that follows the index across all shards.
+                // Single-file models (e.g. TinyLlama) have no index and keep the
+                // single-file path unchanged.
+                let p = std::path::Path::new(path);
+                let sharded_dir: Option<&std::path::Path> = if p.is_dir()
+                    && p.join("model.safetensors.index.json").exists()
+                {
+                    Some(p)
+                } else {
+                    p.parent()
+                        .filter(|d| d.join("model.safetensors.index.json").exists())
+                };
+                let result = match sharded_dir {
+                    Some(dir) => ModelWeights::from_safetensors_dir(dir, metadata.clone()),
+                    None => ModelWeights::from_safetensors(path, metadata.clone()),
+                };
+                result.map_err(|e| ApiError::Internal(format!("Failed to load SafeTensors: {}", e)))
+            }
             "rullur" => ModelWeights::from_rullur(path, metadata.clone())
                 .map_err(|e| ApiError::Internal(format!("Failed to load Rullur: {}", e))),
             "rullur_mmap" => ModelWeights::from_rullur_mmap(path, metadata.clone())
@@ -687,96 +705,6 @@ impl ModelLoader {
             .map_err(|e| ApiError::Internal(format!("Failed to finalize graph: {}", e)))?;
 
         Ok((graph, weight_tensor_ids))
-    }
-
-    /// Load weights from ModelWeights into the inference session
-    fn load_weights_into_session(
-        &self,
-        session: &InferenceSession,
-        model_weights: &ModelWeights,
-        weight_tensor_ids: &[TensorId],
-    ) -> ApiResult<()> {
-        use rullur_model_loader::LlamaWeightNames;
-
-        let metadata = self.config.get_metadata()?;
-
-        // Currently only supports LLaMA architecture
-        if metadata.architecture != ModelArchitecture::Llama {
-            return Err(ApiError::Internal(format!(
-                "Weight loading currently only supports LLaMA architecture, got {:?}",
-                metadata.architecture
-            )));
-        }
-
-        // Create LLaMA weight names in the correct order
-        let weight_names = LlamaWeightNames::new(metadata.num_layers, metadata.tie_word_embeddings);
-        let all_names = weight_names.all_names();
-
-        // Verify we have the expected number of weights
-        if weight_tensor_ids.len() != all_names.len() {
-            return Err(ApiError::Internal(format!(
-                "Weight tensor count mismatch: graph has {} tensor IDs, expected {} weights",
-                weight_tensor_ids.len(),
-                all_names.len()
-            )));
-        }
-
-        tracing::info!("Loading {} weights into session...", all_names.len());
-
-        // Get tensor shapes from graph for validation
-        let graph = session.graph();
-
-        // Load each weight into its corresponding tensor
-        let mut loaded_count = 0;
-        let mut missing_weights = Vec::new();
-
-        for (tensor_id, weight_name) in weight_tensor_ids.iter().zip(all_names.iter()) {
-            if let Some(weight_data) = model_weights.get(weight_name) {
-                // Validate shape before loading
-                if let Some(expected_shape) = graph.tensor_shapes.get(tensor_id) {
-                    let expected_bytes = expected_shape.size_bytes();
-                    let actual_bytes = weight_data.len();
-
-                    if actual_bytes != expected_bytes {
-                        return Err(ApiError::Internal(format!(
-                            "Shape mismatch for '{}': expected {} bytes ({:?}), got {} bytes",
-                            weight_name, expected_bytes, expected_shape, actual_bytes
-                        )));
-                    }
-                }
-
-                session
-                    .set_tensor_data(*tensor_id, weight_data)
-                    .map_err(|e| {
-                        ApiError::Internal(format!(
-                            "Failed to load weight '{}': {}",
-                            weight_name, e
-                        ))
-                    })?;
-                loaded_count += 1;
-
-                if loaded_count % 50 == 0 {
-                    tracing::debug!("Loaded {}/{} weights", loaded_count, all_names.len());
-                }
-            } else {
-                missing_weights.push(weight_name.to_string());
-            }
-        }
-
-        if !missing_weights.is_empty() {
-            tracing::warn!(
-                "Missing {} weights: {:?}",
-                missing_weights.len(),
-                &missing_weights[..missing_weights.len().min(5)]
-            );
-            return Err(ApiError::Internal(format!(
-                "Missing {} required weights from model file",
-                missing_weights.len()
-            )));
-        }
-
-        tracing::info!("Successfully loaded all {} weights", loaded_count);
-        Ok(())
     }
 
     /// Load a model from a HuggingFace model directory

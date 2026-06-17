@@ -6,7 +6,6 @@ Welcome to the Rullur documentation. This guide will help you navigate the docum
 
 - [Single-Node CUDA Production Plan](roadmap/PRODUCTION_PLAN_SINGLE_NODE_CUDA.md) - Active execution plan and source of truth
 - [Production Status](roadmap/PRODUCTION_STATUS.md) - Living status for weekly review and daily updates
-- [Project Status](CURRENT_STATUS.md) - Current implementation status
 - [Roadmap](roadmap/ROADMAP.md) - Project roadmap and future plans
 - [Quick Start](guides/QUICK_START.md) - Get started in 5 minutes
 
@@ -127,8 +126,6 @@ Automatic operation fusion for reduced memory bandwidth. See [Kernel Fusion](per
 ---
 
 ## Status
-
-See [CURRENT_STATUS.md](CURRENT_STATUS.md) for the complete project status.
 
 For active execution and weekly review, use [Single-Node CUDA Production Plan](roadmap/PRODUCTION_PLAN_SINGLE_NODE_CUDA.md) and [Production Status](roadmap/PRODUCTION_STATUS.md).
 

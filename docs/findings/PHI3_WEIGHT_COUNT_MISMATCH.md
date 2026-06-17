@@ -2,10 +2,19 @@
 
 ## Status
 
-Open. rullur-model-loader internal — `PhiModel::allocate_weights`
-emits more weight tensors than `PhiWeightNames::all_names()` accounts
-for. Hits after `bb2dfe1` (graph dispatch) and `a862fb0` (weight-load
-dispatch) unblock phi-3 at the API layer.
+**Closed by `947eab1`.** `load_phi_weights` (in
+`crates/rullur-api/src/model_loader.rs`, dispatched from
+`load_weights_for_metadata` at Step 6) chunk-splits the fused `qkv_proj` /
+`gate_up_proj` tensors at load time — resolution #1 below. The
+graph(291)/weights(195) mismatch no longer fires. Phi-3 is unblocked at the
+loader; it still needs a grid config + a verification cell (see
+`docs/progress/runs/` and `docs/findings/RULLUR_LLAMA_ONLY.md`).
+
+> Original open note (kept for the record): rullur-model-loader internal —
+> `PhiModel::allocate_weights` emits more weight tensors than
+> `PhiWeightNames::all_names()` accounts for. Hit after `bb2dfe1` (graph
+> dispatch) and `a862fb0` (weight-load dispatch) unblocked phi-3 at the API
+> layer.
 
 ## Observed
 
@@ -33,16 +42,17 @@ Error: Failed to load model: Internal server error:
 * Difference: 96 — the graph allocates 96 more "weight" slots than
   the safetensors file knows how to fill.
 
-The Phi-3 weight count check is at
-`crates/rullur-api/src/model_loader.rs:707-712` after the dispatch
-fix:
+The mismatch fired in the Llama-only `load_weights_into_session` method (the
+`:707-712` count check in the code at the time). That method has since been
+**removed** — the live per-architecture dispatch is `load_weights_for_metadata`
+at `crates/rullur-api/src/model_loader.rs` (Step 6). Its Phi branch,
+`load_phi_weights`, walks the 291 graph tensor IDs in order and resolves each
+to either a direct name lookup (norm / embed / o_proj / down_proj) or a byte
+sub-slice of the fused `qkv_proj` / `gate_up_proj` tensor (F32 = 4-byte
+elements), closing the 291-vs-195 gap:
 
 ```rust
-let weight_names = PhiWeightNames::new(metadata.num_layers); // 195
-...
-if weight_tensor_ids.len() != all_names.len() {
-    return Err(ApiError::Internal(format!(
-        "Weight tensor count mismatch: graph has {} tensor IDs, expected {} weights",
+// load_phi_weights: for each graph tensor id, resolve Direct(name) or Slice { fused, offset, len }
 ```
 
 ## Likely cause
@@ -65,7 +75,8 @@ Resolutions, in order of effort:
 3. Ship a Phi-3-mini-specific tensor-rename pre-pass that mirrors
    `transformers`' Phi3 → Llama conversion.
 
-Out of scope for the grid-orchestration session.
+Resolved by `947eab1` (resolution #1). The original failing cell is recorded
+at `docs/progress/runs/20260613-1847-phi3-wl-v2.md`.
 
 ## Cost
 

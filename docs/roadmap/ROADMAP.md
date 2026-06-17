@@ -259,6 +259,6 @@ Phase 7: Embedding Models     ✅ COMPLETE (E5Mistral, GteQwen, Bge)
 
 ## References
 
-- [CURRENT_STATUS.md](../CURRENT_STATUS.md) - Detailed feature status
+- [PRODUCTION_STATUS.md](PRODUCTION_STATUS.md) - Living weekly status (active source of truth)
 - [PERFORMANCE_GAP_ANALYSIS.md](../performance/PERFORMANCE_GAP_ANALYSIS.md) - Performance comparison
 - [ARCHITECTURE.md](../architecture/ARCHITECTURE.md) - System architecture

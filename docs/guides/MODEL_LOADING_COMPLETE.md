@@ -453,6 +453,7 @@ cargo run --bin rullur-server -- --config test_config.toml
 - [x] Compute graph building with LlamaModel
 - [x] InferenceSession creation
 - [x] InferenceEngine integration with session
+- [x] Per-architecture weight loading into session (LLaMA-family + Phi-3 via `load_weights_for_metadata`)
 - [x] CLI argument for config file
 - [x] Server initialization from config
 - [x] Dual-mode operation (config vs placeholder)
@@ -461,27 +462,28 @@ cargo run --bin rullur-server -- --config test_config.toml
 
 ### ⚠️ Partial Implementation
 
-- [~] **Weight loading into session** - Framework exists but needs architecture-specific weight name mapping
-  ```rust
-  // Currently placeholder:
-  fn load_weights_into_session(...) -> ApiResult<()> {
-      tracing::warn!("Weight loading not fully implemented");
-      // TODO: Map weight names to tensor IDs
-      // TODO: Copy actual weight data
-  }
-  ```
+- [~] **Gemma / Qwen weight loading** - `load_weights_for_metadata` dispatches
+  per architecture today (LLaMA-family — grid-verified on TinyLlama/SmolLM2;
+  Phi-3 — unblocked, pending a verify cell; Mistral via the LLaMA-family
+  path). Gemma/Qwen have **no loader codepath wired yet** — see
+  `docs/findings/RULLUR_LLAMA_ONLY.md`. The old Llama-only
+  `load_weights_into_session` placeholder has been **removed**; the live dispatch
+  is `load_weights_for_metadata` (`crates/rullur-api/src/model_loader.rs`),
+  which maps weight names → graph tensor IDs per architecture (LLaMA direct
+  lookup; Phi-3 splits the fused `qkv_proj` / `gate_up_proj` tensors — see
+  `docs/findings/PHI3_WEIGHT_COUNT_MISMATCH.md`, Closed).
 
 ### 🔄 Next Steps for Production
 
-1. **Implement Weight Mapping**
-   - Map LLaMA weight names to tensor IDs
-   - Handle different naming conventions
+1. **Expand Weight Mapping**
+   - Wire Gemma / Qwen loader codepaths in `load_weights_for_metadata`
+     (LLaMA + Phi + Mistral already mapped — see `RULLUR_LLAMA_ONLY.md`)
+   - Handle additional naming conventions (fused-projection variants)
    - Support quantized weights (GPTQ, AWQ)
 
 2. **Add More Architecture Support**
-   - Mistral graph builder
    - Mixtral (MoE) graph builder
-   - Phi, Gemma, Qwen graph builders
+   - Gemma, Qwen graph builders (Phi-3 graph + weight-load already shipped)
 
 3. **Optimize Loading**
    - Parallel weight loading

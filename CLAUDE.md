@@ -1,0 +1,102 @@
+# CLAUDE.md — Rullur
+
+Rullur is a 16-crate Rust + CUDA LLM-inference engine (decomposers, a graph
+executor, a compiler pass set, and CPU/CUDA/ROCm/Metal/Vulkan backends). This
+file is the project guide for any agent or subagent working in the repo.
+
+## Roadmap — what to trust and what to ignore
+
+- **Active source of truth:** `docs/roadmap/PRODUCTION_PLAN_SINGLE_NODE_CUDA.md`
+  (12-week, E0–E7) + `docs/roadmap/PRODUCTION_STATUS.md` (living weekly status)
+  + the per-lane `docs/roadmap/swimlanes/*.md`.
+- **Ground-truth status:** `docs/findings/*.md` — one file per issue/cell, written
+  from real vast.ai / GPU runs. Treat these as the honest record.
+- **Release gate:** `docs/roadmap/swimlanes/RELEASE_CHECKLIST.md` (G1–G7) is the
+  v1 sign-off checklist.
+- **Legacy / overstated — do NOT trust their completion claims:**
+  `docs/roadmap/ROADMAP.md`, `docs/roadmap/ROADMAP_INTEGRATED.md`,
+  `docs/roadmap/PHASE_1_2_COMPLETE.md`, `RULLUR_SCOPE.txt`. The "32 architectures,
+  Production Ready, 287+ tests" framing overstates reality. Only **LLaMA-family**
+  is verified end-to-end on CUDA today (TinyLlama-1.1B, SmolLM2-1.7B on 4090);
+  Phi-3 is unblocked at the loader but not yet grid-verified; Gemma/Qwen are still
+  blocked. `docs/CURRENT_STATUS.md` was removed as stale (Jan 2025).
+
+## Findings must reflect HEAD
+
+If you resolve a finding, mark it **Closed by `<sha>`** in the *same change* and
+fix any line references it cites. If you open one, file
+`docs/findings/<slug>.md` and link it from a progress run file's `finding_refs`.
+The June-2026 sprint drifted findings from code (PHI3 still "Open" after its fix;
+graph finding contradicting `construction.rs`) — that drift is the failure mode
+this rule prevents.
+
+## Progress logs — synced with vast.ai / GPU runs
+
+Every GPU run and every meaningful reconciliation becomes a structured entry.
+
+1. Copy `docs/progress/runs/_TEMPLATE.md` to
+   `docs/progress/runs/<run-id>.md` (`run-id` = `YYYYMMDD-HHMM-<model>-<tag>`,
+   e.g. `20260617-1430-tinyllama-graph-verify`). Fill the frontmatter + body from
+   the cell's stdout / results.
+2. Run `python3 scripts/progress_index.py` to regenerate
+   `docs/progress/INDEX.md`.
+3. For cross-cutting decisions (not tied to one run), append a block to
+   `docs/progress/DECISIONS.md` (append-only — never edit prior blocks).
+
+Run files are the **source of truth**; `INDEX.md` is **generated** — never
+hand-edit it. The frontmatter schema is defined in `_TEMPLATE.md`.
+
+## Concurrency rules (multiple subagents may write at once)
+
+- **Write only your own `runs/<run-id>.md`.** Never edit another agent's run file.
+- **Never edit `INDEX.md`** — regenerate it with `progress_index.py`.
+- **Unique, timestamp-anchored run-ids** make git merges trivial even if two
+  subagents race. If you need a tiebreaker, add a suffix (`-a`, `-b`).
+- Findings files: append-only edits, one agent at a time per file.
+
+## Known invariants / gotchas (code)
+
+- **Live weight dispatch is `load_weights_for_metadata`** at
+  `crates/rullur-api/src/model_loader.rs` (called from the loader's Step 6). It
+  dispatches per-architecture. There is **no** Llama-only
+  `load_weights_into_session` (removed — it was dead and misled the findings log).
+- **`load_phi_weights`** splits Phi-3 fused `qkv_proj` / `gate_up_proj` at load
+  time (commit `947eab1`) to reconcile the 291 graph tensor IDs with the 195
+  on-disk names. Its `ELEM_BYTES = 4` is safe **only** because
+  `ModelWeights::from_safetensors` forces F32 (`weight_loader.rs::convert_to_f32`).
+  If bf16/fp16 weight loading is ever wired, this becomes a silent landmine — add
+  a dtype assert.
+- **CUDA graph capture** auto-enables on `sm_version() >= 89`
+  (`crates/rullur-api/src/engine/construction.rs`). Override with
+  `RULLUR_FORCE_CUDA_GRAPH=1` / `RULLUR_DISABLE_CUDA_GRAPH=1`. It was broken on
+  sm_86 *and* sm_89 (variable-prefill-len buffer-resize collision); commit
+  `63768cc` attempts the fix — verify on a 4090 cell before trusting auto-on.
+- **GPU KV cache is single-active-request:** `max_batch_size` is clamped to 1
+  (`model_loader.rs` ~448). Continuous batching with the GPU cache is out of v1
+  scope.
+- **bf16 KV cache is decode-only** (`64be6ff`+`6caef29`); prefill still uses the
+  F32 scratch path.
+- `rullur-vulkan` is excluded from the Cargo workspace by design (shaderc-sys/ash
+  not reconciled) — expected, not a bug.
+
+## Build / test / run
+
+```bash
+cargo build --release --workspace                          # vulkan excluded by design
+cargo build --release --package rullur-api --features cuda # GPU build
+cargo test --workspace                                      # ~50 #[ignore] are GPU-gated — expected to skip w/o HW
+cargo clippy --workspace                                    # keep clean
+
+python3 scripts/generate_model_config.py --model-path models/<m> --backend cuda > models/<m>/rullur_config.toml
+python3 scripts/progress_index.py                           # regenerate the progress INDEX
+
+# GPU cells (vast.ai) — guardrails: ~$25/run, $100/day, max 2 concurrent, 90-min wall
+python3 scripts/run_cell.py --cell-id <id> --hf-name <hf> --tier 4090 --engines rullur ...
+# or drive an autonomous loop via the babysit-vast skill
+```
+
+## Local model fixtures
+
+`models/{tinyllama, phi3-mini, qwen2.5-0.5b, gemma-2b}/`. `phi3-mini` is sharded
+(`model-0000{1,2}-of-00002.safetensors` + `model.safetensors.index.json`) and has
+no `rullur_config.toml` yet — generate one with `generate_model_config.py`.

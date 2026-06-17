@@ -2,9 +2,20 @@
 
 ## Status
 
-Open. Material constraint on grid coverage.
+Partially resolved. LLaMA-family fully supported and grid-verified
+(TinyLlama-1.1B, SmolLM2-1.7B). **Phi-3 unblocked at the loader** by
+`bb2dfe1` (graph dispatch) + `a862fb0` (weight-load dispatch) + `947eab1`
+(fused-QKV/gate_up weight splitting) — see `PHI3_WEIGHT_COUNT_MISMATCH.md`
+(Closed). Phi-3 is not yet grid-verified and needs a `rullur_config.toml`
+(`models/phi3-mini/` has no config yet). **Gemma / Qwen still blocked** at the
+loader (no codepath wired).
 
 ## Observed behaviour
+
+> Pre-`bb2dfe1` record. After the graph-builder dispatch landed, phi reached
+> weight-load and hit a different failure (`PHI3_WEIGHT_COUNT_MISMATCH.md`,
+> now Closed). The error below is the original arch-rejection, kept for
+> context.
 
 On the `phi-3-mini:rullur:4090` cell (`microsoft/Phi-3-mini-4k-instruct`),
 the rullur server loads weights and starts to initialize the backend,
@@ -35,7 +46,7 @@ The current `scripts/run_state.json` declares 4 rullur cells:
 | Cell                              | Family | Status |
 |-----------------------------------|--------|--------|
 | `tinyllama-1.1b:rullur:4090`      | llama  | ok (verified, real bench JSON in B2) |
-| `phi-3-mini:rullur:4090`          | phi    | fail (this finding) |
+| `phi-3-mini:rullur:4090`          | phi    | unblocked at loader (`947eab1`); awaiting grid config + verify cell |
 | `gemma-2-2b:rullur:4090`          | gemma  | blocked (will hit the same error if attempted) |
 | `llama-3.1-8b:rullur:a100`        | llama  | not yet attempted (gated HF model) |
 
@@ -44,9 +55,11 @@ llama). The other engines (vllm, sglang, max) have broader architecture
 support and should be the comparison baseline until rullur grows phi /
 gemma codepaths.
 
-## What's expected to ship the fix
+## What's expected to ship the fix (phi now shipped)
 
-The error originates in rullur-api's model_loader. To add a new arch:
+Phi-3 was unblocked via graph + weight-load dispatch + fused-weight splitting
+(see Status). The general recipe to add a *new* arch (still applies to
+gemma/qwen) is:
 
 1. New module under `crates/rullur-api/src/models/<arch>.rs` defining the
    forward graph (probably mirrors the llama module's structure).
@@ -54,8 +67,9 @@ The error originates in rullur-api's model_loader. To add a new arch:
    `arch` and instantiate the new module.
 3. Tests that load a small HF model checkpoint of that family.
 
-Out of scope for the grid-orchestration plan — file as a rullur-team
-task. Until then, restrict the grid's rullur cells to llama models.
+Phi-3 is in scope now: generate `models/phi3-mini/rullur_config.toml` and run a
+verify cell. Gemma/Qwen remain out of scope until their loaders are wired;
+until then, restrict the grid's rullur cells for those families to vllm/sglang.
 
 ## Reproduction
 
