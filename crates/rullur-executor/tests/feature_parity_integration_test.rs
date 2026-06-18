@@ -77,6 +77,7 @@ fn test_chunked_prefill_integration() {
         min_chunk_size: 128,
         enable_mixed_batch: true,
         max_prefill_tokens_mixed: 4096,
+        ..Default::default()
     };
 
     // Use enough blocks for large requests (2K tokens / 16 block_size = 125 blocks per request + overhead)

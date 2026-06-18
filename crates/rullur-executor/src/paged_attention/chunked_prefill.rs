@@ -31,6 +31,20 @@ pub struct ChunkConfig {
 
     /// Maximum prefill tokens in a mixed batch
     pub max_prefill_tokens_mixed: usize,
+
+    /// Maximum number of requests (decode + prefill) scheduled per batch.
+    ///
+    /// This is the request-count cap that mirrors `ContinuousBatcher::max_batch_size`
+    /// and MUST be set to the GPU KV-cache slot budget (`min(max_batch_size,
+    /// gpu_max_batch)`). Without it, `schedule()` packs every active decode
+    /// request into one batch (only the `max_batch_tokens` token budget gates
+    /// it) — with the default `gpu_max_batch = 1` that is one KV slot, so all but
+    /// the first request hit `CudaBackend::reset_request_state`'s "out of
+    /// slots" error every step, flooding the log at ERROR (see
+    /// `KV_CACHE_OUT_OF_SLOTS_LOG_FLOOD.md`). Default `usize::MAX` preserves
+    /// the old unbounded behavior for tests/legacy callers; production sets
+    /// this from `ServingConfig.max_batch_size` (already clamped).
+    pub max_batch_size: usize,
 }
 
 impl Default for ChunkConfig {
@@ -40,6 +54,7 @@ impl Default for ChunkConfig {
             min_chunk_size: 128,
             enable_mixed_batch: true,
             max_prefill_tokens_mixed: 4096,
+            max_batch_size: usize::MAX,
         }
     }
 }
@@ -158,6 +173,12 @@ impl ChunkedBatch {
         self.prefill_requests.is_empty() && self.decode_requests.is_empty()
     }
 
+    /// Total number of requests (decode + prefill) in this batch — the
+    /// request-count used to gate scheduling against `ChunkConfig::max_batch_size`.
+    pub fn len(&self) -> usize {
+        self.decode_requests.len() + self.prefill_requests.len()
+    }
+
     pub fn total_tokens(&self) -> usize {
         self.total_prefill_tokens + self.total_decode_tokens
     }
@@ -244,6 +265,15 @@ impl ChunkedPrefillScheduler {
         // First, add decode requests (higher priority for latency)
         let active_decode = self.active_decode.lock();
         for request in active_decode.values() {
+            // Request-count cap: never schedule more requests than the GPU KV
+            // cache has slots. With the default `gpu_max_batch = 1` this holds
+            // the batch to a single decode request, matching the 1-slot cache
+            // and preventing the "out of slots" flood (see
+            // `KV_CACHE_OUT_OF_SLOTS_LOG_FLOOD.md`). Checked before the token
+            // budget so a full batch stops packing regardless of token headroom.
+            if batch.len() >= self.config.max_batch_size {
+                break;
+            }
             if batch.total_tokens() + 1 > self.max_batch_tokens {
                 break;
             }
@@ -261,6 +291,13 @@ impl ChunkedPrefillScheduler {
                 if !batch.decode_requests.is_empty() {
                     break;
                 }
+            }
+
+            // Request-count cap (see decode loop above). `break`, not
+            // `continue`: a full batch means no more prefill chunks this step,
+            // not that we should skip this one and try the next.
+            if batch.len() >= self.config.max_batch_size {
+                break;
             }
 
             let chunk_size = chunked_req.chunk_sizes[chunked_req.current_chunk];
@@ -299,6 +336,14 @@ impl ChunkedPrefillScheduler {
         // Add new prefill requests from waiting queue
         let mut waiting = self.waiting_prefill.lock();
         while let Some(mut chunked_req) = waiting.pop_front() {
+            // Request-count cap (see decode loop above). Checked before the
+            // token budget and before `kv_cache.allocate` so a full batch does
+            // not allocate a cache slot it then can't use this step.
+            if batch.len() >= self.config.max_batch_size {
+                waiting.push_front(chunked_req);
+                break;
+            }
+
             let chunk_size = chunked_req.chunk_sizes[chunked_req.current_chunk];
 
             // Check constraints
@@ -493,5 +538,68 @@ mod tests {
         let batch = scheduler.schedule().unwrap();
         assert!(!batch.prefill_requests.is_empty());
         assert!(batch.total_prefill_tokens <= 512); // One chunk at a time
+    }
+
+    #[test]
+    fn test_schedule_caps_batch_to_max_batch_size() {
+        // Regression for KV_CACHE_OUT_OF_SLOTS_LOG_FLOOD.md: the chunked
+        // scheduler must cap the batch to `ChunkConfig::max_batch_size`
+        // requests, matching the GPU KV-cache slot budget. With
+        // `gpu_max_batch = 1` the batch must hold <=1 request even when many
+        // are decode-active, so `forward`'s `reset_request_state` loop never
+        // over-schedules the 1-slot cache — the source of the 197 MB "out of
+        // slots" ERROR flood.
+        let mk_scheduler = |max_batch_size: usize| {
+            let chunk_config = ChunkConfig {
+                max_chunk_size: 512,
+                max_batch_size,
+                ..Default::default()
+            };
+            let cache_config = CacheConfig {
+                block_size: 16,
+                num_blocks: 1000,
+                num_layers: 4,
+                num_heads: 8,
+                head_dim: 64,
+                dtype: rullur_core::DataType::F32,
+                turboquant_config: None,
+                fp8_kv_cache: false,
+            };
+            let allocator = Arc::new(BlockAllocator::new(16, 1000));
+            let cache = Arc::new(PagedKVCache::new(cache_config, allocator.clone()).unwrap());
+            ChunkedPrefillScheduler::new(chunk_config, 4096, allocator, cache)
+        };
+
+        // Inject three decode-active requests (the state they reach after
+        // prefill completes). Without the cap, schedule() packs all three
+        // into one decode batch — each costs only 1 token of the 4096-token
+        // budget, so the token cap alone never stops it.
+        let inject = |sched: &ChunkedPrefillScheduler| {
+            for id in 1u64..=3 {
+                let request = Request::new(RequestId(id), vec![1u32; 16], 100, 1.0, 0.9);
+                sched.active_decode.lock().insert(RequestId(id), request);
+            }
+        };
+
+        // Capped to 1 (the gpu_max_batch=1 production default).
+        let capped = mk_scheduler(1);
+        inject(&capped);
+        let batch = capped.schedule().unwrap();
+        assert_eq!(batch.len(), 1, "capped scheduler must hold <=1 request");
+        assert_eq!(batch.decode_requests.len(), 1);
+        assert_eq!(batch.prefill_requests.len(), 0);
+        // The two un-scheduled requests stay decode-active (not consumed).
+        assert_eq!(capped.active_decode.lock().len(), 3);
+
+        // Uncapped (the legacy usize::MAX default): all three are packed —
+        // proving the count cap is what limits the capped case above.
+        let uncapped = mk_scheduler(usize::MAX);
+        inject(&uncapped);
+        let batch = uncapped.schedule().unwrap();
+        assert_eq!(
+            batch.decode_requests.len(),
+            3,
+            "uncapped scheduler packs all active decode requests"
+        );
     }
 }

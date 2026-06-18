@@ -398,6 +398,13 @@ impl<M: ServableModel> ServingEngine<M> {
                 min_chunk_size: config.chunk_size / 4,
                 enable_mixed_batch: true,
                 max_prefill_tokens_mixed: config.max_tokens_per_batch,
+                // Gate the chunked scheduler to the same GPU KV-cache slot
+                // budget as the continuous batcher. `ServingConfig.max_batch_size`
+                // is already `min(max_batch_size, gpu_max_batch)` (construction.rs),
+                // so under the default `gpu_max_batch = 1` this holds each batch
+                // to one request — matching the 1-slot cache and preventing the
+                // "out of slots" ERROR flood (KV_CACHE_OUT_OF_SLOTS_LOG_FLOOD.md).
+                max_batch_size: config.max_batch_size,
             };
             Some(ChunkedPrefillScheduler::new(
                 chunk_config,
