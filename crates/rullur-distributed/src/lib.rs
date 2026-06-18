@@ -1,3 +1,7 @@
+//! Scaffolded for E7 multi-node (not yet started): the NNG/CPU path and most
+//! parallel layers are stubbed store-and-not-read state. Silence dead_code
+//! crate-wide until E7 wires them up; remove this allow once E7 lands.
+#![allow(dead_code)]
 //! Distributed inference for Rullur
 //!
 //! This crate provides distributed training and inference capabilities:

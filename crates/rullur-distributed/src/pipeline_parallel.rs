@@ -648,11 +648,8 @@ impl PipelineCommunicator {
 pub struct PipelineScheduler {
     config: PipelineConfig,
     stages: Vec<Arc<Mutex<PipelineStage>>>,
-    #[allow(dead_code)]
     hidden_dim: usize,
-    #[allow(dead_code)]
     intermediate_dim: usize,
-    #[allow(dead_code)]
     num_heads: usize,
 }
 

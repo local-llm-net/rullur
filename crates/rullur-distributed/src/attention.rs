@@ -40,7 +40,6 @@ pub struct TensorParallelAttention {
     hidden_size: usize,
 
     /// Number of attention heads (total)
-    #[allow(dead_code)]
     num_heads: usize,
 
     /// Number of heads per GPU

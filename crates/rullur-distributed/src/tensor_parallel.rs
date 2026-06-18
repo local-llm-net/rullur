@@ -275,11 +275,9 @@ pub struct ColumnParallelLinear {
     in_features: usize,
 
     /// Output features per GPU (total / world_size)
-    #[allow(dead_code)]
     out_features_per_gpu: usize,
 
     /// Total output features
-    #[allow(dead_code)]
     out_features_total: usize,
 
     /// Distributed backend
@@ -305,11 +303,9 @@ pub struct RowParallelLinear {
     in_features_per_gpu: usize,
 
     /// Input features (full)
-    #[allow(dead_code)]
     in_features_total: usize,
 
     /// Output features
-    #[allow(dead_code)]
     out_features: usize,
 
     /// Distributed backend
@@ -780,7 +776,6 @@ pub struct ParallelEmbedding {
     vocab_size_per_gpu: usize,
 
     /// Total vocabulary size
-    #[allow(dead_code)]
     vocab_size_total: usize,
 
     /// Hidden size

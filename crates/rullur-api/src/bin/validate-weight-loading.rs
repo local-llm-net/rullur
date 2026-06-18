@@ -8,7 +8,7 @@
 //! 5. Performing a test inference
 //!
 //! Usage:
-//!   cargo run --bin validate-weight-loading -- --config test_model_config.toml
+//!   cargo run --bin validate-weight-loading -- --config examples/configs/test_model_config.toml
 
 use clap::Parser;
 use rullur_api::{ModelConfig, ModelLoader};
@@ -175,7 +175,7 @@ fn print_download_instructions() {
     println!("   huggingface-cli download TinyLlama/TinyLlama-1.1B-Chat-v1.0 \\");
     println!("     --local-dir /tmp/tinyllama \\");
     println!("     --include '*.safetensors' 'tokenizer.json'");
-    println!("\n   # Update test_model_config.toml:");
+    println!("\n   # Update examples/configs/test_model_config.toml:");
     println!("   weights.path = \"/tmp/tinyllama/model.safetensors\"");
     println!("   tokenizer.path = \"/tmp/tinyllama/tokenizer.json\"");
 

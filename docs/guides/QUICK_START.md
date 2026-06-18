@@ -325,7 +325,7 @@ backend = "cpu"
 
 - **Full Documentation:** See `MODEL_LOADING_COMPLETE.md`
 - **HTTP API Documentation:** See `HTTP_API_INTEGRATION_COMPLETE.md`
-- **Example Config:** See `model_config.toml`
+- **Example Config:** See `examples/configs/model_config.toml`
 - **Architecture Details:** See `BACKEND_ROADMAP.md`
 
 ---

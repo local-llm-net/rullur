@@ -97,7 +97,7 @@ Successfully implemented complete model loading pipeline for the Rullur HTTP API
 **Usage:**
 ```bash
 # Load model from config
-cargo run --bin rullur-server -- --config model_config.toml
+cargo run --bin rullur-server -- --config examples/configs/model_config.toml
 
 # Placeholder mode
 cargo run --bin rullur-server -- --model llama-2-7b --tokenizer tokenizer.json
@@ -298,7 +298,7 @@ format = "safetensors"
 
 ```bash
 # Using config file
-cargo run --bin rullur-server -- --config model_config.toml
+cargo run --bin rullur-server -- --config examples/configs/model_config.toml
 
 # Server will:
 # 1. Load configuration
@@ -331,7 +331,7 @@ cargo run --bin rullur-server
 
 # Output:
 # Running in placeholder mode (no model config provided)
-# To load a model, use: --config /path/to/model_config.toml
+# To load a model, use: --config /path/to/examples/configs/model_config.toml
 # 🚀 Rullur API server starting on 0.0.0.0:8000
 ```
 

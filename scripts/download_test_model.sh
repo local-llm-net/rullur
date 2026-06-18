@@ -55,7 +55,7 @@ huggingface-cli download "$MODEL_ID" \
 echo "✓ Download complete!"
 
 # Create config file
-CONFIG_FILE="test_model_config.toml"
+CONFIG_FILE="examples/configs/test_model_config.toml"
 echo ""
 echo "📝 Creating configuration file: $CONFIG_FILE"
 

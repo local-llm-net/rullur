@@ -15,7 +15,7 @@ rullur serve
 This binds to `0.0.0.0:8000` in placeholder mode (no model loaded). To load a model, provide a configuration file:
 
 ```bash
-rullur serve -c ./model_config.toml
+rullur serve -c ./examples/configs/model_config.toml
 ```
 
 Verify the server is running:

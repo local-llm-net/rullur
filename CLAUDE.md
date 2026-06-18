@@ -15,7 +15,7 @@ file is the project guide for any agent or subagent working in the repo.
   v1 sign-off checklist.
 - **Legacy / overstated — do NOT trust their completion claims:**
   `docs/roadmap/ROADMAP.md`, `docs/roadmap/ROADMAP_INTEGRATED.md`,
-  `docs/roadmap/PHASE_1_2_COMPLETE.md`, `RULLUR_SCOPE.txt`. The "32 architectures,
+  `docs/roadmap/PHASE_1_2_COMPLETE.md`. The "32 architectures,
   Production Ready, 287+ tests" framing overstates reality. Only **LLaMA-family**
   is verified end-to-end on CUDA today (TinyLlama-1.1B, SmolLM2-1.7B on 4090);
   Phi-3 is unblocked at the loader but not yet grid-verified; Gemma/Qwen are still

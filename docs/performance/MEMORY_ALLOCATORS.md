@@ -55,7 +55,7 @@ LLM inference is memory-intensive. Using an optimized allocator provides signifi
 cargo build --release
 
 # Run server
-cargo run --release --bin rullur-server -- --config model_config.toml
+cargo run --release --bin rullur-server -- --config examples/configs/model_config.toml
 
 # Output:
 # Using jemalloc allocator for improved performance

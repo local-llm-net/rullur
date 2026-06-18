@@ -115,7 +115,7 @@ rullur serve [--host HOST] [--port PORT] [--backend BACKEND] [-c CONFIG] [--log-
 rullur serve
 
 # Start server with a model configuration file
-rullur serve -c ./model_config.toml
+rullur serve -c ./examples/configs/model_config.toml
 
 # Start on a specific port with CUDA backend
 rullur serve --port 9000 --backend cuda

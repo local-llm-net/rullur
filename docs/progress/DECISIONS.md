@@ -164,6 +164,55 @@ every working cell already uses via `RULLUR_DISABLE_CUDA_GRAPH=1`.
 
 ---
 
+## D008 — 2026-06-18 — Relocate stale root configs to examples/configs/; delete RULLUR_SCOPE.txt
+
+**Decision:** Move `model_config.toml` and `test_model_config.toml` from the
+repo root to `examples/configs/` (both were example configs nothing compiled
+read; `scripts/generate_model_config.py` writes `/tmp/`, not these). Delete
+`RULLUR_SCOPE.txt` (zero code/script refs; CLAUDE.md listed it as "Legacy /
+overstated — do NOT trust") and drop it from CLAUDE.md's legacy list. Update the
+one runtime ref — `scripts/download_test_model.sh` `CONFIG_FILE` (it writes
+`test_model_config.toml` CWD-relative) — to the new path, plus the
+`--config` example paths in `docs/guides/*`,
+`docs/performance/MEMORY_ALLOCATORS.md`,
+`documentation/docs/user-guide/{cli,serving-models}.md`, and the
+`validate-weight-loading` bin doc/println.
+
+**Why:** Stale example configs at the repo root obscured the root and implied
+they were live runtime artifacts. Scoped by an Explore subagent which confirmed
+no compiled code reads them and enumerated every referrer (distinguishing
+read-vs-write: `download_test_model.sh` *writes* `test_model_config.toml`;
+`generate_model_config.py` does not touch the root file at all).
+
+**Verification:** `cargo check -p rullur-api` clean (the bin edits are
+doc/println text). `download_test_model.sh` path updated so re-runs land at the
+new location. **Refs:** CLAUDE.md, `scripts/download_test_model.sh`,
+`examples/configs/`.
+
+---
+
+## D009 — 2026-06-18 — Consolidate rullur-distributed dead_code silence to one crate-level allow
+
+**Decision:** Add `#![allow(dead_code)]` with a "scaffolded for E7 multi-node —
+dead code expected; remove once E7 lands" note at the top of
+`crates/rullur-distributed/src/lib.rs`, and remove the 12 scattered inner
+`#[allow(dead_code)]` attributes it subsumes (nng_backend ×3, attention ×1,
+pipeline_parallel ×3, tensor_parallel ×5). Leave the one
+`#[allow(unused_imports)]` (different lint).
+
+**Why:** The plan assumed a crate-level allow already existed; it didn't — only
+12 scattered inner allows did, each silently asserting "intentionally unused."
+Consolidating to one visible, E7-annotated allow is legible and matches the
+plan's intent. The crate is partially live (rullur-api uses NCCL types via
+`engine/distributed.rs`), so this is not a blanket "everything is scaffolded"
+claim — only the dead store-and-not-read state is silenced.
+
+**Verification:** `cargo check -p rullur-distributed` clean (crate-level allow
+subsumes the removed inners; no new warnings). **Refs:**
+`crates/rullur-distributed/src/lib.rs`, plan §4 P2 backlog.
+
+---
+
 ## Pending (append after the relevant cell returns)
 
 - **D007 — Phi-3 load verification** (pending the Task 6 cell, blocked by

@@ -50,7 +50,6 @@ pub struct NngBackend {
 }
 
 /// Connection to another rank
-#[allow(dead_code)]
 struct Connection {
     rank: usize,
     /// Socket for sending data to this rank
@@ -58,7 +57,6 @@ struct Connection {
 }
 
 /// Barrier synchronization state
-#[allow(dead_code)]
 struct BarrierState {
     count: usize,
     target: usize,
@@ -155,7 +153,6 @@ impl NngBackend {
     }
 
     /// Reduce operation (helper for all-reduce)
-    #[allow(dead_code)]
     fn reduce(&self, values: &[f32], op: CollectiveOp) -> f32 {
         match op {
             CollectiveOp::Sum => values.iter().sum(),
