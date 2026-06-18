@@ -2,9 +2,10 @@
 
 ## Status
 
-**Primary bug #1 CLOSED by `d09e520` (verified on LLaMA 2026-06-18). The real
-Phi-3 blocker is #4 — a vocab_size mismatch that makes every decode reshape
-fail with `incompatible shapes`; fix shipped, pending GPU verify.** Phi-3
+**Phi-3 SERVES end-to-end on CUDA as of `bfb0555` (verified 2026-06-18, run
+`20260618-2100-phi3-vocabfix-verify`: synthetic 5/5, 13952 input tokens, 599
+output tokens, zero reshape errors). Primary bug #1 Closed by `d09e520`; the
+real Phi-3 blocker #4 Closed by `bfb0555`.** Phi-3
 **load** is grid-verified working end-to-end on a 4090 (run
 `20260618-1009-phi3-loadverify`): 195 on-disk weights → 291 graph tensors
 (fused QKV/gate_up split, `947eab1`), 451-op graph, BF16 KV cache, Cuda
@@ -39,8 +40,16 @@ the real failure mode — a fast reshape error, **not** a hang.
    + decode serve correctly on HEAD. The `N != 4` class is closed for
    LLaMA-family. For Phi-3, the fix lets prefill get past the copy, but a
     phi-specific hang remains (see #3).
-2. **head_dim-96 flash-attention — UNVERIFIED, possibly still live (was
-   overclaimed "not a blocker").** The 2026-06-18 code-dive established only
+2. **head_dim-96 flash-attention — UNVERIFIED for correctness, but no-crash
+   now confirmed; demoted (was overclaimed "not a blocker", then the leading
+   hang suspect, now answered-as-not-the-blocker).** **Update 2026-06-18
+   (`bfb0555` verify cell):** Phi-3 now serves end-to-end (synthetic 5/5, 599
+   real output tokens) — the flattened-GQA head_dim-96 path ran the full bench
+   without crashing or hanging, so an *arithmetic crash/hang* at head_dim=96
+   is ruled out. What remains **unverified** is whether the logits are
+   *correct vs HF* (a separate correctness cell, not just "serves"). The
+   reshape (#4) was the actual blocker, not this kernel. The 2026-06-18
+   code-dive established only
    that the live `MicroOpType::FlashAttention` path **routes** to
    `attention_helpers.cu` flattened-GQA kernels
    (`launch_flattened_attention_gqa_fp32` / `_decode_gqa_fp32` /
@@ -234,15 +243,17 @@ BufferId(127)`.
    `run_cell.py` was TaskStopped before cleanup. No rullur-side hang exists.
    The `a2541b0` payload (bounded `wait_for_server` curl + B2 log mirror)
    already prevents the lost-log-on-stall class going forward.
-4. **vocab_size reshape mismatch (the REAL blocker) — fix shipped, pending
-   GPU verify.** See Status #4. Source the reshape/sampling vocab from the
-   graph (`infer_vocab_size`) instead of the tokenizer, so it matches the
-   lm_head output dim for models that pad the lm_head above the tokenizer
-   vocab (Phi-3: 32064 vs ~32014). Fix is in `construction.rs`; a Phi-3
-   verify cell against the snapshot from this commit will confirm (the
-   `Inferred model config: … vocab=32064` log line proves the fix is active,
-   and synthetic 5/5 + non-empty outputs proves the reshape passes). Mark
-   Closed only after that cell passes.
+4. **vocab_size reshape mismatch (the REAL blocker) — Closed by `bfb0555`
+   (verified GPU 2026-06-18).** See Status #4. Source the reshape/sampling
+   vocab from the graph (`infer_vocab_size`) instead of the tokenizer, so it
+   matches the lm_head output dim for models that pad the lm_head above the
+   tokenizer vocab (Phi-3: 32064 vs ~32011). Fix is in `construction.rs`.
+   **Verified** by run `20260618-2100-phi3-vocabfix-verify`: the
+   `Using graph vocab_size=32064 (tokenizer reports 32011)` + `Inferred model
+   config: … vocab=32064` log lines prove the fix is active; `grep -c
+   "reshape output\|incompatible shapes"` = 0 (was a flood); synthetic 5/5
+   with 13952 real input tokens + 599 real output tokens. Phi-3 is now the
+   second verified architecture family after LLaMA.
 
 #1 was the gate to Phi-3 (and LLaMA) serving — closed on LLaMA, and for Phi-3
 it unblocked prefill. #3 (the "hang") is retracted — bad-instance Bootstrap

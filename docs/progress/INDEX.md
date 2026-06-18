@@ -8,9 +8,9 @@
 
 ## Status board
 
-- Total runs: **15**
-- Status: fail: 6 | partial: 3 | pass: 6
-- Total logged GPU spend: **$1.53**
+- Total runs: **16**
+- Status: fail: 6 | partial: 3 | pass: 7
+- Total logged GPU spend: **$1.66**
 - Date range: 2026-06-12 .. 2026-06-18
 
 ## Runs (most recent first)
@@ -21,6 +21,7 @@
 | 2026-06-18 | [20260618-1318-tl-inputids-verify](runs/20260618-1318-tl-inputids-verify.md) | rullur | tinyllama-1.1b | RTX-4090 (sm_89) | partial | $0.13 | PHI3_INFERENCE_BROKEN.md, RULLUR_LLAMA_ONLY.md, KV_CACHE_AND_GRAPH_CAPTURE.md | input_ids, prefill, parity, llama-family, verify |
 | 2026-06-18 | [20260618-1348-phi3-inputids-verify](runs/20260618-1348-phi3-inputids-verify.md) | rullur | microsoft/Phi-3-mini-4k-instruct | RTX-4090 (sm_89) | fail | $0.14 | PHI3_INFERENCE_BROKEN.md, RULLUR_LLAMA_ONLY.md | input_ids, phi3, parity, verify, hang, observability |
 | 2026-06-18 | [20260618-1833-tl-decodebatch-regress](runs/20260618-1833-tl-decodebatch-regress.md) | rullur | TinyLlama/TinyLlama-1.1B-Chat-v1.0 | RTX-4090 (sm_89) | pass | $0.13 | PHI3_INFERENCE_BROKEN.md, RULLUR_LLAMA_ONLY.md | decode-batching, regression, llama, parity, d011 |
+| 2026-06-18 | [20260618-2100-phi3-vocabfix-verify](runs/20260618-2100-phi3-vocabfix-verify.md) | rullur | microsoft/Phi-3-mini-4k-instruct | RTX-4090 (sm_89) | pass | $0.13 | PHI3_INFERENCE_BROKEN.md, KV_CACHE_OUT_OF_SLOTS_LOG_FLOOD.md | phi3, parity, vocab-size, reshape, second-architecture, kv-cache, logging |
 | 2026-06-17 | [20260617-2243-phi3-local-loadtest](runs/20260617-2243-phi3-local-loadtest.md) | rullur | microsoft/Phi-3-mini-4k-instruct | CPU (local, no GPU) | pass | $0.00 | PHI3_WEIGHT_COUNT_MISMATCH.md, RULLUR_LLAMA_ONLY.md | phi3, weights, loader, sharding, de-risk, local |
 | 2026-06-17 | [20260617-2313-tl-graphverify](runs/20260617-2313-tl-graphverify.md) | rullur | TinyLlama/TinyLlama-1.1B-Chat-v1.0 | RTX-4090 (sm_89), driver 550.120, CUDA 12.4 | fail | $0.06 | KV_CACHE_AND_GRAPH_CAPTURE.md | cuda-graph, sm_89, regression-verify, capture, buffer-resize |
 | 2026-06-13 | [20260613-1001-tl-stream](runs/20260613-1001-tl-stream.md) | rullur | TinyLlama/TinyLlama-1.1B-Chat-v1.0 | RTX-4090 (sm_89) | pass | $0.18 | STREAMING_DISPATCH_TTFT_DROP.md | streaming, ttft, tinyllama |
