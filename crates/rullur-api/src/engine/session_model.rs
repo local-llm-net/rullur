@@ -610,10 +610,15 @@ impl ServableModel for SessionBackedModel {
         };
 
         // Per-request reset on the GPU KV cache, then per-pass counter reset.
-        // No-op for backends without resident state.
-        if let Some(rid) = request_ids.first() {
+        // No-op for backends without resident state. Reset EVERY request in the
+        // batch (D011 step 2a) so each gets its own KV slot; with the default
+        // gpu_max_batch=1 the batcher gates request_ids to ≤1 entry, so this
+        // loop runs once — identical to HEAD's `request_ids.first()` path.
+        {
             let backend = self.session.backend();
-            backend.reset_request_state(rid.0)?;
+            for rid in request_ids {
+                backend.reset_request_state(rid.0)?;
+            }
             backend.begin_forward_pass()?;
         }
 
@@ -734,9 +739,14 @@ impl ServableModel for SessionBackedModel {
         let total_seq_len = seq_lens.first().copied().unwrap_or(seq_len);
 
         // Per-request reset on the GPU KV cache, then per-pass counter reset.
-        if let Some(rid) = request_ids.first() {
+        // Reset EVERY request in the batch (D011 step 2a); with the default
+        // gpu_max_batch=1 the batcher gates request_ids to ≤1 entry, so this
+        // loop runs once — identical to HEAD's `request_ids.first()` path.
+        {
             let backend = self.session.backend();
-            backend.reset_request_state(rid.0)?;
+            for rid in request_ids {
+                backend.reset_request_state(rid.0)?;
+            }
             backend.begin_forward_pass()?;
         }
 

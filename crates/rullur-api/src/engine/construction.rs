@@ -106,6 +106,7 @@ impl InferenceEngine {
     }
 
     /// Create engine with a pre-loaded inference session
+    #[allow(clippy::too_many_arguments)]
     pub fn with_session(
         model_name: String,
         tokenizer_path: &str,
@@ -130,6 +131,7 @@ impl InferenceEngine {
     }
 
     /// Create engine with target and optional draft inference session
+    #[allow(clippy::too_many_arguments)]
     pub fn with_draft_session(
         model_name: String,
         tokenizer_path: &str,

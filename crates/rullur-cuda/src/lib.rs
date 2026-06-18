@@ -44,7 +44,7 @@ use std::collections::{HashMap, HashSet};
 #[cfg(feature = "cuda")]
 use std::ffi::c_void;
 #[cfg(feature = "cuda")]
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 #[cfg(feature = "cuda")]
 use std::sync::Arc;
 
@@ -211,9 +211,16 @@ pub struct CudaBackend {
     kv_cache_slots: RwLock<HashMap<u64, usize>>,
     /// Free batch indices available for allocation in the KV cache.
     kv_cache_free_slots: Mutex<Vec<usize>>,
-    /// Request ID currently being processed in this forward pass.
-    /// Used to look up the correct KV cache slot during micro-op dispatch.
-    current_request_id: Mutex<Option<u64>>,
+    /// KV cache batch index (slot) for the request currently driving this
+    /// forward pass. Set explicitly by `reset_request_state` (D011 step 2b)
+    /// — replacing the former single global `current_request_id: Mutex<
+    /// Option<u64>>` + `current_batch_idx()` request-id→slot lookup, which
+    /// collapsed every active request to one slot and was a latent
+    /// decode-corruption landmine once the batcher could schedule >1 decode
+    /// request. This is still a single value (correct for gpu_max_batch=1,
+    /// the default); Step 3 of D011 threads per-request batch_idx into the
+    /// attention call site without any backend-global in the way.
+    active_batch_idx: AtomicUsize,
     /// Cache of captured CUDA graphs keyed by operation signature.
     graph_cache: RwLock<HashMap<String, CudaGraph>>,
     /// Whether to use CUDA graph capture/replay for eligible operations.
@@ -293,7 +300,7 @@ impl CudaBackend {
             attn_layer_counter: AtomicU64::new(0),
             kv_cache_slots: RwLock::new(HashMap::new()),
             kv_cache_free_slots: Mutex::new(Vec::new()),
-            current_request_id: Mutex::new(None),
+            active_batch_idx: AtomicUsize::new(0),
             graph_cache: RwLock::new(HashMap::new()),
             use_cuda_graphs: AtomicBool::new(false),
         })
@@ -383,20 +390,6 @@ impl CudaBackend {
             BackendType::CudaHopper => 90,
             BackendType::CudaBlackwell => 100,
             _ => 0,
-        }
-    }
-
-    /// Look up the KV cache batch index (slot) for the currently-active request.
-    /// Returns 0 if no request is active or if the cache is not initialized
-    /// (backward-compatible default for v1 single-request path).
-    fn current_batch_idx(&self) -> usize {
-        let current_req = *self.current_request_id.lock();
-        match current_req {
-            Some(req_id) => {
-                let slots = self.kv_cache_slots.read();
-                *slots.get(&req_id).unwrap_or(&0)
-            }
-            None => 0,
         }
     }
 
@@ -1661,8 +1654,10 @@ impl CudaBackend {
                 idx
             };
 
-            // Read current cache state for the active request's slot
-            let batch_idx = self.current_batch_idx();
+            // Read current cache state for the active request's slot.
+            // `active_batch_idx` is set explicitly by `reset_request_state`
+            // (D011 step 2b) — no more request-id→slot global lookup.
+            let batch_idx = self.active_batch_idx.load(Ordering::SeqCst);
             let (cache_seq_len_before, max_seq_len, cache_dtype) = {
                 let cache_guard = self.kv_cache.read();
                 let cache = cache_guard.as_ref().unwrap();
@@ -3689,7 +3684,13 @@ impl Backend for CudaBackend {
                 )));
             }
         }
-        *self.current_request_id.lock() = Some(request_id);
+        // Set the explicit per-call active batch index (D011 step 2b). This
+        // replaces the former `current_request_id: Mutex<Option<u64>>` global
+        // + `current_batch_idx()` request-id→slot lookup. With gpu_max_batch=1
+        // (the default) `forward()` resets exactly one request, so this sets
+        // the same single slot as before — identical behavior to HEAD.
+        let batch_idx = slots[&request_id];
+        self.active_batch_idx.store(batch_idx, Ordering::SeqCst);
         Ok(())
     }
 
@@ -3701,10 +3702,13 @@ impl Backend for CudaBackend {
                 cache.clear_batch(batch_idx);
             }
             self.kv_cache_free_slots.lock().push(batch_idx);
-        }
-        let mut current = self.current_request_id.lock();
-        if *current == Some(request_id) {
-            *current = None;
+            // If the released slot was the active one, drop the active batch
+            // idx back to the backward-compatible default (slot 0). With
+            // gpu_max_batch=1 there is only ever one active slot, so this is
+            // identical to HEAD's `current_request_id = None` path.
+            if self.active_batch_idx.load(Ordering::SeqCst) == batch_idx {
+                self.active_batch_idx.store(0, Ordering::SeqCst);
+            }
         }
         Ok(())
     }
