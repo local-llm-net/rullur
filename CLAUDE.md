@@ -104,11 +104,18 @@ hand-edit it. The frontmatter schema is defined in `_TEMPLATE.md`.
   latent there. Do NOT revert `vocab_size` to the tokenizer value. The
   `id_to_token` table (`tokenization.rs`) over `0..vocab_size` handles gap ids via
   `<unk:N>` — no crash. See `docs/findings/PHI3_INFERENCE_BROKEN.md` #4.
-- **Batch=1 serving rejects concurrent requests every step at ERROR level** — a
-  non-fatal but 197 MB / 682 K-line log flood (`CUDA KV cache out of slots`,
-  `rullur-cuda/src/lib.rs:3666-3685` → `step_loop.rs:135` `tracing::error!`).
-  Pre-existing, orthogonal to the vocab fix. P2 fix pending — downgrade to
-  DEBUG + backoff the retry. See `docs/findings/KV_CACHE_OUT_OF_SLOTS_LOG_FLOOD.md`.
+- **Batch=1 serving used to reject concurrent requests every step at ERROR
+  level** — a non-fatal but 197 MB / 682 K-line log flood (`CUDA KV cache out
+  of slots`). Root cause was a **scheduler over-scheduling bug**, not noisy
+  logging: `ChunkedPrefillScheduler` (the hot path when `chunk_size > 0`, the
+  default) had no request-count cap, so it packed all active decode requests
+  into one batch while the KV cache had 1 slot; the `min(max_batch_size,
+  gpu_max_batch)` clamp reached `ContinuousBatcher` but **not**
+  `ChunkedPrefillScheduler`. **Fixed by `3beec3f`** — `ChunkConfig.max_batch_size`
+  is threaded into `ChunkedPrefillScheduler` and `schedule()` breaks when
+  `batch.len() >= max_batch_size`, so under `gpu_max_batch=1` the batch holds
+  one request and the "out of slots" error cannot fire. GPU verify pending.
+  See `docs/findings/KV_CACHE_OUT_OF_SLOTS_LOG_FLOOD.md`.
 - **CUDA graph capture** ships **OFF by default** — the bare-default
   `auto_on` gate in `crates/rullur-api/src/engine/construction.rs` is a
   `sm_version() >= 999` sentinel (never true), so a bare `rullur serve` never
@@ -131,11 +138,16 @@ hand-edit it. The frontmatter schema is defined in `_TEMPLATE.md`.
   `max_batch_size`-clamped-to-1 behavior, AND it closes the latent
   decode-corruption landmine where the batcher could schedule >1 decode
   requests into a 1-slot KV cache. The single global `current_request_id` is
-  gone (replaced by `active_batch_idx`). Raising `gpu_max_batch` >1 is **not
-  yet correct** — Step 3 (per-batch `seq_lens` in the append/decode CUDA
-  kernels + threading per-request `batch_idx` through `InferenceSession::run`)
-  is still pending (no local nvcc; snapshot-verified). See
-  `docs/findings/PAGED_KV_EXECUTION_DISCONNECT.md`.
+  gone (replaced by `active_batch_idx`). **Both schedulers now respect the
+  clamp** — `ContinuousBatcher` since `681a95d`, `ChunkedPrefillScheduler`
+  (the actual hot path under the default `chunk_size: 512`) since `3beec3f`,
+  which added `ChunkConfig.max_batch_size` + `schedule()` guards (the chunked
+  path was previously unclamped — the `3beec3f` log-flood fix). Raising
+  `gpu_max_batch` >1 is **not yet correct** — Step 3 (per-batch `seq_lens` in
+  the append/decode CUDA kernels + threading per-request `batch_idx` through
+  `InferenceSession::run`) is still pending (no local nvcc; snapshot-verified).
+  See `docs/findings/PAGED_KV_EXECUTION_DISCONNECT.md` +
+  `KV_CACHE_OUT_OF_SLOTS_LOG_FLOOD.md`.
 - **bf16 KV cache is decode-only** (`64be6ff`+`6caef29`); prefill still uses the
   F32 scratch path.
 - `rullur-vulkan` is excluded from the Cargo workspace by design (shaderc-sys/ash

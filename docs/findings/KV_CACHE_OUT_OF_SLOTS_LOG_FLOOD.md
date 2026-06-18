@@ -2,15 +2,35 @@
 
 ## Status
 
-**Open (P2 — logging hygiene + possible perf; no correctness impact).** Filed
-from run `20260618-2100-phi3-vocabfix-verify` (Phi-3, `bfb0555`, 4090). Orthogonal
-to the Phi-3 vocab fix (#4 in `PHI3_INFERENCE_BROKEN.md`, which is Closed) — this
-is KV-slot backpressure logging, unchanged by `bfb0555`, and pre-existing. It
-only became visible once Phi-3 actually served (pre-fix it died at the reshape
-before any decode could flood). Almost certainly present on LLaMA verify runs
-too (same batch=1 + concurrent-bench pattern; the KV-slot logic is in
-`rullur-cuda`, architecture-independent) — not yet confirmed against a LLaMA
-`onstart.log`.
+**Fixed by `3beec3f` (pending GPU verify; no correctness impact).** Filed
+from run `20260618-2100-phi3-vocabfix-verify` (Phi-3, `bfb0555`, 4090). The
+first framing — "logging hygiene + possible perf" — was **wrong**: this was
+never just noisy logging, it was a real **scheduler over-scheduling bug**.
+`ChunkedPrefillScheduler` (the hot path when `chunk_size > 0`, which is the
+default — `construction.rs` sets `chunk_size: 512`) had **no request-count
+cap**, only the `max_batch_tokens` token budget. So under the default
+`gpu_max_batch = 1` (one KV slot) it packed every active decode request into
+one batch, and `SessionBackedModel::forward`/`forward_decode`'s
+`reset_request_state(rid)?` loop over-scheduled the 1-slot cache — the first
+request claimed the slot, every other request errored every step. The `min(
+max_batch_size, gpu_max_batch)` clamp the CLAUDE.md note describes reaches
+`ContinuousBatcher` (`construction.rs:319` → `mod.rs:388`) but **NOT**
+`ChunkedPrefillScheduler`. **Fix (`3beec3f`):** thread `max_batch_size` into
+`ChunkConfig` + `ChunkedPrefillScheduler` and `break` `schedule()` when
+`batch.len() >= max_batch_size`. With the default `gpu_max_batch = 1` the
+batch now holds one request, matching the 1-slot cache, so the "out of
+slots" error cannot fire — the flood dies at the source (not throttled or
+downgraded). Orthogonal to the Phi-3 vocab fix (`PHI3_INFERENCE_BROKEN.md`
+#4, Closed by `bfb0555`) — KV-slot scheduling, unchanged by `bfb0555`, and
+pre-existing. It only became visible once Phi-3 actually served (pre-fix it
+died at the reshape before any decode could flood). Almost certainly present
+on LLaMA verify runs too (same batch=1 + concurrent-bench pattern; the
+scheduler is architecture-independent) — the GPU verify cell will confirm the
+log shrinks on both.
+
+**Pending:** a Phi-3 / TinyLlama verify cell on the `3beec3f` snapshot
+confirming `grep -c "out of slots" onstart.log` drops from 682,541 to ~0 and
+generation is still correct (synthetic 5/5).
 
 ## Symptom
 
@@ -29,19 +49,42 @@ complete. The ERROR-level flood is the problem, not the behavior.
 
 ## Root cause
 
-`SessionBackedModel::forward` calls `backend.reset_request_state(rid)` for
-**every** request in the batch at the start of each step
-(`session_model.rs:617-622`). `CudaBackend::reset_request_state`
-(`rullur-cuda/src/lib.rs:3666-3685`) returns `Err(Backend("CUDA KV cache out of
-slots: request_id={} (max_slots={}). All slots are occupied…"))` when the KV
-cache has no free slot. With the default `gpu_max_batch = 1` (one KV slot), the
-bench client fires its requests concurrently; only one request gets the slot,
-the rest are rejected. The step loop (`step_loop.rs:135`) logs every rejection
-at `tracing::error!("Step error: {}", e)` and **retries the pending request on
-the next step** — so each waiting request re-emits the rejection every step
-until the active request finishes and frees its slot. The ~48 K/s rate says the
-step loop is **busy-spinning** while requests wait (no backoff/sleep), which
-burns a CPU core and risks starving the active request.
+**The scheduler over-schedules; the reset loop and ERROR log are downstream
+symptoms, not the bug.**
+
+The active scheduler under the default config (`chunk_size: 512`,
+`construction.rs:333`) is **`ChunkedPrefillScheduler`**, not
+`ContinuousBatcher` (`step.rs:42-48` dispatches to `step_chunked` when
+`chunked_scheduler` is `Some`). `ChunkedPrefillScheduler::schedule`
+(`chunked_prefill.rs:241`) packs every active decode request into the batch —
+its only gate is the `max_batch_tokens` (4096) token budget
+(`chunked_prefill.rs:247`), and each decode request costs just 1 token, so up
+to 4096 decode requests pack into one batch. There is **no request-count
+clamp** — the `min(max_batch_size, gpu_max_batch)` value is threaded into
+`ContinuousBatcher` (`mod.rs:388`) but never into `ChunkedPrefillScheduler`
+(`mod.rs:402` constructed `ChunkConfig` with no `max_batch_size`).
+
+`step_chunked` (`step_chunked.rs:250-264`) then builds an N-entry
+`request_ids` list from that batch and hands it to
+`SessionBackedModel::forward`/`forward_decode`, which loops
+`backend.reset_request_state(rid.0)?` over **all** of them
+(`session_model.rs:617-622` prefill, `:762-767` decode). The `?` short-circuits
+on the first request that cannot get a slot. `CudaBackend::reset_request_state`
+(`rullur-cuda/src/lib.rs:3666-3695`) has exactly one KV slot (allocated from
+`kv_batch = min(max_batch_size, gpu_max_batch) = 1`, `model_loader.rs:580` /
+`construction.rs:226`): the first request claims it, the second hits the `else`
+at `lib.rs:3672-3685` and returns `Err(Backend("CUDA KV cache out of slots:
+request_id={} (max_slots={})…"))`. `forward` returns `Err`, `step_chunked`
+returns `Err` (`?` at `step_chunked.rs:299`), and the step loop logs it at
+`tracing::error!("Step error: {}", e)` (`step_loop.rs:135`) and retries next
+step. The failing requests are never removed from `active_decode` (only
+`complete_request` removes them), so `has_pending()`
+(`lifecycle.rs:227-233`) stays true and the loop re-arms every step — hence
+the ~48 K/s flood. Non-fatal: the slot-holder eventually decodes to
+completion (or the random `HashMap` iteration order lands the slot-holder
+first on some steps), the freed slot lets the next request through, and all
+requests complete (synthetic 5/5, 599 tokens) — just buried under 682 K ERROR
+lines.
 
 ## Effect
 
@@ -57,25 +100,36 @@ burns a CPU core and risks starving the active request.
   may add latency jitter to the active request (unmeasured). The user's parity
   goal (throughput/TTFT vs vLLM) makes this worth fixing.
 
-## What's expected to ship the fix
+## What was shipped
 
-1. **Downgrade the "out of slots" rejection to DEBUG/TRACE** (or rate-limit per
-   request_id). It is expected backpressure under batch=1, not an error. Cheapest
-   fix; removes the flood and the masking risk. In `reset_request_state`
-   (`lib.rs:3666-3685`) return a distinct non-error `Backpressured` signal, and
-   have the step loop log it at DEBUG (or skip) instead of `tracing::error!`
-   (`step_loop.rs:135`).
-2. **Add backoff to the step-loop retry** so a waiting request does not
-   busy-spin at 48 K/s — e.g. a short `sleep`/`yield` when no slot was acquired,
-   or wait on a "slot freed" signal. This is the perf half.
-3. **Verify the batcher gate** (`gpu_max_batch` clamp, D011 step 1+2) actually
-   prevents scheduling >1 request into a 1-slot cache. The flood shows
-   request_ids 9–12 all reaching `reset_request_state` — confirm whether the
-   batcher is over-scheduling or whether the step loop alone drives the retry
-   (the latter is fine, just needs (1)+(2)).
-4. Confirm on a LLaMA `onstart.log` that the flood pre-exists `bfb0555`
-   (architecture-independent), so the fix is credited to a separate commit, not
-   the vocab fix.
+1. **Cap `ChunkedPrefillScheduler` to `gpu_max_batch` (the fix — `3beec3f`).**
+   Added `max_batch_size: usize` to `ChunkConfig` (default `usize::MAX`,
+   preserving the old unbounded behavior for tests/legacy callers) and
+   `break` `schedule()` when `batch.len() >= max_batch_size` in all three
+   packing loops (decode, continuing-prefill, waiting-prefill). The
+   `ChunkConfig` at `serving_engine/mod.rs` construction is now set from
+   `ServingConfig.max_batch_size`, which is already `min(max_batch_size,
+   gpu_max_batch)` (`construction.rs:319`). Under the default `gpu_max_batch=1`
+   the batch now holds one request, matching the 1-slot cache, and the "out of
+   slots" error cannot fire — the flood is removed at the source, not
+   throttled or downgraded. Regression test
+   `test_schedule_caps_batch_to_max_batch_size` proves a capped scheduler
+   (`max_batch_size=1`) holds one request while three are decode-active, and
+   an uncapped scheduler (`usize::MAX`) packs all three.
+2. **"Verify the batcher gate" (original item #3) — ANSWERED.** The gate did
+   **not** reach the chunked path — that was the bug. `ContinuousBatcher` was
+   correctly clamped; `ChunkedPrefillScheduler` was not. The fix threads the
+   same clamp through both paths.
+3. **Downgrade-to-DEBUG / step-loop backoff (original items #1, #2) — not
+   done, deliberately.** With the cap the error cannot fire under `batch=1`, so
+   leaving it at ERROR is correct (it becomes a genuine invariant-violation
+   alarm rather than expected backpressure). If `gpu_max_batch` is later raised
+   >1 before D011 step 3 (per-batch `seq_lens` + `batch_idx` threading) lands,
+   the error may reappear as real backpressure — at that point downgrade +
+   backoff should be implemented as part of step 3, not as a band-aid here.
+4. **Confirm on a LLaMA `onstart.log`** that the flood pre-existed `bfb0555`
+   (architecture-independent) and that `3beec3f` shrinks it on both — pending
+   the GPU verify cell.
 
 ## Reproduction / verification
 
@@ -89,13 +143,27 @@ grep -c "out of slots" onstart.log   # 682541 on bfb0555
 
 No GPU needed to confirm the code path:
 ```
+# Scheduler (the root cause — now capped by 3beec3f):
+rg -n "max_batch_size" crates/rullur-executor/src/paged_attention/chunked_prefill.rs   # ChunkConfig field + schedule() guards
+rg -n "max_batch_size" crates/rullur-executor/src/serving_engine/mod.rs                # threaded into ChunkConfig
+# Symptom path (unchanged — now unreachable under batch=1):
 rg -n "out of slots" crates/rullur-cuda/src/lib.rs          # 3680-3684
 rg -n "Step error|tracing::error" crates/rullur-api/src/engine/step_loop.rs   # 135
-rg -n "reset_request_state" crates/rullur-api/src/engine/session_model.rs    # 617-622
+rg -n "reset_request_state" crates/rullur-api/src/engine/session_model.rs    # 617-622, 762-767
+# Regression test:
+cargo test --package rullur-executor --lib chunked::tests::test_schedule_caps_batch_to_max_batch_size
 ```
 
 ## Commits
 
 * Discovered against HEAD `bfb0555` (run `20260618-2100-phi3-vocabfix-verify`).
+* **Fixed by `3beec3f`** — cap `ChunkedPrefillScheduler` to `gpu_max_batch`.
+  Code: `crates/rullur-executor/src/paged_attention/chunked_prefill.rs`
+  (`ChunkConfig.max_batch_size`, `ChunkedBatch::len`, `schedule()` guards),
+  `crates/rullur-executor/src/serving_engine/mod.rs` (thread `config.max_batch_size`
+  into `ChunkConfig`). Local: `cargo build` + `cargo test` + `cargo clippy` clean;
+  regression test green. GPU verify pending.
 * Related: `PHI3_INFERENCE_BROKEN.md` (#4 Closed by `bfb0555`; orthogonal),
-  `PAGED_KV_EXECUTION_DISCONNECT.md` (D011 batch=1 + step 3 pending).
+  `PAGED_KV_EXECUTION_DISCONNECT.md` (D011 batch=1 + step 3 pending — the cap
+  here is the scheduler-side half of "don't schedule >1 request into a 1-slot
+  cache"; the kernel-side half, per-batch `seq_lens`, remains step 3).

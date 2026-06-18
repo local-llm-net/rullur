@@ -578,3 +578,57 @@ still require the cleanup block to run.
   confirmed (not assumed) by the passing cell's correct logits.
 - `PHI3_INFERENCE_BROKEN.md` #3 ("hang") retracted in the same commit as the
   fix (findings-must-reflect-HEAD invariant).
+
+## D016 — 2026-06-18 — Out-of-slots log flood root cause was a scheduler over-scheduling bug, not logging hygiene; capped ChunkedPrefillScheduler to gpu_max_batch (3beec3f)
+
+The 197 MB / 682,541-line `CUDA KV cache out of slots` ERROR flood from run
+`20260618-2100-phi3-vocabfix-verify` was initially filed as P2 "logging
+hygiene + possible perf" (downgrade to DEBUG + backoff the retry). A
+code-dive of the serving path reversed that framing: it was a real
+**scheduler bug**.
+
+**Root cause:** under the default config (`construction.rs` sets
+`chunk_size: 512`), `ServingEngine::step` dispatches to `step_chunked`
+(`step.rs:42-48`), i.e. `ChunkedPrefillScheduler` — **not**
+`ContinuousBatcher`. `ChunkedPrefillScheduler::schedule`
+(`chunked_prefill.rs:241`) had **no request-count cap** — its only gate was
+the `max_batch_tokens` (4096) token budget, and each decode request costs 1
+token, so it packed every active decode request into one batch. The
+`min(max_batch_size, gpu_max_batch)` clamp was threaded into `ContinuousBatcher`
+(`mod.rs:388`) but **never into `ChunkedPrefillScheduler`** (`mod.rs:402`
+built `ChunkConfig` with no `max_batch_size`). `step_chunked` then handed an
+N-entry `request_ids` list to `SessionBackedModel::forward`/`forward_decode`,
+whose `for rid in request_ids { backend.reset_request_state(rid.0)?; }` loop
+short-circuited on the 2nd request (1 KV slot, `gpu_max_batch=1`); the error
+propagated to `step_loop.rs:135` `tracing::error!` and retried every step
+(failing requests stay in `active_decode` → `has_pending()` true → flood).
+
+**Fix (`3beec3f`):** added `max_batch_size: usize` to `ChunkConfig` (default
+`usize::MAX`, preserving old unbounded behavior for tests/legacy callers);
+`schedule()` now `break`s when `batch.len() >= max_batch_size` in all three
+packing loops (decode, continuing-prefill, waiting-prefill — the count cap is
+checked before `kv_cache.allocate` so a full batch doesn't allocate a slot it
+won't use this step). `ServingEngine` construction sets it from
+`ServingConfig.max_batch_size`, already `min(max_batch_size, gpu_max_batch)`
+(`construction.rs:319`). Under `gpu_max_batch=1` the batch now holds one
+request, matching the 1-slot cache, and the "out of slots" error cannot fire
+— the flood is removed at the source, not throttled or downgraded.
+
+**Why no DEBUG-downgrade / step-loop backoff (the original plan):** with the
+cap, the error is unreachable under `batch=1`, so leaving it at ERROR is
+correct — it becomes a genuine invariant-violation alarm. If `gpu_max_batch`
+is raised >1 before D011 step 3 (per-batch `seq_lens` + `batch_idx`
+threading) lands, the error may reappear as real backpressure; at that point
+downgrade + backoff belong to step 3, not a band-aid here.
+
+**Verification:** `cargo build` + `cargo test` + `cargo clippy` clean locally.
+Regression test `test_schedule_caps_batch_to_max_batch_size` proves a capped
+scheduler (`max_batch_size=1`) holds one request while three are
+decode-active, and an uncapped scheduler (`usize::MAX`) packs all three.
+**GPU verify pending** — a Phi-3/TinyLlama cell on the `3beec3f` snapshot
+confirming `grep -c "out of slots" onstart.log` drops from 682,541 to ~0 and
+generation stays correct (synthetic 5/5). The fix is non-correctness-changing
+(generation was already 5/5 with 599 tokens — the flood was non-fatal
+backpressure; this removes the over-scheduling that caused it). This is the
+scheduler-side half of "don't schedule >1 request into a 1-slot cache"; the
+kernel-side half (per-batch `seq_lens`) remains D011 step 3.
