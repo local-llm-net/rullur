@@ -511,3 +511,70 @@ suspects are phi-graph / slow-prefill / post-bind block, to be pinned by the
   (`20260618-1901-phi3-inputids-verify2`, running) — captures the actual
   load/serve error now that the rullur log is mirrored and `wait_for_server`
   curl is bounded.
+
+## D015 — 2026-06-18 — Phi-3 real blocker identified: vocab_size reshape mismatch (tokenizer vs lm_head); "hang" retracted; fix shipped in bfb0555
+
+**Context:** After `d09e520` closed the universal input_ids ordering bug (#1),
+Phi-3 got past prefill but every decode step failed with `Step error: Backend
+error: Failed to reshape output: ShapeError/IncompatibleShape: incompatible
+shapes`. Two prior Phi-3 verify cells (`20260618-1348`, `20260618-1901`)
+were framed as "load/serve hangs" — they were NOT.
+
+**Retraction:** The 1348/verify2 cells wedged in the vast.ai Bootstrap
+tar-extraction phase on bad instances (disk I/O stuck at `Extracting uv-venv-*
+.tar.gz`, before `rullur serve` started) — a vast.ai instance problem, not a
+rullur hang. verify3 (`20260618-1952-phi3-inputids-verify3`, on a fresh
+instance with the `a2541b0` observability payload) loaded Phi-3 cleanly (~20 s)
+and ran its bench where every step failed fast with the reshape error — a fast
+error, not a hang. **verify3's onstart.log + bench JSON were lost** when
+`run_cell.py` was TaskStopped before its `finally: destroy_instance` ran; the B2
+results bucket for verify3 is empty. The verbatim error was captured from the
+live onstart.log before the instance was destroyed and matches
+`session_model.rs:702/:740` exactly.
+
+**Root cause (the real blocker — #4):** a vocab_size mismatch between the
+tokenizer and the model's lm_head. `SessionBackedModel::forward` reshapes the
+decode output as `Array2::from_shape_vec((1, self.vocab_size), output_f32)`
+(`session_model.rs:738-741`), and `self.vocab_size` was sourced from
+`tokenizer.get_vocab_size(true)` (~32014 for Phi-3: base BPE 32000 + 14 added
+tokens). But the graph's output tensor is the lm_head logits
+`[batch, seq, metadata.vocab_size]`, and `metadata.vocab_size` comes from
+`config.json` = **32064** (the trailing ~50 ids are reserved/unused, but the
+lm_head/embedding matrix is padded to 32064). So the decode output has 32064
+floats while the reshape wants 32014 → `incompatible shapes` (32064 ≠ 32014),
+every decode step. **LLaMA-family works only because its tokenizer size equals
+its config size** (TinyLlama: 32000 == 32000, no padding gap) — the bug was
+latent there. This is a universal latent bug for any model that pads the
+lm_head above the tokenizer vocab.
+
+**Fix (shipped in `bfb0555`, pending GPU verify):** source the reshape/sampling
+vocab from the **graph**, not the tokenizer. Added
+`Engine::infer_vocab_size(&session)` (`construction.rs`) that reads the graph
+output tensor's trailing dim (the lm_head logits size = `metadata.vocab_size`),
+mirroring how `num_layers`/`head_dim`/`hidden` are already graph-inferred.
+`with_draft_session` now uses `Self::infer_vocab_size(&session)
+.unwrap_or(tokenizer_vocab)` for `SessionBackedModel.vocab_size` (the
+reshape), `Engine.vocab_size` (sampling + the `id_to_token` table — gap ids
+decode to `<unk:N>` via the existing `unwrap_or_else`, no crash), and the
+speculative config. Vocab is now logged in the "Inferred model config" line
+(`… vocab=32064 …`) so a future cell confirms the fix is active.
+
+**Lesson (process):** `TaskStop` on a `run_cell.py` background task sends
+SIGTERM/SIGKILL that does **not** trigger Python's `finally: destroy_instance`
+— the vast.ai instance keeps renting and the cleanup that uploads B2 artifacts
+never runs. To stop billing on a wedged cell, destroy the instance **directly
+via the vast.ai API** (`DELETE …/instances/{iid}/`) and only then TaskStop the
+local `run_cell.py`. The `a2541b0` payload's bounded `wait_for_server` curl +
+B2 log mirror prevent the lost-log-on-stall class going forward, but artifacts
+still require the cleanup block to run.
+
+**Follow-up:**
+- Phi-3 verify cell against the `bfb0555` snapshot (build in flight) — the
+  `Inferred model config: … vocab=32064` log line + synthetic 5/5 + non-empty
+  outputs will confirm the fix. Mark `PHI3_INFERENCE_BROKEN.md` #4 Closed only
+  after that cell passes.
+- `head_dim-96` (#2) stays unverified but demoted — the reshape is a CPU-bridge
+  output-shape issue, independent of the CUDA flash kernel; it will be
+  confirmed (not assumed) by the passing cell's correct logits.
+- `PHI3_INFERENCE_BROKEN.md` #3 ("hang") retracted in the same commit as the
+  fix (findings-must-reflect-HEAD invariant).
