@@ -274,6 +274,67 @@ plan §4 P2 backlog.
 
 ---
 
+## D011 — 2026-06-18 — Perf roadmap: paged-KV bridge is the keystone; decode-batching is the first increment
+
+**Decision (cross-cutting, from parallel perf investigations):** The biggest
+throughput and TTFT levers share one root. The paged-KV *infrastructure*
+(`RadixCache`, `BlockAllocator`, `PagedKVCache`, `ContinuousBatcher`,
+`ChunkedPrefillScheduler`, and the `PagedAttentionV2` CUDA kernel) is built
+and mostly wired live, but the production CUDA model backend
+(`SessionBackedModel::forward`) ignores `PagedKVCache`/`block_tables` and
+drives a separate contiguous `CudaKVCache` keyed by a single global
+`current_request_id`. Consequences: continuous batching is gated to batch=1
+(with a latent decode-corruption landmine if >1 is scheduled — see the
+finding), prefix caching is inert on CUDA (and wrong-output on the
+non-default `step_continuous` path), and the paged-attention kernel is built
+but unreachable (no graph builder emits `PagedAttentionV2`). Filed as
+`docs/findings/PAGED_KV_EXECUTION_DISCONNECT.md` (Open).
+
+**Sequenced attack** (each tracked as its own task, verified through the
+progress log; CUDA kernel work batched into snapshot builds — no local nvcc):
+
+1. **input_ids buffer-resize (2-for-1)** — unblocks Phi-3 inference AND CUDA
+   graph capture (same static-1-token `input_ids` root). Highest-priority
+   single fix; investigation in flight. [task #13]
+2. **Decode-only static batching, batch=2..8** on the existing contiguous
+   `CudaKVCache` (~1-2 weeks, no paged attention): resize KV to N, per-request
+   slot reset + remove the single global `current_request_id`, per-batch
+   `seq_lens` in the append/decode kernels. Captures most of the 85→203 t/s
+   gap on decode-heavy workloads (today the GPU idles 1ms between single
+   decodes). Keep the batcher gated to 1 until the kernel step lands. [task #16]
+3. **Paged-KV bridge (keystone, LARGE)** — emit `PagedAttentionV2` in the
+   graph, consume `block_tables` in `forward()`, back `PagedKVCache` with GPU
+   memory. The kernel already exists. Unlocks variable-length batching (no
+   padding) + zero-copy prefix caching + closes the latent landmine. [task #17]
+4. **Prefix-cache SMALL** — wire `step_chunked` to honor `prefix_len` for
+   metadata + gate the buggy hit path behind a backend-capability flag
+   (~1 day; correctness — stops the dormant wrong-output path). Can land
+   alongside #2. [task #15]
+
+Deferred / parallel: fused-projection CUDA dispatch (`FusedQKVProj`,
+re-investigating), bf16 prefill, head_dim-96 flash support (`PHI3_INFERENCE_BROKEN.md`
+secondary), arch coverage (Phi-3 first via #1, then Gemma/Qwen).
+
+**Why this ordering:** #1 is 2-for-1 and unblocks a Phi-3 verify cell + a
+capture-on A/B cell immediately (parity + TTFT). #2 is the highest-ROI
+throughput increment that does NOT require the large paged rewrite. #3 is the
+structural fix that matches vLLM's advantage and makes prefix caching real.
+**#2 and #3 are the same direction** (CUDA backend must accept a block-table /
+multi-slot view instead of one flat slot) — #2 is the pragmatic stepping stone
+on the contiguous cache; #3 graduates to paged.
+
+**Verification:** each increment → snapshot build → cell on the LLaMA slice
+(throughput: concurrent decode for #2; shared-prefix TTFT for #3) → run file +
+finding update. No code changed in this decision; it records the plan and the
+keystone insight so the next sprint can't lose it.
+
+**Refs:** `docs/findings/PAGED_KV_EXECUTION_DISCONNECT.md` (Open),
+`docs/findings/KV_CACHE_AND_GRAPH_CAPTURE.md` (capture, same variable-prefill
+class), `docs/findings/PHI3_INFERENCE_BROKEN.md` (input_ids, the 2-for-1),
+`docs/roadmap/swimlanes/SWIMLANE_CUDA_RUNTIME.md:65`.
+
+---
+
 ## Pending (append after the relevant cell returns)
 
 _(none currently — D006 graph-cell and D007 phi3-cell both resolved 2026-06-17/18.)_
