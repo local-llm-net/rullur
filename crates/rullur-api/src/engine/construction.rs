@@ -106,12 +106,14 @@ impl InferenceEngine {
     }
 
     /// Create engine with a pre-loaded inference session
+    #[allow(clippy::too_many_arguments)]
     pub fn with_session(
         model_name: String,
         tokenizer_path: &str,
         session: Arc<InferenceSession>,
         max_seq_len: usize,
         max_batch_size: usize,
+        gpu_max_batch: usize,
         eos_token_id_override: Option<u32>,
         dtype: DataType,
     ) -> ApiResult<Self> {
@@ -122,12 +124,14 @@ impl InferenceEngine {
             None,
             max_seq_len,
             max_batch_size,
+            gpu_max_batch,
             eos_token_id_override,
             dtype,
         )
     }
 
     /// Create engine with target and optional draft inference session
+    #[allow(clippy::too_many_arguments)]
     pub fn with_draft_session(
         model_name: String,
         tokenizer_path: &str,
@@ -135,6 +139,7 @@ impl InferenceEngine {
         draft_session: Option<Arc<InferenceSession>>,
         max_seq_len: usize,
         max_batch_size: usize,
+        gpu_max_batch: usize,
         eos_token_id_override: Option<u32>,
         dtype: DataType,
     ) -> ApiResult<Self> {
@@ -196,14 +201,15 @@ impl InferenceEngine {
         //
         // Use max_batch_size from the runtime config rather than a hardcoded
         // 32. v1 GPU KV cache supports batch=1 only; for larger configurations
-        // the model_loader caps to 1 with a warning. Hardcoding 32 here meant
-        // we allocated 32x the KV cache the runtime would ever use, which
-        // OOMed on a 4090 for any model with 32 KV heads (SmolLM2: 24 layers
-        // x 32 heads x 64 hd x 2 (k+v) x 4 bytes x 2048 seq x 32 batch = 24
-        // GB, exceeds 4090 VRAM). The model_loader's pre-call had already
-        // sized the cache correctly; this second call was silently
-        // overwriting it with the oversized one.
-        let kv_batch = max_batch_size.max(1).min(1);
+        // the model_loader caps to `gpu_max_batch` (default 1, identical to
+        // HEAD) with a warning. Hardcoding 32 here meant we allocated 32x the
+        // KV cache the runtime would ever use, which OOMed on a 4090 for any
+        // model with 32 KV heads (SmolLM2: 24 layers x 32 heads x 64 hd x 2
+        // (k+v) x 4 bytes x 2048 seq x 32 batch = 24 GB, exceeds 4090 VRAM).
+        // The model_loader's pre-call had already sized the cache correctly;
+        // this second call was silently overwriting it with the oversized one.
+        let gpu_max_batch_eff = gpu_max_batch.max(1);
+        let kv_batch = max_batch_size.max(1).min(gpu_max_batch_eff);
         // KV cache dtype defaults to BF16 on Ada+ (sm_80+) so we halve the
         // memory bandwidth on decode and route through the existing bf16
         // FlashAttention v2 kernel; F32 elsewhere because lower compute caps
@@ -286,12 +292,17 @@ impl InferenceEngine {
         }
 
         let serving_config = ServingConfig {
-            // Use the configured max_batch_size. The serving engine handles
-            // dynamic scheduling, but the GPU KV cache (v1) is single-active-
-            // request, so anything >1 here would only matter for the CPU
-            // path / paged attention infra. Track the same value to avoid
-            // surprises across layers.
-            max_batch_size: max_batch_size.max(1),
+            // Gate the continuous batcher to the GPU KV cache slot budget
+            // (`gpu_max_batch`, default 1). With the default this is identical
+            // to HEAD's single-active-request behavior, and it kills the latent
+            // decode-corruption landmine where `ServingEngine` previously got
+            // the UNCLAMPED `max_batch_size` (e.g. 8) and could schedule >1
+            // decode requests into one `step()` while the KV cache had 1 slot
+            // (forward() reset only `request_ids.first()`'s slot and the others
+            // reused slot 0 via the single global `current_request_id`).
+            // Step 3 of D011 raises this default once the per-batch decode
+            // kernels ship.
+            max_batch_size: max_batch_size.max(1).min(gpu_max_batch_eff),
             max_tokens_per_batch: 4096,
             block_size: 16,
             max_blocks: 1024,

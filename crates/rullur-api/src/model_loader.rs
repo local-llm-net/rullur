@@ -141,6 +141,14 @@ fn default_tie_word_embeddings() -> bool {
     false
 }
 
+/// Default for `RuntimeConfig::gpu_max_batch`. Keeps runtime behavior identical
+/// to HEAD: the GPU KV cache is allocated with 1 slot and the continuous
+/// batcher is gated to ≤1 decode request. Operators raise this knob only when
+/// the per-batch decode kernels (Step 3 of D011) ship.
+fn default_gpu_max_batch() -> usize {
+    1
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CustomModelParams {
     pub num_layers: usize,
@@ -193,6 +201,13 @@ pub struct RuntimeConfig {
     pub max_batch_size: usize,
     pub max_seq_len: usize,
     pub use_kv_cache: bool,
+    /// Maximum number of concurrent decode requests the GPU KV cache is
+    /// allocated for. Defaults to 1 (identical to HEAD's single-active-request
+    /// behavior). This is the knob Step 3 of D011 raises once the per-batch
+    /// decode-attention kernels land; with the default it gates both the KV
+    /// cache allocation and the continuous batcher to a single slot/request.
+    #[serde(default = "default_gpu_max_batch")]
+    pub gpu_max_batch: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -443,15 +458,19 @@ impl ModelLoader {
         //
         // v1 GPU KV cache is single-active-request only (see SWIMLANE_CUDA_RUNTIME);
         // continuous batching with the GPU cache is intentionally out of v1 scope.
-        // We honor the configured `max_batch_size` but clamp to 1 with a warning so
-        // misconfigured deployments fail loud rather than silently behind a fallback.
+        // We honor the configured `max_batch_size` but clamp to `gpu_max_batch`
+        // (default 1, identical to HEAD) with a warning so misconfigured
+        // deployments fail loud rather than silently behind a fallback. Step 3 of
+        // D011 raises the default once the per-batch decode kernels land.
         let configured_batch = self.config.runtime.max_batch_size.max(1);
-        let kv_batch = configured_batch.min(1);
+        let gpu_max_batch = self.config.runtime.gpu_max_batch.max(1);
+        let kv_batch = configured_batch.min(gpu_max_batch);
         if kv_batch < configured_batch {
             tracing::warn!(
                 configured = configured_batch,
+                gpu_max_batch,
                 effective = kv_batch,
-                "max_batch_size > 1 not yet supported by GPU KV cache (v1 single-request); clamping"
+                "max_batch_size exceeds gpu_max_batch (GPU KV cache slot budget); clamping"
             );
         }
         // KV cache dtype defaults to BF16 on Ada+ (sm_80+) for the
@@ -534,6 +553,7 @@ impl ModelLoader {
             draft_session,
             self.config.runtime.max_seq_len,
             self.config.runtime.max_batch_size,
+            self.config.runtime.gpu_max_batch,
             metadata.eos_token_id,
             dtype,
         )?;
@@ -839,6 +859,8 @@ impl ModelLoader {
             effective_max_seq_len,
             // HF-directory load path: no runtime config available, default
             // to batch=1 (matches the v1 GPU KV cache cap).
+            1,
+            // Likewise, gpu_max_batch=1 (single GPU KV slot, identical to HEAD).
             1,
             metadata.eos_token_id,
             dtype,
@@ -2155,6 +2177,7 @@ mod tests {
             runtime: RuntimeConfig {
                 backend: "cpu".to_string(),
                 max_batch_size: 8,
+                gpu_max_batch: 1,
                 max_seq_len: 2048,
                 use_kv_cache: true,
             },
@@ -2200,6 +2223,7 @@ mod tests {
             runtime: RuntimeConfig {
                 backend: "cpu".to_string(),
                 max_batch_size: 8,
+                gpu_max_batch: 1,
                 max_seq_len: 2048,
                 use_kv_cache: true,
             },
