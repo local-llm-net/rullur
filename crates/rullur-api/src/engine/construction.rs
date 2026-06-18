@@ -146,7 +146,21 @@ impl InferenceEngine {
         let tokenizer_raw = Tokenizer::from_file(tokenizer_path)
             .map_err(|e| ApiError::Internal(format!("Failed to load tokenizer: {}", e)))?;
 
-        let vocab_size = tokenizer_raw.get_vocab_size(true);
+        let tokenizer_vocab = tokenizer_raw.get_vocab_size(true);
+        // Source the reshape/sampling vocab from the *graph* (the lm_head output
+        // dim), not the tokenizer — models like Phi-3 pad the lm_head above the
+        // tokenizer's reported vocab, and the decode reshape must match the
+        // graph's actual output column count. See `infer_vocab_size` + the
+        // PHI3_INFERENCE_BROKEN finding. Fall back to the tokenizer size only if
+        // the graph exposes no output shape.
+        let vocab_size = Self::infer_vocab_size(&session).unwrap_or(tokenizer_vocab);
+        if vocab_size != tokenizer_vocab {
+            tracing::info!(
+                "Using graph vocab_size={} (tokenizer reports {}); reshape/sampling use the graph value",
+                vocab_size,
+                tokenizer_vocab
+            );
+        }
 
         // Read EOS token: use override if provided, otherwise try Llama-3/3.1 tokens, then legacy
         let eos_token_id = eos_token_id_override
@@ -192,8 +206,8 @@ impl InferenceEngine {
         let hidden_size = num_heads * head_dim;
 
         tracing::info!(
-            "Inferred model config: {} layers, {} heads, {} kv_heads, head_dim={}, hidden={}, {} layer boundaries found",
-            num_layers, num_heads, num_kv_heads, head_dim, hidden_size, layer_boundaries.len()
+            "Inferred model config: {} layers, {} heads, {} kv_heads, head_dim={}, hidden={}, vocab={}, {} layer boundaries found",
+            num_layers, num_heads, num_kv_heads, head_dim, hidden_size, vocab_size, layer_boundaries.len()
         );
 
         // Initialize GPU-resident KV cache for autoregressive generation.
@@ -511,6 +525,31 @@ impl InferenceEngine {
             }
         }
         128
+    }
+
+    /// Infer the model's output vocab (logits dimension) from the session graph.
+    ///
+    /// The graph's output tensor is the lm_head logits `[batch, seq, vocab]`,
+    /// so its trailing dimension is the model's *true* output vocab — and that
+    /// is exactly what `SessionBackedModel::forward` reshapes the output against
+    /// (`ndarray::Array2::from_shape_vec((1, vocab_size), …)`). This MUST be
+    /// sourced from the graph, NOT the tokenizer: some models pad the
+    /// embedding/lm_head matrix to a size larger than the tokenizer reports.
+    /// Phi-3 is the case in point — `config.json` declares `vocab_size = 32064`
+    /// (and the lm_head is `[3072, 32064]`), but the tokenizer only defines ids
+    /// up to ~32014 because the trailing ~50 ids are reserved/unused. Using the
+    /// tokenizer size there makes every decode reshape fail with
+    /// `incompatible shapes` (`output_f32.len() = 32064 != vocab_size = 32014`).
+    /// LLaMA-family happens to work only because its tokenizer size equals its
+    /// config size (no padding gap). See `docs/findings/PHI3_INFERENCE_BROKEN.md`.
+    ///
+    /// Returns `None` if the graph has no outputs / no resolvable output shape,
+    /// in which case the caller falls back to the tokenizer-derived size.
+    pub(super) fn infer_vocab_size(session: &InferenceSession) -> Option<usize> {
+        let graph = session.graph();
+        let out_id = session.output_ids().first()?;
+        let shape = graph.tensor_shapes.get(out_id)?;
+        shape.dims.last().copied()
     }
 
     pub(super) fn create_backend(backend_type: BackendSelection) -> ApiResult<Arc<dyn Backend>> {
