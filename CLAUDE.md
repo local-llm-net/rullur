@@ -18,16 +18,22 @@ file is the project guide for any agent or subagent working in the repo.
   `docs/roadmap/PHASE_1_2_COMPLETE.md`. The "32 architectures,
   Production Ready, 287+ tests" framing overstates reality. Only **LLaMA-family**
   is verified end-to-end on CUDA today (TinyLlama-1.1B, SmolLM2-1.7B on 4090,
-  per binary `0c574cc` 2026-06-12); **HEAD is unverified** — a universal
-  input_ids prefill ordering bug (`SessionBackedModel::forward` copied inputs
-  before `prepare_for_prefill` grew the 4-byte decode buffer → `Host copy size
-  mismatch: N != 4` for any prefill > 1 token, all architectures) likely breaks
-  LLaMA serving too; a reorder fix is applied pending a re-verify cell. Phi-3
-  **loads** cleanly (grid-verified, `20260618-1009-phi3-loadverify`) but
-  **inference is broken** — the same input_ids bug (fix applied, pending
-  verify) plus the phi-specific head_dim-96 flash no-op (Open; see
-  `docs/findings/PHI3_INFERENCE_BROKEN.md`); Gemma/Qwen are still blocked at
-  the loader. `docs/CURRENT_STATUS.md` was removed as stale (Jan 2025).
+  per binary `0c574cc` 2026-06-12; **re-verified on HEAD `d09e520`** by run
+  `20260618-1318-tl-inputids-verify` — TinyLlama synthetic 5/5, TTFT p50 78 ms).
+  The universal input_ids prefill ordering bug (`SessionBackedModel::forward`
+  copied inputs before `prepare_for_prefill` grew the 4-byte decode buffer →
+  `Host copy size mismatch: N != 4` for any prefill > 1 token, all
+  architectures) is **fixed by `d09e520`** (reorder: `prepare_for_prefill`
+  before `set_input`) and verified on LLaMA. Phi-3 **loads** cleanly
+  (grid-verified, `20260618-1009-phi3-loadverify`) and its inference was blocked
+  by the **same** input_ids bug (now fixed); the head_dim-96 flash "secondary"
+  is **reclassified as NOT a live blocker** (code-dive 2026-06-18: the live
+  `FlashAttention` path uses a runtime-head_dim flattened-GQA kernel that
+  already handles 96; the templated bf16/fp8/v2/fused_rope no-op kernels are
+  dead on the live path — see `docs/findings/PHI3_INFERENCE_BROKEN.md`). A
+  Phi-3 verify cell on `d09e520` is pending to confirm Phi-3 serves end-to-end
+  (potential 2nd verified family). Gemma/Qwen are still blocked at the loader.
+  `docs/CURRENT_STATUS.md` was removed as stale (Jan 2025).
 
 ## Findings must reflect HEAD
 
@@ -83,12 +89,24 @@ hand-edit it. The frontmatter schema is defined in `_TEMPLATE.md`.
   (variable-prefill-len buffer-resize collision — the captured decode graph
   bakes a static 1-token `input_ids` buffer); `63768cc` did NOT fix it
   (re-verified on a 4090, `20260617-2313-tl-graphverify`, DECISIONS D006).
-  The same static-input_ids bug class also breaks Phi-3 inference with capture
-  OFF — see `docs/findings/PHI3_INFERENCE_BROKEN.md`. Real fix is static-shape
-  capture (re-capture per prefill length) — out of v1 scope.
-- **GPU KV cache is single-active-request:** `max_batch_size` is clamped to 1
-  (`model_loader.rs` ~448). Continuous batching with the GPU cache is out of v1
-  scope.
+  The static-input_ids half of that bug class (copy before
+  `prepare_for_prefill` grew the 4-byte decode buffer) is fixed by `d09e520`
+  for the capture-OFF serving path (verified LLaMA synthetic 5/5) — but
+  CUDA-graph **capture** is still broken (the captured graph bakes the static
+  buffer; needs static-shape re-capture per prefill length, out of v1 scope).
+  See `docs/findings/PHI3_INFERENCE_BROKEN.md` + `KV_CACHE_AND_GRAPH_CAPTURE.md`.
+- **GPU KV cache is single-active-request by default:** a `gpu_max_batch` knob
+  (RuntimeConfig, serde default 1, landed `681a95d` / D011 step 1+2) gates both
+  KV-cache allocation and the continuous batcher (`min(max_batch_size,
+  gpu_max_batch)`). With the default 1 this is identical to the old
+  `max_batch_size`-clamped-to-1 behavior, AND it closes the latent
+  decode-corruption landmine where the batcher could schedule >1 decode
+  requests into a 1-slot KV cache. The single global `current_request_id` is
+  gone (replaced by `active_batch_idx`). Raising `gpu_max_batch` >1 is **not
+  yet correct** — Step 3 (per-batch `seq_lens` in the append/decode CUDA
+  kernels + threading per-request `batch_idx` through `InferenceSession::run`)
+  is still pending (no local nvcc; snapshot-verified). See
+  `docs/findings/PAGED_KV_EXECUTION_DISCONNECT.md`.
 - **bf16 KV cache is decode-only** (`64be6ff`+`6caef29`); prefill still uses the
   F32 scratch path.
 - `rullur-vulkan` is excluded from the Cargo workspace by design (shaderc-sys/ash

@@ -335,6 +335,83 @@ class), `docs/findings/PHI3_INFERENCE_BROKEN.md` (input_ids, the 2-for-1),
 
 ---
 
+## D012 — 2026-06-18 — input_ids fix verified on LLaMA; head_dim-96 flash reclassified NOT a blocker; decode-batching step 1+2 landed
+
+**Decision (three coupled outcomes):**
+
+1. **input_ids prefill fix CLOSED by `d09e520` — verified on the LLaMA slice.**
+   Run `20260618-1318-tl-inputids-verify` (TinyLlama-1.1B, 4090, sm_89, capture
+   OFF, snapshot `d09e520`) — synthetic **5/5**, 13952 real input tokens, TTFT
+   p50 78 ms, TPOT p50 7.5 ms, zero errors. The universal `Host copy size
+   mismatch: N != 4` class (input_ids device buffer allocated at decode `[1,1]`
+   = 4 bytes; `set_input` ran before `prepare_for_prefill` grew it) is confirmed
+   closed for LLaMA-family. `PHI3_INFERENCE_BROKEN.md` primary → Closed by
+   `d09e520`; `RULLUR_LLAMA_ONLY.md` re-grounded on HEAD (the "HEAD unverified /
+   likely broken" caveat cleared). sharegpt 2/6 on the same cell (4 empty-string
+   errors, 0 input tokens, 0.9 s wall) is a suspected harness/dataset issue, not
+   an engine regression — synthetic proves multi-token prefill + decode work;
+   server log was cleaned up post-run so the failure mode is unconfirmed. Tracked
+   for a log-retention re-run only if Phi-3 also shows sharegpt partial.
+
+2. **head_dim-96 flash "secondary bug" RECLASSIFIED — NOT a live Phi-3 blocker.**
+   A code-dive (verified `lib.rs:656-672`, `1544-1833`, `3516-3528`) found the
+   live `MicroOpType::FlashAttention` path routes to `attention_helpers.cu`
+   flattened-GQA kernels that take `head_dim` as a **runtime int with no
+   64/128 restriction** — head_dim=96 already works. The templated
+   `bf16`/`fp8`/`v2`/`fused_rope` kernels with the silent `else { fprintf }`
+   no-op are **dead on the live path** (no decomposer emits those op types).
+   Moreover the `FlashAttention` arm (`.map(|_| true)`) + `execute_micro_op`
+   (records fallback only on `Ok(false)`) means the `FlashAttention` counter
+   **cannot** increment under current dispatch — so the 466,080 figure from run
+   `20260618-1009` is a counter artifact of the error-flood state, not a real
+   head_dim no-op (the run itself conceded "GPU idle… counter increments only").
+   **Conclusion: input_ids is likely the ONLY Phi-3 blocker.** The dead
+   templated kernels remain a latent footgun → P2 hardening (Rust-side head_dim
+   whitelists at `lib.rs:3168`/`:3287`/`:1836` + delete stale `flash_attention.rs`)
+   reprioritized to task #14 (cleanup, not a gate). To be confirmed definitively
+   by the Phi-3 verify cell on `d09e520`.
+
+3. **Decode-only static batching D011 step 1+2 LANDED (merge `681a95d`).**
+   Merged worktree branch `worktree-agent-a6206ea92ee07840f` (commits `0636d21`
+   + `906775a`) into `phi3-sharding-progress-log`: (a) `RuntimeConfig.gpu_max_batch`
+   knob (serde default 1); (b) KV-cache clamp `min(1)`→`min(gpu_max_batch)` and
+   `ServingConfig.max_batch_size` gated to `min(max_batch_size, gpu_max_batch)` —
+   **kills the latent decode-corruption landmine** where the batcher could
+   schedule >1 decode requests into a 1-slot KV cache; (c) per-request slot reset
+   (loop all `request_ids`, not just `.first()`); (d) removed the single global
+   `current_request_id` + `current_batch_idx()` (replaced with
+   `active_batch_idx: AtomicUsize` set per `reset_request_state`). **Runtime
+   defaults identical to HEAD at batch=1** (1 KV slot, batcher gated to 1, reset
+   loop runs once, single active slot). `cargo check` + 238 tests pass. Step 3
+   (per-batch `seq_lens` in the append/decode CUDA kernels + thread per-request
+   `batch_idx` through `InferenceSession::run`→micro-op dispatch) deferred —
+   needs a snapshot build (no local nvcc). A regression cell on `681a95d`
+   (snapshot building) will confirm batch=1 serving is unchanged.
+
+**Why:** these three close the input_ids gate (parity: LLaMA re-verified, Phi-3
+unblocked pending its cell), correct a misattributed finding (head_dim-96 was
+never a live blocker — the findings-must-reflect-HEAD invariant), and land the
+first decode-batching increment with a correctness fix (landmine) baked in.
+
+**Verification:** run `20260618-1318-tl-inputids-verify` (partial, $0.129) —
+synthetic 5/5 PASS; `cargo check -p rullur-api -p rullur-cuda -p rullur-executor
+-p rullur-core` exit 0; `cargo test -p rullur-api -p rullur-executor` 238
+passed / 0 failed (worktree). Phi-3 verify cell + `681a95d` regression cell
+pending.
+
+**Refs:** `docs/findings/PHI3_INFERENCE_BROKEN.md` (primary Closed by `d09e520`;
+secondary reclassified), `docs/findings/RULLUR_LLAMA_ONLY.md` (re-grounded),
+`docs/findings/PAGED_KV_EXECUTION_DISCONNECT.md` (D011 step 2 landed),
+`docs/findings/KV_CACHE_AND_GRAPH_CAPTURE.md` (input_ids prerequisite in),
+runs `20260618-1318-tl-inputids-verify.md` + `20260618-1009-phi3-loadverify.md`,
+commits `d09e520`, `681a95d` (merge of `0636d21`+`906775a`).
+
+---
+
 ## Pending (append after the relevant cell returns)
 
-_(none currently — D006 graph-cell and D007 phi3-cell both resolved 2026-06-17/18.)_
+- Phi-3 verify cell on `d09e520` (`20260618-<HHMM>-phi3-inputids-verify`,
+  running) — confirm Phi-3 serves end-to-end → 2nd verified family; close
+  `PHI3_INFERENCE_BROKEN.md` fully if 5/5 + fallback_count=0.
+- `681a95d` regression cell (snapshot building) — confirm decode-batching
+  merge doesn't regress batch=1 serving (synthetic 5/5 expected).

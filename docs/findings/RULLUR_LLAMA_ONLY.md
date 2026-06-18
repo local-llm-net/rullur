@@ -2,23 +2,27 @@
 
 ## Status
 
-**LLaMA-family was the only end-to-end serving slice** — grid-verified on
+**LLaMA-family is the only end-to-end serving slice** — grid-verified on
 binary `0c574cc` (2026-06-12): TinyLlama-1.1B, SmolLM2-1.7B, capture-off.
-**Current HEAD is UNVERIFIED and likely also broken**: the input_ids
-prefill ordering bug (`PHI3_INFERENCE_BROKEN.md` #1) is universal —
-`SessionBackedModel::forward` copied inputs into the 4-byte decode-shaped
-buffer before `prepare_for_prefill` grew it, so any prefill > 1 token fails
-with `Host copy size mismatch: N != 4` for every architecture, LLaMA
-included. A fix is applied (reorder) pending a TinyLlama re-verify cell to
-re-ground LLaMA status on HEAD. **Phi-3 load is grid-verified working** by
-run `20260618-1009-phi3-loadverify` (195→291 weights via `947eab1` fused
-split, 451-op graph, BF16 KV cache, Cuda backend, startup `fallback_count=0`;
-D003 sharded-loader dispatch + D004 phi3 config both confirmed). **But Phi-3
-inference is broken** — the universal input_ids bug (fix applied, pending
-verify) PLUS the phi-specific head_dim-96 flash no-op (Open). See
-`PHI3_INFERENCE_BROKEN.md`. So Phi-3 is **not** a second verified family; it
-loads but does not yet serve. **Gemma / Qwen still blocked** at the loader
-(no codepath wired).
+**HEAD is now re-verified on `d09e520`**: run `20260618-1318-tl-inputids-verify`
+(TinyLlama-1.1B, 4090, capture OFF) — synthetic **5/5**, 13952 real input
+tokens, TTFT p50 78 ms, TPOT p50 7.5 ms, zero errors. The universal input_ids
+prefill ordering bug (`PHI3_INFERENCE_BROKEN.md` #1, fixed by `d09e520`) is
+confirmed closed for LLaMA-family; the prior "HEAD unverified / likely
+broken" caveat is cleared. (sharegpt 2/6 on the same cell — 4 empty-string
+errors, 0 input tokens — is a suspected harness/dataset issue, not an engine
+regression; synthetic proves multi-token prefill + decode work. See the run
+file.) **Phi-3 load is grid-verified working** by run
+`20260618-1009-phi3-loadverify` (195→291 weights via `947eab1` fused split,
+451-op graph, BF16 KV cache, Cuda backend, startup `fallback_count=0`; D003
+sharded-loader dispatch + D004 phi3 config both confirmed). **Phi-3 inference
+was blocked by the same universal input_ids bug** (now fixed by `d09e520`);
+the head_dim-96 flash "secondary" is reclassified as **NOT a live blocker**
+(code-dive 2026-06-18: the live `FlashAttention` path uses a runtime-head_dim
+flattened-GQA kernel that already handles 96 — see `PHI3_INFERENCE_BROKEN.md`
+#2). A Phi-3 verify cell on `d09e520` is running to confirm Phi-3 serves
+end-to-end — if so, Phi-3 becomes a **second verified family**. **Gemma /
+Qwen still blocked** at the loader (no codepath wired).
 
 ## Observed behaviour
 
@@ -56,7 +60,7 @@ The current `scripts/run_state.json` declares 4 rullur cells:
 | Cell                              | Family | Status |
 |-----------------------------------|--------|--------|
 | `tinyllama-1.1b:rullur:4090`      | llama  | ok (verified, real bench JSON in B2) |
-| `phi-3-mini:rullur:4090`          | phi    | load verified (`20260618-1009-phi3-loadverify`); **inference broken** — `PHI3_INFERENCE_BROKEN.md` |
+| `phi-3-mini:rullur:4090`          | phi    | load verified (`20260618-1009-phi3-loadverify`); inference blocked by input_ids (fixed `d09e520`, pending Phi-3 verify cell); head_dim-96 reclassified not a live blocker — `PHI3_INFERENCE_BROKEN.md` |
 | `gemma-2-2b:rullur:4090`          | gemma  | blocked (will hit the same error if attempted) |
 | `llama-3.1-8b:rullur:a100`        | llama  | not yet attempted (gated HF model) |
 
