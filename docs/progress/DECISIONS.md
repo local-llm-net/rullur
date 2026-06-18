@@ -164,6 +164,40 @@ every working cell already uses via `RULLUR_DISABLE_CUDA_GRAPH=1`.
 
 ---
 
+## D007 — 2026-06-18 — Phi-3 load verification: PASS at load, FAIL at inference
+
+**Decision:** Run `20260618-1009-phi3-loadverify` (4090, sm_89, capture OFF,
+snapshot `331529e`) confirms D003 (sharded-loader dispatch), D004 (phi3 config),
+and D002 (`947eab1` fused-QKV/gate_up split) all work end-to-end at the loader:
+195 on-disk weights → 291 graph tensors, 451-op graph, BF16 KV cache, Cuda
+backend, startup `fallback_count=0`, load in 17 s. **The Phi-3 load blocker is
+CLOSED.** But the same cell shows Phi-3 **inference is broken** — every bench
+request dies at `set input_ids` (`Host copy size mismatch for BufferId(127):
+N != 4`, the input_ids device buffer is statically 1-token/4-bytes and not
+resized for prefill) before any GPU compute, and head_dim-96 flash-attention
+silently no-ops (466,080 FlashAttention fallbacks). GPU stayed idle (0%, 12 MB)
+for the whole bench. Opened `docs/findings/PHI3_INFERENCE_BROKEN.md` for both
+bugs; updated `RULLUR_LLAMA_ONLY.md` (Phi-3 loads but does not serve →
+LLaMA-family remains the only end-to-end slice).
+
+**Why:** The load-verify cell's purpose was to confirm the load fixes; it did
+that (load PASS) and incidentally exposed that the phi inference path has two
+unrelated bugs. Recording both in the same change keeps findings synced to
+HEAD (the invariant) — Phi-3 must not be advertised as a second verified
+family.
+
+**Verification:** Run `20260618-1009-phi3-loadverify` (partial, ~$0.34) — see
+`runs/20260618-1009-phi3-loadverify.md`. Marker landed `SUCCESS rc=0` but that
+is the non-fatal-payload gotcha; interpreted from B2 artifacts (results JSON +
+ready probes + server log + gpu_timeline). No code changed in this decision;
+the two bugs are filed for a follow-up code-dive + fix cell.
+
+**Refs:** `docs/findings/PHI3_INFERENCE_BROKEN.md` (Open),
+`docs/findings/RULLUR_LLAMA_ONLY.md`, `docs/findings/PHI3_WEIGHT_COUNT_MISMATCH.md`
+(Closed), run `runs/20260618-1009-phi3-loadverify.md`, snapshot `331529e`.
+
+---
+
 ## D008 — 2026-06-18 — Relocate stale root configs to examples/configs/; delete RULLUR_SCOPE.txt
 
 **Decision:** Move `model_config.toml` and `test_model_config.toml` from the
@@ -242,7 +276,4 @@ plan §4 P2 backlog.
 
 ## Pending (append after the relevant cell returns)
 
-- **D007 — Phi-3 load verification** (pending the Task 6 cell, blocked by
-  D003/D004). Confirm phi-3 loads end-to-end with CUDA op fallback count = 0 on
-  the 4090 (capture off). Append the block with the result + a `runs/<id>.md`
-  entry.
+_(none currently — D006 graph-cell and D007 phi3-cell both resolved 2026-06-17/18.)_

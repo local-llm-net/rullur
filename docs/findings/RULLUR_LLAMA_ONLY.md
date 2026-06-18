@@ -2,13 +2,16 @@
 
 ## Status
 
-Partially resolved. LLaMA-family fully supported and grid-verified
-(TinyLlama-1.1B, SmolLM2-1.7B). **Phi-3 unblocked at the loader** by
-`bb2dfe1` (graph dispatch) + `a862fb0` (weight-load dispatch) + `947eab1`
-(fused-QKV/gate_up weight splitting) — see `PHI3_WEIGHT_COUNT_MISMATCH.md`
-(Closed). Phi-3 is not yet grid-verified and needs a `rullur_config.toml`
-(`models/phi3-mini/` has no config yet). **Gemma / Qwen still blocked** at the
-loader (no codepath wired).
+**LLaMA-family is the only end-to-end serving slice** — fully supported and
+grid-verified (TinyLlama-1.1B, SmolLM2-1.7B, capture-off). **Phi-3 load is
+now grid-verified working** by run `20260618-1009-phi3-loadverify` (195→291
+weights via `947eab1` fused split, 451-op graph, BF16 KV cache, Cuda backend,
+startup `fallback_count=0`; D003 sharded-loader dispatch + D004 phi3 config
+both confirmed). **But Phi-3 inference is broken** — every request dies at
+`set input_ids` before GPU compute, and head_dim-96 flash-attention silently
+no-ops. See `PHI3_INFERENCE_BROKEN.md` (Open). So Phi-3 is **not** a second
+verified family; it loads but does not serve. **Gemma / Qwen still blocked**
+at the loader (no codepath wired).
 
 ## Observed behaviour
 
@@ -46,7 +49,7 @@ The current `scripts/run_state.json` declares 4 rullur cells:
 | Cell                              | Family | Status |
 |-----------------------------------|--------|--------|
 | `tinyllama-1.1b:rullur:4090`      | llama  | ok (verified, real bench JSON in B2) |
-| `phi-3-mini:rullur:4090`          | phi    | unblocked at loader (`947eab1`); awaiting grid config + verify cell |
+| `phi-3-mini:rullur:4090`          | phi    | load verified (`20260618-1009-phi3-loadverify`); **inference broken** — `PHI3_INFERENCE_BROKEN.md` |
 | `gemma-2-2b:rullur:4090`          | gemma  | blocked (will hit the same error if attempted) |
 | `llama-3.1-8b:rullur:a100`        | llama  | not yet attempted (gated HF model) |
 

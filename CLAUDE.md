@@ -18,8 +18,10 @@ file is the project guide for any agent or subagent working in the repo.
   `docs/roadmap/PHASE_1_2_COMPLETE.md`. The "32 architectures,
   Production Ready, 287+ tests" framing overstates reality. Only **LLaMA-family**
   is verified end-to-end on CUDA today (TinyLlama-1.1B, SmolLM2-1.7B on 4090);
-  Phi-3 is unblocked at the loader but not yet grid-verified; Gemma/Qwen are still
-  blocked. `docs/CURRENT_STATUS.md` was removed as stale (Jan 2025).
+  Phi-3 **loads** cleanly (grid-verified, `20260618-1009-phi3-loadverify`) but
+  **inference is broken** — `set input_ids` buffer-resize + head_dim-96 flash
+  no-op (see `docs/findings/PHI3_INFERENCE_BROKEN.md`); Gemma/Qwen are still
+  blocked at the loader. `docs/CURRENT_STATUS.md` was removed as stale (Jan 2025).
 
 ## Findings must reflect HEAD
 
@@ -66,11 +68,18 @@ hand-edit it. The frontmatter schema is defined in `_TEMPLATE.md`.
   `ModelWeights::from_safetensors` forces F32 (`weight_loader.rs::convert_to_f32`).
   If bf16/fp16 weight loading is ever wired, this becomes a silent landmine — add
   a dtype assert.
-- **CUDA graph capture** auto-enables on `sm_version() >= 89`
-  (`crates/rullur-api/src/engine/construction.rs`). Override with
-  `RULLUR_FORCE_CUDA_GRAPH=1` / `RULLUR_DISABLE_CUDA_GRAPH=1`. It was broken on
-  sm_86 *and* sm_89 (variable-prefill-len buffer-resize collision); commit
-  `63768cc` attempts the fix — verify on a 4090 cell before trusting auto-on.
+- **CUDA graph capture** ships **OFF by default** — the bare-default
+  `auto_on` gate in `crates/rullur-api/src/engine/construction.rs` is a
+  `sm_version() >= 999` sentinel (never true), so a bare `rullur serve` never
+  auto-enables capture. Override with `RULLUR_FORCE_CUDA_GRAPH=1` (force on,
+  operator experiment) / `RULLUR_DISABLE_CUDA_GRAPH=1` (force off; the
+  `run_cell.py` default). Capture is broken on sm_86 *and* sm_89
+  (variable-prefill-len buffer-resize collision — the captured decode graph
+  bakes a static 1-token `input_ids` buffer); `63768cc` did NOT fix it
+  (re-verified on a 4090, `20260617-2313-tl-graphverify`, DECISIONS D006).
+  The same static-input_ids bug class also breaks Phi-3 inference with capture
+  OFF — see `docs/findings/PHI3_INFERENCE_BROKEN.md`. Real fix is static-shape
+  capture (re-capture per prefill length) — out of v1 scope.
 - **GPU KV cache is single-active-request:** `max_batch_size` is clamped to 1
   (`model_loader.rs` ~448). Continuous batching with the GPU cache is out of v1
   scope.
