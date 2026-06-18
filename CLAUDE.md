@@ -24,20 +24,28 @@ file is the project guide for any agent or subagent working in the repo.
   copied inputs before `prepare_for_prefill` grew the 4-byte decode buffer →
   `Host copy size mismatch: N != 4` for any prefill > 1 token, all
   architectures) is **fixed by `d09e520`** (reorder: `prepare_for_prefill`
-  before `set_input`) and verified on LLaMA (TinyLlama synthetic 5/5). Phi-3
-  **loads** cleanly (grid-verified, `20260618-1009-phi3-loadverify`) and the
-  input_ids fix lets it get past prefill, **but a Phi-3 verify cell on `d09e520`
-  (`20260618-1348-phi3-inputids-verify`) timed out — Phi-3 still hangs in
-  load/serve**, so a phi-specific serving blocker remains. The head_dim-96
-  flash "secondary" is **UNVERIFIED** (code-dive 2026-06-18: the live
-  `FlashAttention` path *routes* to a runtime-head_dim flattened-GQA kernel
-  with no 64/128 gate — routing, not correctness; whether it's right for
-  head_dim=96 is unconfirmed and the leading suspect; the templated
-  bf16/fp8/v2/fused_rope no-op kernels are dead on the live path — see
-  `docs/findings/PHI3_INFERENCE_BROKEN.md`). The cell's server log was lost
-  (per-engine log uploaded only at cleanup, which never ran; `wait_for_server`
-  curl had no `--max-time`); fixed in `a2541b0`, re-run pending. Gemma/Qwen are
-  still blocked at the loader. `docs/CURRENT_STATUS.md` was removed as stale.
+  before `set_input`) and verified on LLaMA (TinyLlama synthetic 5/5). **Phi-3
+  now SERVES end-to-end on CUDA — verified by run
+  `20260618-2100-phi3-vocabfix-verify` on `bfb0555` (4090): synthetic 5/5, 0
+  request errors, 13952 input tokens, 599 output tokens, TTFT p50 277 ms, TPOT
+  p50 24.6 ms, zero reshape errors.** The Phi-3 blocker was a `vocab_size`
+  mismatch (Closed by `bfb0555`): `SessionBackedModel.vocab_size` was sourced
+  from `tokenizer.get_vocab_size(true)` (~32011 for Phi-3), but the graph's
+  lm_head output has `metadata.vocab_size = 32064` (Phi-3 pads the lm_head above
+  the tokenizer vocab), so every decode reshape failed with `incompatible
+  shapes`. Fix: `Engine::infer_vocab_size` sources the reshape/sampling vocab
+  from the graph output tensor's trailing dim (see
+  `docs/findings/PHI3_INFERENCE_BROKEN.md` #4). The earlier "Phi-3 hangs in
+  load/serve" framing was a **mis-attribution** — the 1348/verify2 cells wedged
+  in vast.ai Bootstrap tar-extraction on bad instances; verify3 ran its bench
+  with reshape errors but lost its log on TaskStop-before-cleanup. The
+  head_dim-96 flash kernel ran the full Phi-3 bench without crashing (no-crash
+  confirmed), but **correctness vs HF logits is still unverified** (#2,
+  demoted). A separate P2 finding — `KV_CACHE_OUT_OF_SLOTS_LOG_FLOOD.md` —
+  captures a 197 MB / 682 K ERROR-line log flood from the batch=1 KV cache
+  rejecting concurrent bench requests every step (non-fatal, pre-existing,
+  orthogonal to the vocab fix). Gemma/Qwen are still blocked at the loader.
+  `docs/CURRENT_STATUS.md` was removed as stale.
 
 ## Findings must reflect HEAD
 
@@ -84,6 +92,23 @@ hand-edit it. The frontmatter schema is defined in `_TEMPLATE.md`.
   `ModelWeights::from_safetensors` forces F32 (`weight_loader.rs::convert_to_f32`).
   If bf16/fp16 weight loading is ever wired, this becomes a silent landmine — add
   a dtype assert.
+- **The reshape/sampling `vocab_size` MUST be sourced from the graph, not the
+  tokenizer** (`Engine::infer_vocab_size`, `crates/rullur-api/src/engine/construction.rs`,
+  commit `bfb0555`). `SessionBackedModel::forward` reshapes the decode output as
+  `Array2::from_shape_vec((1, vocab_size), output)`, and the output is the lm_head
+  logits `[batch, seq, metadata.vocab_size]`. Models like Phi-3 **pad the lm_head
+  above the tokenizer's reported vocab** (config 32064 vs tokenizer ~32011; the
+  trailing ids are reserved/unused), so `tokenizer.get_vocab_size(true)` ≠ the
+  graph output dim → `incompatible shapes` on every decode step. LLaMA-family
+  only worked because its tokenizer size == config size (no gap) — the bug was
+  latent there. Do NOT revert `vocab_size` to the tokenizer value. The
+  `id_to_token` table (`tokenization.rs`) over `0..vocab_size` handles gap ids via
+  `<unk:N>` — no crash. See `docs/findings/PHI3_INFERENCE_BROKEN.md` #4.
+- **Batch=1 serving rejects concurrent requests every step at ERROR level** — a
+  non-fatal but 197 MB / 682 K-line log flood (`CUDA KV cache out of slots`,
+  `rullur-cuda/src/lib.rs:3666-3685` → `step_loop.rs:135` `tracing::error!`).
+  Pre-existing, orthogonal to the vocab fix. P2 fix pending — downgrade to
+  DEBUG + backoff the retry. See `docs/findings/KV_CACHE_OUT_OF_SLOTS_LOG_FLOOD.md`.
 - **CUDA graph capture** ships **OFF by default** — the bare-default
   `auto_on` gate in `crates/rullur-api/src/engine/construction.rs` is a
   `sm_version() >= 999` sentinel (never true), so a bare `rullur serve` never
