@@ -195,7 +195,13 @@ wait_for_server() {
     # ~5 min on rullur model-load crashes (e.g. unsupported architecture).
     local server_pid="${3:-}"
     for ((i=0; i<timeout; i++)); do
-        if curl -s "http://localhost:${port}/health" > /dev/null 2>&1; then
+        # --max-time is critical: without it, a server that binds the port but
+        # hangs mid-load (accepts the TCP connection, never responds) blocks
+        # curl forever, this loop never advances, vast_test_payload.sh never
+        # returns, no marker is written, and the per-engine server log is lost
+        # with the instance at the poll timeout (reproduced by the phi3
+        # 20260618-1348-inputids-verify cell: 25-min timeout, empty results).
+        if curl -s --max-time 3 "http://localhost:${port}/health" > /dev/null 2>&1; then
             return 0
         fi
         if [[ -n "${server_pid}" ]] && ! kill -0 "${server_pid}" 2>/dev/null; then
@@ -337,6 +343,14 @@ run_grid() {
                 ./rullur serve --config "${rullur_config}" \
                 > "${LOG_DIR}/${safe_model}_rullur.log" 2>&1 &
             local rullur_pid=$!
+            # Mirror the per-engine rullur log into the B2-streamed cell log
+            # (LOG_SYNC pushes /var/log/rullur_cell.log to B2 every 30s). Without
+            # this, the server log lives only in ${safe_model}_rullur.log, which
+            # is uploaded at cleanup — lost entirely if the cell times out before
+            # then (the 20260618-1348 phi3 cell produced no marker and no server
+            # log). --pid auto-stops the tail when rullur exits.
+            tail -f --pid="${rullur_pid}" "${LOG_DIR}/${safe_model}_rullur.log" \
+                >> /var/log/rullur_cell.log 2>/dev/null &
             emit_event "engine" "server_starting" "engine=rullur" "model=${model}" "pid=${rullur_pid}"
 
             if wait_for_server 8000 60 "${rullur_pid}"; then
