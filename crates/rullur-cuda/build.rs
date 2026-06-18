@@ -30,7 +30,6 @@ fn main() {
     compile_cuda_kernels(&cuda_path);
 
     // Rerun if CUDA files change
-    println!("cargo:rerun-if-changed=src/flash_attention.cu");
     println!("cargo:rerun-if-changed=src/flash_attention_v2.cu");
     println!("cargo:rerun-if-changed=src/fused_kernels.cu");
     println!("cargo:rerun-if-changed=src/fused_rmsnorm_gemm.cu");

@@ -213,6 +213,33 @@ subsumes the removed inners; no new warnings). **Refs:**
 
 ---
 
+## D010 — 2026-06-18 — Remove dead CUDA source (flash_attention.cu v1, paged_attention_v2.cu)
+
+**Decision:** Delete `crates/rullur-cuda/src/flash_attention.cu` (v1, excluded
+from the nvcc build at build.rs ~144-149; its live helper kernels were moved to
+`attention_helpers.cu`, and its FA1 launchers have no live FFI declaration) and
+`crates/rullur-cuda/src/paged_attention_v2.cu` (excluded at build.rs ~162-164;
+its symbols are defined verbatim in the compiled `paged_attention.cu`, so
+compiling both would clash). Drop the now-vestigial
+`cargo:rerun-if-changed=src/flash_attention.cu` line from build.rs. Leave
+`src/flash_attention.rs` (a dead Rust module, not declared in lib.rs) for a
+separate pass — flagged as context-only by the investigation, not an edit
+target here.
+
+**Why:** Two dead-on-disk `.cu` files cluttered the tree and their build.rs
+comments had to explain why they're excluded. Removing them (and the stale
+rerun-if-changed watcher) is pure cleanup — they were never compiled.
+
+**Verification:** `cargo check -p rullur-cuda` (no `--features cuda`) exits 0;
+build.rs still compiles after dropping the rerun-if-changed line. The deleted
+files were excluded from the nvcc source list, so a cuda build is unaffected
+(no symbol/linkage change); will be implicitly confirmed by the next snapshot
+build. Scoped by an Explore subagent which verified each file's symbols are
+provided elsewhere and unreferenced. **Refs:** `crates/rullur-cuda/build.rs`,
+plan §4 P2 backlog.
+
+---
+
 ## Pending (append after the relevant cell returns)
 
 - **D007 — Phi-3 load verification** (pending the Task 6 cell, blocked by
