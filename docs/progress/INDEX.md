@@ -8,9 +8,9 @@
 
 ## Status board
 
-- Total runs: **10**
-- Status: fail: 4 | partial: 1 | pass: 5
-- Total logged GPU spend: **$0.73**
+- Total runs: **11**
+- Status: fail: 5 | partial: 1 | pass: 5
+- Total logged GPU spend: **$0.79**
 - Date range: 2026-06-12 .. 2026-06-17
 
 ## Runs (most recent first)
@@ -18,6 +18,7 @@
 | Date | Run | Engine | Model | GPU | Status | Cost | Findings | Tags |
 |------|-----|--------|-------|-----|--------|------|----------|------|
 | 2026-06-17 | [20260617-2243-phi3-local-loadtest](runs/20260617-2243-phi3-local-loadtest.md) | rullur | microsoft/Phi-3-mini-4k-instruct | CPU (local, no GPU) | pass | $0.00 | PHI3_WEIGHT_COUNT_MISMATCH.md, RULLUR_LLAMA_ONLY.md | phi3, weights, loader, sharding, de-risk, local |
+| 2026-06-17 | [20260617-2313-tl-graphverify](runs/20260617-2313-tl-graphverify.md) | rullur | TinyLlama/TinyLlama-1.1B-Chat-v1.0 | RTX-4090 (sm_89), driver 550.120, CUDA 12.4 | fail | $0.06 | KV_CACHE_AND_GRAPH_CAPTURE.md | cuda-graph, sm_89, regression-verify, capture, buffer-resize |
 | 2026-06-13 | [20260613-1001-tl-stream](runs/20260613-1001-tl-stream.md) | rullur | TinyLlama/TinyLlama-1.1B-Chat-v1.0 | RTX-4090 (sm_89) | pass | $0.18 | STREAMING_DISPATCH_TTFT_DROP.md | streaming, ttft, tinyllama |
 | 2026-06-13 | [20260613-1019-tl-sglang](runs/20260613-1019-tl-sglang.md) | sglang | TinyLlama/TinyLlama-1.1B-Chat-v1.0 | RTX-4090 (sm_89) | fail | $0.00 | SGLANG_WHEEL_SM89.md | sglang, wheel, external |
 | 2026-06-13 | [20260613-1041-smollm-fail](runs/20260613-1041-smollm-fail.md) | rullur | smollm2-1.7b | RTX-4090 (sm_89) | fail | $0.00 | KV_CACHE_AND_GRAPH_CAPTURE.md | kv-cache, oom, smollm2 |

@@ -228,14 +228,27 @@ impl InferenceEngine {
             kv_dtype,
         );
 
-        // CUDA graph capture is currently safe to enable only on sm_89+ (Ada+).
-        // Earlier compute caps (sm_86 RTX 30xx, sm_80 A100) hit a buffer-resize
-        // mismatch when the captured decode graph runs across prefills of
-        // varying prompt length — see step_loop logs:
-        //   "Host copy size mismatch for BufferId(N): 56 != 4"
-        // Env overrides for operators who want to test:
-        //   RULLUR_DISABLE_CUDA_GRAPH=1 → force off, even on Ada+/Hopper
-        //   RULLUR_FORCE_CUDA_GRAPH=1   → force on, even on Ampere/older
+        // CUDA graph capture is BROKEN on every arch we have (sm_86 and sm_89
+        // alike): the captured decode graph bakes a 1-token input_ids buffer,
+        // so the first prefill of >1 token hits a host/device size mismatch and
+        // poisons the capture ("operation failed due to a previous error during
+        // capture"). `63768cc` (graph-cache invalidation on buffer resize) did
+        // NOT fix it — reproduced on a 4090 (sm_89) by run
+        // 20260617-2313-tl-graphverify (RULLUR_FORCE_CUDA_GRAPH=1): first
+        // request → "Host copy size mismatch for BufferId(506): 44 != 4" +
+        // "CUDA error at src/fused_kernels.cu:1369: operation failed due to a
+        // previous error during capture", synthetic 0/5, sharegpt 0/6. See
+        // docs/findings/KV_CACHE_AND_GRAPH_CAPTURE.md (Open).
+        //
+        // Ship capture OFF by default. `auto_on` is gated behind an
+        // unreachable sentinel (sm >= 999) so the BARE `rullur serve` default
+        // never turns capture on; operators can still force it on with
+        // RULLUR_FORCE_CUDA_GRAPH=1 for experiments. The real fix is a
+        // static-shape capture (re-capture per prefill length) — tracked in the
+        // finding, out of v1 scope.
+        // Env overrides:
+        //   RULLUR_DISABLE_CUDA_GRAPH=1 → force off (the cell default)
+        //   RULLUR_FORCE_CUDA_GRAPH=1   → force on (operator experiment)
         #[cfg(feature = "cuda")]
         {
             if let Some(cuda_backend) = backend.as_any().downcast_ref::<rullur_cuda::CudaBackend>()
@@ -247,8 +260,10 @@ impl InferenceEngine {
                     .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                     .unwrap_or(false);
 
+                // Sentinel gate: never auto-enable until the variable-input
+                // capture bug is fixed. sm_version() is at most ~100 today.
                 let auto_on = cuda_backend.backend_type().is_cuda()
-                    && cuda_backend.sm_version() >= 89;
+                    && cuda_backend.sm_version() >= 999;
 
                 if !disabled && (forced || auto_on) {
                     cuda_backend.set_graph_capture_enabled(true);

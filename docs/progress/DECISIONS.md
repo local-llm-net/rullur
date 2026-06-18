@@ -124,17 +124,49 @@ explicitly note removal; `docs/README.md` still resolves.
 
 ---
 
-## Pending (append after the relevant cell returns)
+## D006 — 2026-06-17 — CUDA-graph capture on sm_89 still broken; ship OFF by default
 
-- **D006 — CUDA-graph capture on sm_89** (pending the Task 5 verification cell).
-  The outcome of the `babysit-vast` 4090 cell (`scripts/run_cell.py
-  --enable-cuda-graph`, `RULLUR_FORCE_CUDA_GRAPH=1`, tinyllama-1.1b) decides
-  whether `construction.rs:250` `auto_on = sm_version() >= 89` stays (pass →
-  mark `KV_CACHE_AND_GRAPH_CAPTURE.md` Closed by `63768cc`, keep the gate) or
-  reverts to a `>= 999` sentinel (fail → capture ships off, finding stays open).
-  Append the block here with pass/fail, cost, and commit once the cell returns;
-  also write `runs/<id>.md` and regenerate `INDEX.md`.
+**Decision:** The `63768cc` graph-cache-invalidation fix did NOT close the sm_89
+CUDA-graph capture break. Run `20260617-2313-tl-graphverify` (4090, sm_89,
+`RULLUR_FORCE_CUDA_GRAPH=1`, snapshot `331529e`) reproduced the exact failure on
+the first request: `Host copy size mismatch for BufferId(506): 44 != 4` +
+`CUDA error at src/fused_kernels.cu:1369: operation failed due to a previous
+error during capture`; synthetic 0/5, sharegpt 0/6; server died on the first
+decode. The root cause is not a stale cache entry — the captured graph bakes a
+static 1-token `input_ids` buffer and cannot handle variable-length prefill.
+
+Revert the bare-default auto-on gate in
+`crates/rullur-api/src/engine/construction.rs`: `auto_on = sm_version() >= 89`
+→ `>= 999` sentinel, so a bare `rullur serve` never auto-enables capture.
+`run_cell.py` already sets `RULLUR_DISABLE_CUDA_GRAPH=1` by default, so grid
+cells are unaffected; the sentinel protects the bare default (end-users /
+non-cell drivers). `KV_CACHE_AND_GRAPH_CAPTURE.md` stays **Open** — capture
+ships off across the board until a static-shape (re-capture-per-prefill-length)
+fix lands (out of v1 scope). Operators can still force it on with
+`RULLUR_FORCE_CUDA_GRAPH=1` for experiments.
+
+**Why:** The original plan assumed `63768cc` fixed sm_89 and the `>= 89` gate
+could stay. The cell disproves that. Shipping auto-on by default on the most
+common GPU (4090, sm_89) would crash every bare `rullur serve` on the first
+request — an unacceptable default. The sentinel makes the default safe.
+
+**Verification:** Run `20260617-2313-tl-graphverify` (fail, $0.061) reproduces
+the break against `63768cc`; see `runs/20260617-2313-tl-graphverify.md`. The
+gate-revert edit is a numeric-literal + comment change inside the
+`#[cfg(feature = "cuda")]` block; compiled correctness will be exercised by the
+next GPU snapshot build (the builder runs `cargo build --features cuda`). Not
+separately grid-verified — the revert only makes the bare default match what
+every working cell already uses via `RULLUR_DISABLE_CUDA_GRAPH=1`.
+
+**Refs:** `docs/findings/KV_CACHE_AND_GRAPH_CAPTURE.md` (Open),
+`crates/rullur-api/src/engine/construction.rs`, run
+`runs/20260617-2313-tl-graphverify.md`, snapshot `331529e`.
+
+---
+
+## Pending (append after the relevant cell returns)
 
 - **D007 — Phi-3 load verification** (pending the Task 6 cell, blocked by
   D003/D004). Confirm phi-3 loads end-to-end with CUDA op fallback count = 0 on
-  the 4090. Append the block with the result + a `runs/<id>.md` entry.
+  the 4090 (capture off). Append the block with the result + a `runs/<id>.md`
+  entry.

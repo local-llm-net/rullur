@@ -4,10 +4,14 @@
 
 * **KV cache fix** (`f9eb9a5`) — landed and verified. SmolLM2 v6 cell
   proves rullur can now load 32-MHA-KV-head models on a 4090.
-* **CUDA graph capture on sm_89** — confirmed broken in the same
-  way as sm_86. The original plan's assumption that capture was
-  safe on Ada was wrong. Filed here so we stop chasing it as a
-  TTFT optimization.
+* **CUDA graph capture on sm_89** — still broken after `63768cc`.
+  Run `20260617-2313-tl-graphverify` (4090, `RULLUR_FORCE_CUDA_GRAPH=1`,
+  snapshot `331529e`) reproduced the exact failure: first request →
+  `Host copy size mismatch for BufferId(506): 44 != 4` +
+  `operation failed due to a previous error during capture`; synthetic
+  0/5, sharegpt 0/6. The bare-default auto-on gate was reverted to a
+  `>= 999` sentinel (DECISIONS D006) so capture ships OFF everywhere
+  until a static-shape (re-capture-per-prefill-length) fix lands. **Open.**
 
 ## KV cache bug — what was wrong
 
@@ -78,16 +82,43 @@ Closing it needs either:
 * Or implement static-shape graph capture (re-capture per prefill
   length), which is its own engineering project.
 
-Until then, ship with capture disabled across the board.
+Until then, ship with capture disabled across the board — now enforced:
+the bare-default `auto_on` gate was reverted to a `>= 999` sentinel
+(DECISIONS D006), so capture is off unless an operator sets
+`RULLUR_FORCE_CUDA_GRAPH=1`.
+
+## Re-verification against `63768cc` (2026-06-17) — still broken
+
+`63768cc` ("invalidate CUDA graph cache on buffer resize") was the
+attempted fix. Run `20260617-2313-tl-graphverify` (4090, sm_89,
+`RULLUR_FORCE_CUDA_GRAPH=1`, snapshot `331529e` which includes `63768cc`)
+reproduced the break on the very first request:
+
+* Load OK: 201 weights, graph 356 ops, BF16 KV cache, capture enabled
+  (`sm_version=89, forced=true, auto_on=true`), startup `/health/ready`
+  `fallback_count=0`.
+* First request: `Host copy size mismatch for BufferId(506): 44 != 4` +
+  `CUDA error at src/fused_kernels.cu:1369: operation failed due to a
+  previous error during capture`. synthetic 0/5, sharegpt 0/6; server
+  dead before the post-bench probe.
+
+Root cause is not a stale cache entry: the captured graph bakes a static
+1-token `input_ids` buffer and cannot accept variable-length prefill.
+The real fix is static-shape capture (re-capture per prefill length) —
+out of v1 scope. See run `runs/20260617-2313-tl-graphverify.md` and
+DECISIONS D006.
 
 ## Commits
 
 * `f9eb9a5` rullur-api: respect max_batch_size when allocating GPU KV cache
 * `95e292d` run_cell: --enable-cuda-graph flag for the A/B experiment
+* `63768cc` rullur: invalidate CUDA graph cache on buffer resize (attempted fix; did NOT close the sm_89 break — re-verified 2026-06-17)
+* `331529e` snapshot the re-verification cell ran against
 
 ## Cost
 
 * SmolLM2 KV-fix cell:  $0.14
-* TinyLlama graph A/B:  $0.10
+* TinyLlama graph A/B (2026-06-13):  $0.10
+* TinyLlama graph re-verify (2026-06-17, `63768cc`): $0.061
 * Builder rebuilds (×2): $0.012
-* Total this slice:     $0.25
+* Total this slice:     ~$0.31
