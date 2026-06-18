@@ -419,6 +419,119 @@ pub struct ModelLoader {
     config: ModelConfig,
 }
 
+// ---------------------------------------------------------------------------
+// Phi-3 fused-weight split plan (module-level, pure, unit-tested)
+// ---------------------------------------------------------------------------
+
+/// Phi-3 fused-weight split element size, in bytes.
+///
+/// **F32-only landmine.** `ModelWeights::from_safetensors` forces F32
+/// (`weight_loader.rs::convert_to_f32`), so every on-disk element is 4
+/// bytes when it reaches the split arithmetic. If bf16/fp16 weight loading
+/// is ever wired in, this constant becomes a silent half-size-budget
+/// landmine — the byte offsets below would slice past the end of the
+/// (now 2-byte) fused buffer. `test_phi_weight_srcs` pins the F32 byte
+/// budget; add a dtype assert there before changing this.
+const PHI_ELEM_BYTES: usize = 4;
+
+/// One source descriptor in the Phi-3 fused-weight split plan.
+///
+/// `Direct` names a tensor that is already separate on disk (loaded
+/// verbatim). `Slice` names a sub-range of a fused tensor (`qkv_proj` or
+/// `gate_up_proj`) that must be split out into a separate graph slot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PhiSrc {
+    Direct(String),
+    Slice {
+        fused: String,
+        offset: usize,
+        len: usize,
+    },
+}
+
+/// Build the per-graph-tensor-ID source descriptor list for Phi-3, in the
+/// exact order `PhiModel::get_weight_tensor_ids` returns.
+///
+/// HF Phi-3 ships `model.layers.{i}.self_attn.qkv_proj.weight` (fused Q+K+V,
+/// laid out `[hidden+2*kv_hidden, hidden]`) and
+/// `model.layers.{i}.mlp.gate_up_proj.weight` (fused gate+up, laid out
+/// `[2*intermediate, hidden]`) as contiguous tensors; the rullur graph
+/// allocates separate q / k / v and gate / up slots. This returns, per
+/// graph tensor ID, where to find its bytes — a direct name lookup for the
+/// already-separate tensors, or a `[offset, offset+len)` sub-slice into the
+/// fused buffer for the rest.
+///
+/// Pure function of `metadata` — extracted so the byte arithmetic is
+/// unit-testable without a session/backend. The element size is
+/// `PHI_ELEM_BYTES` (4, F32) — see the landmine note on that constant.
+fn phi_weight_srcs(metadata: &ModelMetadata) -> Vec<PhiSrc> {
+    let hidden = metadata.hidden_size;
+    let head_dim = hidden / metadata.num_heads;
+    let kv_hidden = metadata.num_kv_heads * head_dim;
+    let intermediate = metadata.intermediate_size;
+
+    let q_bytes = hidden * hidden * PHI_ELEM_BYTES;
+    let kv_bytes = kv_hidden * hidden * PHI_ELEM_BYTES;
+    let gate_bytes = intermediate * hidden * PHI_ELEM_BYTES;
+
+    let mut srcs: Vec<PhiSrc> = Vec::with_capacity(2 + metadata.num_layers * 9);
+    srcs.push(PhiSrc::Direct("model.embed_tokens.weight".to_string()));
+
+    for layer in 0..metadata.num_layers {
+        srcs.push(PhiSrc::Direct(format!(
+            "model.layers.{}.input_layernorm.weight",
+            layer
+        )));
+
+        let qkv = format!("model.layers.{}.self_attn.qkv_proj.weight", layer);
+        srcs.push(PhiSrc::Slice {
+            fused: qkv.clone(),
+            offset: 0,
+            len: q_bytes,
+        });
+        srcs.push(PhiSrc::Slice {
+            fused: qkv.clone(),
+            offset: q_bytes,
+            len: kv_bytes,
+        });
+        srcs.push(PhiSrc::Slice {
+            fused: qkv,
+            offset: q_bytes + kv_bytes,
+            len: kv_bytes,
+        });
+
+        srcs.push(PhiSrc::Direct(format!(
+            "model.layers.{}.self_attn.o_proj.weight",
+            layer
+        )));
+        srcs.push(PhiSrc::Direct(format!(
+            "model.layers.{}.post_attention_layernorm.weight",
+            layer
+        )));
+
+        let gu = format!("model.layers.{}.mlp.gate_up_proj.weight", layer);
+        srcs.push(PhiSrc::Slice {
+            fused: gu.clone(),
+            offset: 0,
+            len: gate_bytes,
+        });
+        srcs.push(PhiSrc::Slice {
+            fused: gu,
+            offset: gate_bytes,
+            len: gate_bytes,
+        });
+
+        srcs.push(PhiSrc::Direct(format!(
+            "model.layers.{}.mlp.down_proj.weight",
+            layer
+        )));
+    }
+
+    srcs.push(PhiSrc::Direct("model.norm.weight".to_string()));
+    srcs.push(PhiSrc::Direct("lm_head.weight".to_string()));
+    srcs
+}
+
 impl ModelLoader {
     /// Create a new model loader from configuration
     pub fn new(config: ModelConfig) -> Self {
@@ -1516,96 +1629,23 @@ impl ModelLoader {
         weight_tensor_ids: &[TensorId],
         metadata: &ModelMetadata,
     ) -> ApiResult<()> {
-        // ModelWeights converts everything to F32 on load (see
-        // weight_loader.rs::convert_to_f32), so the byte arithmetic
-        // here can assume 4-byte elements.
-        const ELEM_BYTES: usize = 4;
-
-        let hidden = metadata.hidden_size;
-        let head_dim = hidden / metadata.num_heads;
-        let kv_hidden = metadata.num_kv_heads * head_dim;
-        let intermediate = metadata.intermediate_size;
-
-        // Build the (per-tensor-ID) source descriptor list in the exact
-        // order `PhiModel::get_weight_tensor_ids` returns.
-        enum Src {
-            Direct(String),
-            Slice {
-                fused: String,
-                offset: usize,
-                len: usize,
-            },
-        }
-
-        let mut srcs: Vec<Src> = Vec::with_capacity(weight_tensor_ids.len());
-        srcs.push(Src::Direct("model.embed_tokens.weight".to_string()));
-
-        let q_bytes = hidden * hidden * ELEM_BYTES;
-        let kv_bytes = kv_hidden * hidden * ELEM_BYTES;
-        let gate_bytes = intermediate * hidden * ELEM_BYTES;
-
-        for layer in 0..metadata.num_layers {
-            srcs.push(Src::Direct(format!(
-                "model.layers.{}.input_layernorm.weight",
-                layer
-            )));
-
-            let qkv = format!("model.layers.{}.self_attn.qkv_proj.weight", layer);
-            srcs.push(Src::Slice {
-                fused: qkv.clone(),
-                offset: 0,
-                len: q_bytes,
-            });
-            srcs.push(Src::Slice {
-                fused: qkv.clone(),
-                offset: q_bytes,
-                len: kv_bytes,
-            });
-            srcs.push(Src::Slice {
-                fused: qkv,
-                offset: q_bytes + kv_bytes,
-                len: kv_bytes,
-            });
-
-            srcs.push(Src::Direct(format!(
-                "model.layers.{}.self_attn.o_proj.weight",
-                layer
-            )));
-            srcs.push(Src::Direct(format!(
-                "model.layers.{}.post_attention_layernorm.weight",
-                layer
-            )));
-
-            let gu = format!("model.layers.{}.mlp.gate_up_proj.weight", layer);
-            srcs.push(Src::Slice {
-                fused: gu.clone(),
-                offset: 0,
-                len: gate_bytes,
-            });
-            srcs.push(Src::Slice {
-                fused: gu,
-                offset: gate_bytes,
-                len: gate_bytes,
-            });
-
-            srcs.push(Src::Direct(format!(
-                "model.layers.{}.mlp.down_proj.weight",
-                layer
-            )));
-        }
-
-        srcs.push(Src::Direct("model.norm.weight".to_string()));
-        srcs.push(Src::Direct("lm_head.weight".to_string()));
+        // Build the per-graph-tensor-ID source descriptors in graph order.
+        // The byte arithmetic (4-byte F32 elements) lives in `phi_weight_srcs`
+        // so it is unit-testable without a session/backend — see
+        // `test_phi_weight_srcs` and the `PHI_ELEM_BYTES` landmine note.
+        let srcs = phi_weight_srcs(metadata);
 
         if weight_tensor_ids.len() != srcs.len() {
+            let head_dim = metadata.hidden_size / metadata.num_heads;
+            let kv_hidden = metadata.num_kv_heads * head_dim;
             return Err(ApiError::Internal(format!(
                 "Phi weight loader: graph has {} tensor IDs but split layout \
                  expected {} (hidden={}, kv_hidden={}, intermediate={}, layers={})",
                 weight_tensor_ids.len(),
                 srcs.len(),
-                hidden,
+                metadata.hidden_size,
                 kv_hidden,
-                intermediate,
+                metadata.intermediate_size,
                 metadata.num_layers,
             )));
         }
@@ -1623,14 +1663,14 @@ impl ModelLoader {
 
         for (tensor_id, src) in weight_tensor_ids.iter().zip(srcs.iter()) {
             let (label, bytes): (&str, &[u8]) = match src {
-                Src::Direct(name) => match model_weights.get(name) {
+                PhiSrc::Direct(name) => match model_weights.get(name) {
                     Some(b) => (name.as_str(), b),
                     None => {
                         missing.push(name.clone());
                         continue;
                     }
                 },
-                Src::Slice { fused, offset, len } => match model_weights.get(fused) {
+                PhiSrc::Slice { fused, offset, len } => match model_weights.get(fused) {
                     Some(buf) => {
                         let end = offset.checked_add(*len).ok_or_else(|| {
                             ApiError::Internal(format!(
@@ -2247,5 +2287,110 @@ mod tests {
         assert_eq!(metadata.architecture, ModelArchitecture::Llama);
         assert_eq!(metadata.num_layers, 32);
         assert_eq!(metadata.hidden_size, 4096);
+    }
+
+    /// Pin the Phi-3 fused-weight split arithmetic: the source descriptor
+    /// list `phi_weight_srcs` produces must match the 291 graph tensor IDs
+    /// (`PhiModel::get_weight_tensor_ids`) and the byte offsets must align
+    /// with HF Phi-3's on-disk fused-projection shapes. This is the test that
+    /// the `PHI_ELEM_BYTES = 4` (F32) landmine is documented against — if
+    /// bf16/fp16 weight loading is ever wired, the byte budgets here go
+    /// half-size and the offsets slice past the fused buffer; add a dtype
+    /// assert in `phi_weight_srcs` before changing `PHI_ELEM_BYTES`.
+    #[test]
+    fn test_phi_weight_srcs() {
+        let metadata = ModelMetadata::phi3_mini();
+        // Phi-3-mini-4k-instruct geometry.
+        assert_eq!(metadata.num_layers, 32);
+        assert_eq!(metadata.hidden_size, 3072);
+        assert_eq!(metadata.intermediate_size, 8192);
+        assert_eq!(metadata.num_heads, 32);
+        assert_eq!(metadata.num_kv_heads, 32);
+        let head_dim = metadata.hidden_size / metadata.num_heads; // 96
+        let kv_hidden = metadata.num_kv_heads * head_dim; // 3072 (== hidden, MHA)
+        assert_eq!(head_dim, 96);
+        assert_eq!(kv_hidden, 3072);
+
+        // The split loader assumes 4-byte F32 elements (see PHI_ELEM_BYTES).
+        // Pin it: if this ever changes, the offsets below silently break.
+        assert_eq!(super::PHI_ELEM_BYTES, 4);
+
+        let srcs = super::phi_weight_srcs(&metadata);
+
+        // 1 embed + 32 layers × (ln, q, k, v, o, ln, gate, up, down) + norm + lm_head
+        // = 1 + 32×9 + 2 = 291 — matches the graph's 291 tensor IDs.
+        assert_eq!(srcs.len(), 291, "phi split count must match graph tensor IDs");
+
+        // Bookends.
+        assert_eq!(srcs[0], PhiSrc::Direct("model.embed_tokens.weight".to_string()));
+        assert_eq!(
+            srcs[srcs.len() - 2],
+            PhiSrc::Direct("model.norm.weight".to_string())
+        );
+        assert_eq!(
+            srcs[srcs.len() - 1],
+            PhiSrc::Direct("lm_head.weight".to_string())
+        );
+
+        // Byte budgets for layer 0 (identical for every layer).
+        let q_bytes = metadata.hidden_size * metadata.hidden_size * super::PHI_ELEM_BYTES;
+        let kv_bytes = kv_hidden * metadata.hidden_size * super::PHI_ELEM_BYTES;
+        let gate_bytes = metadata.intermediate_size * metadata.hidden_size * super::PHI_ELEM_BYTES;
+        // Phi-3 is MHA at 32/32, so the Q and K/V projections are the same size.
+        assert_eq!(q_bytes, kv_bytes);
+        assert_eq!(q_bytes, 3072 * 3072 * 4);
+        assert_eq!(gate_bytes, 8192 * 3072 * 4);
+
+        // HF Phi-3 fused shapes the split must consume exactly:
+        //   qkv_proj  [hidden + 2*kv_hidden, hidden] = [9216, 3072]
+        //   gate_up_proj [2*intermediate, hidden]    = [16384, 3072]
+        assert_eq!(q_bytes + 2 * kv_bytes, 9216 * 3072 * 4);
+        assert_eq!(2 * gate_bytes, 16384 * 3072 * 4);
+
+        // Layer 0 starts at index 1 (after the embed) and is 9 entries.
+        let l0 = &srcs[1..10];
+        // [input_layernorm, q, k, v, o_proj, post_attn_layernorm, gate, up, down_proj]
+        assert_eq!(l0[0], PhiSrc::Direct("model.layers.0.input_layernorm.weight".to_string()));
+        assert_eq!(
+            l0[1],
+            PhiSrc::Slice { fused: "model.layers.0.self_attn.qkv_proj.weight".to_string(), offset: 0, len: q_bytes }
+        );
+        assert_eq!(
+            l0[2],
+            PhiSrc::Slice { fused: "model.layers.0.self_attn.qkv_proj.weight".to_string(), offset: q_bytes, len: kv_bytes }
+        );
+        assert_eq!(
+            l0[3],
+            PhiSrc::Slice { fused: "model.layers.0.self_attn.qkv_proj.weight".to_string(), offset: q_bytes + kv_bytes, len: kv_bytes }
+        );
+        assert_eq!(l0[4], PhiSrc::Direct("model.layers.0.self_attn.o_proj.weight".to_string()));
+        assert_eq!(l0[5], PhiSrc::Direct("model.layers.0.post_attention_layernorm.weight".to_string()));
+        assert_eq!(
+            l0[6],
+            PhiSrc::Slice { fused: "model.layers.0.mlp.gate_up_proj.weight".to_string(), offset: 0, len: gate_bytes }
+        );
+        assert_eq!(
+            l0[7],
+            PhiSrc::Slice { fused: "model.layers.0.mlp.gate_up_proj.weight".to_string(), offset: gate_bytes, len: gate_bytes }
+        );
+        assert_eq!(l0[8], PhiSrc::Direct("model.layers.0.mlp.down_proj.weight".to_string()));
+
+        // The qkv slices are contiguous and exactly cover the fused buffer
+        // (no gaps, no overlap) — a precondition for the range check in
+        // `load_phi_weights` to accept the fused tensor.
+        let s = |i: usize| match &l0[i] {
+            PhiSrc::Slice { offset, len, .. } => (*offset, *len),
+            _ => panic!("expected Slice"),
+        };
+        let (o1, n1) = s(1);
+        let (o2, n2) = s(2);
+        let (o3, n3) = s(3);
+        assert_eq!(n1, q_bytes);
+        assert_eq!(o2, o1 + n1);
+        assert_eq!(o3, o2 + n2);
+        assert_eq!(o1 + n1 + n2 + n3, q_bytes + 2 * kv_bytes);
+
+        // Layer 1 must start at index 10 and reference `layers.1.*`.
+        assert_eq!(srcs[10], PhiSrc::Direct("model.layers.1.input_layernorm.weight".to_string()));
     }
 }
