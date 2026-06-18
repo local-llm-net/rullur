@@ -469,3 +469,45 @@ LLaMA), supersedes the overclaim in D012.
 - `681a95d` regression cell (`20260618-<HHMM>-tl-decodebatch-regress`, running)
   — confirm the D011 step 1+2 decode-batching merge doesn't regress batch=1
   LLaMA serving (synthetic 5/5 expected).
+---
+
+## D014 — 2026-06-18 — Decode-batching merge (681a95d) confirmed non-regressing for batch=1; SWA-not-modeled filed as P3
+
+**Context:** The D011 step 1+2 decode-only static-batching merge (`681a95d`) —
+`gpu_max_batch` knob (default 1), KV/batcher gate `.min(gpu_max_batch_eff)`,
+per-request slot reset, `current_request_id` → `active_batch_idx: AtomicUsize`
+— landed with runtime defaults deliberately identical to HEAD at batch=1. It
+needed a regression cell to confirm that intent empirically before building
+batch>1 work (Step 3) on top.
+
+**Decision:** **Keep `681a95d` merged; Step 1+2 is safe.** Run
+`20260618-1833-tl-decodebatch-regress` (TinyLlama-1.1B, 4090, `681a95d`) —
+synthetic **5/5**, TTFT p50 78.5 ms, TPOT p50 7.87 ms, 126.6 tok/s, 13952 input
+tokens — is **identical** to the `d09e520` baseline (`20260618-1318-tl-inputids-
+verify`: synthetic 5/5, TTFT p50 78 ms, TPOT p50 7.5 ms, 13952 input). No
+batch=1 regression. sharegpt 2/6 empty-string/0-input reproduces on **both**
+commits → harness/dataset, not the merge. The ~25 min cell wall is vast.ai
+provisioning/artifact-pull/HF-download overhead (the bench itself ran in ~5.4 s).
+
+**Separate finding filed:** `PHI3_SWA_NOT_MODELED.md` (P3, latent correctness
+for >2048-token contexts, **not** the Phi-3 hang). Code-dive: `MicroOpType::
+FlashAttention` (`micro_op.rs:73-79`) has no `sliding_window` field → SWA is
+unexpressible; the phi decomposer (`phi.rs:131-137`) emits causal-only
+attention and the flattened-GQA kernels walk the full `kv_seq_len` with no
+window clamp. For seq_len ≤ 2048 full-causal ≡ windowed (verify cell safe);
+diverges from HF for 2048 < seq_len ≤ 4096. Out of v1 scope; deferred to E4+
+parity. Also demotes SWA out of the Phi-3 hang suspect list
+(`PHI3_INFERENCE_BROKEN.md` #2 re-ranked: SWA > phi-graph > slow-prefill-timeout
+> head_dim-96 — SWA now moved to its own correctness finding; the live hang
+suspects are phi-graph / slow-prefill / post-bind block, to be pinned by the
+`a2541b0` re-run).
+
+**Follow-up:**
+- `681a95d` regression run file written (`runs/20260618-1833-tl-decodebatch-regress.md`).
+- Decode-batching Step 3 (per-batch `seq_lens` in append/decode CUDA kernels +
+  thread `batch_idx` through `InferenceSession::run`) remains backlog — needs a
+  snapshot build (no local nvcc) and a batch=2..8 verify cell.
+- Phi-3 re-run on `448655e` with the `a2541b0` observability payload
+  (`20260618-1901-phi3-inputids-verify2`, running) — captures the actual
+  load/serve error now that the rullur log is mirrored and `wait_for_server`
+  curl is bounded.
