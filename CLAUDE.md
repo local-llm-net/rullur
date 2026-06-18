@@ -24,16 +24,20 @@ file is the project guide for any agent or subagent working in the repo.
   copied inputs before `prepare_for_prefill` grew the 4-byte decode buffer →
   `Host copy size mismatch: N != 4` for any prefill > 1 token, all
   architectures) is **fixed by `d09e520`** (reorder: `prepare_for_prefill`
-  before `set_input`) and verified on LLaMA. Phi-3 **loads** cleanly
-  (grid-verified, `20260618-1009-phi3-loadverify`) and its inference was blocked
-  by the **same** input_ids bug (now fixed); the head_dim-96 flash "secondary"
-  is **reclassified as NOT a live blocker** (code-dive 2026-06-18: the live
-  `FlashAttention` path uses a runtime-head_dim flattened-GQA kernel that
-  already handles 96; the templated bf16/fp8/v2/fused_rope no-op kernels are
-  dead on the live path — see `docs/findings/PHI3_INFERENCE_BROKEN.md`). A
-  Phi-3 verify cell on `d09e520` is pending to confirm Phi-3 serves end-to-end
-  (potential 2nd verified family). Gemma/Qwen are still blocked at the loader.
-  `docs/CURRENT_STATUS.md` was removed as stale (Jan 2025).
+  before `set_input`) and verified on LLaMA (TinyLlama synthetic 5/5). Phi-3
+  **loads** cleanly (grid-verified, `20260618-1009-phi3-loadverify`) and the
+  input_ids fix lets it get past prefill, **but a Phi-3 verify cell on `d09e520`
+  (`20260618-1348-phi3-inputids-verify`) timed out — Phi-3 still hangs in
+  load/serve**, so a phi-specific serving blocker remains. The head_dim-96
+  flash "secondary" is **UNVERIFIED** (code-dive 2026-06-18: the live
+  `FlashAttention` path *routes* to a runtime-head_dim flattened-GQA kernel
+  with no 64/128 gate — routing, not correctness; whether it's right for
+  head_dim=96 is unconfirmed and the leading suspect; the templated
+  bf16/fp8/v2/fused_rope no-op kernels are dead on the live path — see
+  `docs/findings/PHI3_INFERENCE_BROKEN.md`). The cell's server log was lost
+  (per-engine log uploaded only at cleanup, which never ran; `wait_for_server`
+  curl had no `--max-time`); fixed in `a2541b0`, re-run pending. Gemma/Qwen are
+  still blocked at the loader. `docs/CURRENT_STATUS.md` was removed as stale.
 
 ## Findings must reflect HEAD
 

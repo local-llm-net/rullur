@@ -16,13 +16,19 @@ file.) **Phi-3 load is grid-verified working** by run
 `20260618-1009-phi3-loadverify` (195→291 weights via `947eab1` fused split,
 451-op graph, BF16 KV cache, Cuda backend, startup `fallback_count=0`; D003
 sharded-loader dispatch + D004 phi3 config both confirmed). **Phi-3 inference
-was blocked by the same universal input_ids bug** (now fixed by `d09e520`);
-the head_dim-96 flash "secondary" is reclassified as **NOT a live blocker**
-(code-dive 2026-06-18: the live `FlashAttention` path uses a runtime-head_dim
-flattened-GQA kernel that already handles 96 — see `PHI3_INFERENCE_BROKEN.md`
-#2). A Phi-3 verify cell on `d09e520` is running to confirm Phi-3 serves
-end-to-end — if so, Phi-3 becomes a **second verified family**. **Gemma /
-Qwen still blocked** at the loader (no codepath wired).
+was blocked by the same universal input_ids bug** (now fixed by `d09e520`),
+but a Phi-3 verify cell on `d09e520` (`20260618-1348-phi3-inputids-verify`)
+**timed out** — Phi-3 gets past prefill but then **hangs** in load/serve, so a
+phi-specific serving blocker remains. The head_dim-96 flash "secondary" is
+**UNVERIFIED** (code-dive 2026-06-18: the live `FlashAttention` path *routes*
+to a runtime-head_dim flattened-GQA kernel with no 64/128 gate — but routing is
+not correctness; whether that kernel is right for head_dim=96 is unconfirmed
+and the leading suspect for the hang — see `PHI3_INFERENCE_BROKEN.md` #2/#3).
+The server log was lost (the per-engine log is uploaded only at cleanup, which
+never ran; `wait_for_server`'s curl had no `--max-time`); a re-run with the
+`a2541b0` observability fix will capture the actual error. **Phi-3 is still
+NOT a second verified family.** **Gemma / Qwen still blocked** at the loader
+(no codepath wired).
 
 ## Observed behaviour
 
@@ -60,7 +66,7 @@ The current `scripts/run_state.json` declares 4 rullur cells:
 | Cell                              | Family | Status |
 |-----------------------------------|--------|--------|
 | `tinyllama-1.1b:rullur:4090`      | llama  | ok (verified, real bench JSON in B2) |
-| `phi-3-mini:rullur:4090`          | phi    | load verified (`20260618-1009-phi3-loadverify`); inference blocked by input_ids (fixed `d09e520`, pending Phi-3 verify cell); head_dim-96 reclassified not a live blocker — `PHI3_INFERENCE_BROKEN.md` |
+| `phi-3-mini:rullur:4090`          | phi    | load verified (`20260618-1009-phi3-loadverify`); inference: input_ids fixed `d09e520` but `20260618-1348` cell **timed out (hang)** — phi-specific blocker remains (head_dim-96 kernel unverified) — `PHI3_INFERENCE_BROKEN.md` |
 | `gemma-2-2b:rullur:4090`          | gemma  | blocked (will hit the same error if attempted) |
 | `llama-3.1-8b:rullur:a100`        | llama  | not yet attempted (gated HF model) |
 

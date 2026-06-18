@@ -408,10 +408,64 @@ commits `d09e520`, `681a95d` (merge of `0636d21`+`906775a`).
 
 ---
 
+## D013 — 2026-06-18 — Phi-3 still hangs after input_ids fix; head_dim-96 "not a blocker" retracted to UNVERIFIED; cell observability gap fixed (a2541b0)
+
+**Decision (corrects an overclaim in D012 + fixes a cell-infra blind spot):**
+
+The D012 code-dive concluded "head_dim-96 is NOT a live Phi-3 blocker; input_ids
+is likely the ONLY Phi-3 blocker." The Phi-3 verify cell on `d09e520`
+(`20260618-1348-phi3-inputids-verify`) **disproves the second half**: with the
+input_ids fix applied, Phi-3 gets past the prefill copy (the old `Host copy size
+mismatch: N != 4` is gone) but then **hangs** in load/serve — the cell timed out
+at 25 min with **no marker and an empty results bucket**. So a phi-specific
+serving blocker remains.
+
+1. **head_dim-96 reclassified from "NOT a blocker" → UNVERIFIED.** The
+   code-dive proved only that the live `FlashAttention` path *routes* to a
+   runtime-head_dim flattened-GQA kernel (`attention_helpers.cu`,
+   `lib.rs:1544-1833`) with no 64/128 gate — it did NOT prove that kernel is
+   *correct* for head_dim=96. Routing ≠ correctness. The hang makes head_dim-96
+   kernel correctness (esp. the BF16 decode-cache path) the leading suspect.
+   `PHI3_INFERENCE_BROKEN.md` #2, `RULLUR_LLAMA_ONLY.md`, and `CLAUDE.md` are
+   corrected to "unverified, needs the server log" — the findings-must-reflect-
+   HEAD invariant (no overclaiming a fix that the run contradicts).
+
+2. **Cell observability gap FIXED (`a2541b0`, `scripts/vast_test_payload.sh`).**
+   The Phi-3 failure was undiagnosable because the rullur server log was
+   destroyed with the instance. Root cause: (a) `wait_for_server` polled
+   `curl -s http://localhost:8000/health` with no `--max-time` — a server that
+   binds the port but hangs mid-load blocks curl forever, the poll never
+   advances, `vast_test_payload.sh` never returns, no marker is written; (b)
+   the per-engine rullur log (`${safe_model}_rullur.log`) is uploaded only at
+   cleanup, which never ran. Fixed: `curl --max-time 3` (bounded poll → a hung
+   server still produces a FAIL marker) + `tail -f --pid=$rullur_pid` mirror of
+   the per-engine log into `/var/log/rullur_cell.log` (streamed to B2 every 30s
+   by LOG_SYNC → server log captured within 30s even on hang/crash).
+
+**Why:** D012's "only blocker" claim was stronger than the evidence; the cell
+contradicted it, and the lost-log blind spot hid the real failure. Correcting
+the finding + fixing the infra lets the next cell actually pin the phi blocker.
+
+**Verification:** run `20260618-1348-phi3-inputids-verify` (fail/timeout, $0.141)
+— see `runs/20260618-1348-phi3-inputids-verify.md`. `bash -n
+scripts/vast_test_payload.sh` clean. Re-run with the `a2541b0` payload pending
+(a new src tarball must be built so the cell pulls the fixed script — the cell
+takes `vast_test_payload.sh` from `snapshots-src/`, not the binary).
+
+**Refs:** `docs/findings/PHI3_INFERENCE_BROKEN.md` (#2 unverified, #3 hang
+filed), `docs/findings/RULLUR_LLAMA_ONLY.md`, `CLAUDE.md`, runs
+`20260618-1348-phi3-inputids-verify.md` + `20260618-1318-tl-inputids-verify.md`,
+commits `a2541b0` (observability fix), `d09e520` (input_ids fix, verified
+LLaMA), supersedes the overclaim in D012.
+
+---
+
 ## Pending (append after the relevant cell returns)
 
-- Phi-3 verify cell on `d09e520` (`20260618-<HHMM>-phi3-inputids-verify`,
-  running) — confirm Phi-3 serves end-to-end → 2nd verified family; close
-  `PHI3_INFERENCE_BROKEN.md` fully if 5/5 + fallback_count=0.
-- `681a95d` regression cell (snapshot building) — confirm decode-batching
-  merge doesn't regress batch=1 serving (synthetic 5/5 expected).
+- **Phi-3 re-run on `d09e520` with the `a2541b0` payload** — build a new src
+  tarball (the cell pulls `vast_test_payload.sh` from `snapshots-src/`) and
+  re-run to capture the actual load/serve error from `onstart.log`. Pins the
+  phi-specific blocker (head_dim-96 kernel? phi graph? SWA? BF16 decode?).
+- `681a95d` regression cell (`20260618-<HHMM>-tl-decodebatch-regress`, running)
+  — confirm the D011 step 1+2 decode-batching merge doesn't regress batch=1
+  LLaMA serving (synthetic 5/5 expected).

@@ -2,13 +2,16 @@
 
 ## Status
 
-**Primary bug CLOSED by `d09e520` (verified on LLaMA 2026-06-18); secondary
-RECLASSIFIED as NOT a live blocker (code-dive 2026-06-18).** Phi-3 **load** is
-grid-verified working end-to-end on a 4090 (run `20260618-1009-phi3-loadverify`):
-195 on-disk weights → 291 graph tensors (fused QKV/gate_up split, `947eab1`),
-451-op graph, BF16 KV cache, Cuda backend, startup `fallback_count=0`. Phi-3
-**inference** was broken by the universal input_ids ordering bug (#1, now
-fixed); the head_dim-96 flash no-op (#2) is reclassified below.
+**Primary bug CLOSED by `d09e520` (verified on LLaMA 2026-06-18). Phi-3 still
+does NOT serve — a phi-specific hang remains (Open, unverified).** Phi-3
+**load** is grid-verified working end-to-end on a 4090 (run
+`20260618-1009-phi3-loadverify`): 195 on-disk weights → 291 graph tensors
+(fused QKV/gate_up split, `947eab1`), 451-op graph, BF16 KV cache, Cuda
+backend, startup `fallback_count=0`. Phi-3 **inference** was blocked by the
+universal input_ids ordering bug (#1, now fixed on LLaMA), but a Phi-3 verify
+cell on `d09e520` (run `20260618-1348-phi3-inputids-verify`) **timed out** —
+Phi-3 gets past the prefill copy (the old `Host copy size mismatch` is gone)
+and then hangs in load/serve. So input_ids is **not** the only Phi-3 blocker.
 
 1. **`Host copy size mismatch for BufferId(N): N != 4` at `set_input_ids`
    (PRIMARY) — UNIVERSAL ordering bug — Closed by `d09e520`.** NOT
@@ -28,33 +31,35 @@ fixed); the head_dim-96 flash no-op (#2) is reclassified below.
    4090, capture OFF, snapshot `d09e520`): synthetic 5/5, 13952 real input
    tokens, TTFT p50 78 ms, TPOT p50 7.5 ms, zero errors — multi-token prefill
    + decode serve correctly on HEAD. The `N != 4` class is closed for
-   LLaMA-family. **Phi-3-specific confirmation pending** the Phi-3 verify cell
-   on `d09e520` (run `20260618-<HHMM>-phi3-inputids-verify`).
-2. **head_dim-96 flash-attention silent no-op — RECLASSIFIED: NOT a live
-   Phi-3 blocker (code-dive 2026-06-18).** The original claim (466,080
-   `FlashAttention` fallbacks from a head_dim-96 template no-op) is
-   inconsistent with the live dispatch. The live `MicroOpType::FlashAttention`
-   path (`rullur-cuda/src/lib.rs:656-672` → `execute_flash_attention_native`
-   @ `lib.rs:1544-1833`) routes to `attention_helpers.cu` flattened-GQA
-   kernels (`launch_flattened_attention_gqa_fp32` / `_decode_gqa_fp32` /
-   `_decode_gqa_bf16_cache`) that take `head_dim` as a **runtime int with no
-   64/128 restriction and no silent no-op** — head_dim=96 already works. The
-   templated `bf16`/`fp8`/`v2`/`fused_rope` kernels with the
-   `else { fprintf(...); }` no-op are **dead on the live path** (no decomposer
-   emits `Bf16FlashAttention`/`Fp8FlashAttention`; `FlashAttentionV2` is only
-   called from tests). Moreover the `FlashAttention` arm is `.map(|_| true)`
-   and `execute_micro_op` (`lib.rs:3516-3528`) only records a fallback on
-   `Ok(false)` — so the `FlashAttention` counter **cannot** increment under
-   current dispatch (Ok(true) or Err, never Ok(false); no internal
-   `record_fallback`). The 466,080 figure is a counter artifact of the
-   error-flood state (the run itself concedes "GPU idle… counter increments
-   only, not real compute"), not a real head_dim no-op. **So #1 is likely the
-   ONLY Phi-3 blocker.** The dead templated kernels are still a latent footgun
-   for when those op types get wired up — hardening (Rust-side head_dim
-   whitelists at `lib.rs:3168`/`:3287`/`:1836`, + delete stale
-   `flash_attention.rs`) tracked as task #14 (P2 cleanup, not a blocker). The
-   Phi-3 verify cell will confirm definitively: if Phi-3 serves with
-   fallback_count=0, the reclassification holds.
+   LLaMA-family. For Phi-3, the fix lets prefill get past the copy, but a
+    phi-specific hang remains (see #3).
+2. **head_dim-96 flash-attention — UNVERIFIED, possibly still live (was
+   overclaimed "not a blocker").** The 2026-06-18 code-dive established only
+   that the live `MicroOpType::FlashAttention` path **routes** to
+   `attention_helpers.cu` flattened-GQA kernels
+   (`launch_flattened_attention_gqa_fp32` / `_decode_gqa_fp32` /
+   `_decode_gqa_bf16_cache`, `lib.rs:656-672` → `1544-1833`) which take
+   `head_dim` as a **runtime int with no 64/128 gate** — it did NOT establish
+   that those kernels are **correct** for head_dim=96. The templated
+   `bf16`/`fp8`/`v2`/`fused_rope` kernels with the silent `else { fprintf }`
+   no-op are dead on the live path (no decomposer emits those op types), and
+   the `FlashAttention` counter cannot increment under current dispatch (the
+   arm is `.map(|_| true)`; `execute_micro_op` records fallback only on
+   `Ok(false)`; no internal `record_fallback`) — so the 466,080 figure from
+   run `20260618-1009` is a counter artifact, not a real no-op. **But the
+   `20260618-1348` cell hung**, so the flattened kernel's behavior at
+   head_dim=96 (hang? wrong output? deadlock in the BF16 decode-cache path?)
+   is unverified and the leading suspect for the remaining Phi-3 blocker.
+3. **Phi-3 load/serve HANG (Open, unverified — server log lost).** Run
+   `20260618-1348-phi3-inputids-verify` (snapshot `d09e520`) timed out at 25
+   min with no marker and an empty results bucket. The rullur server log was
+   destroyed with the instance (the per-engine log is uploaded only at
+   cleanup, which never ran; `wait_for_server`'s curl had no `--max-time`, so
+   a server that binds-but-hangs blocked the poll forever). The hang is
+   somewhere after the config is written — load or first request. A re-run
+   with the `a2541b0` payload (bounded curl + log mirror) will capture the
+   actual error. Suspects: head_dim-96 kernel correctness (#2), the phi graph,
+   sliding-window attention (phi-3 uses SWA), or the BF16 decode-cache path.
 
 ## Evidence — run `20260618-1009-phi3-loadverify` (4090, sm_89, capture OFF, snapshot `331529e`)
 
@@ -130,19 +135,25 @@ BufferId(127)`.
    pending the Phi-3 verify cell.
    Optional hardening (defense-in-depth, not done): make `copy_host_into_buffer`
    (`lib.rs:2969-2988`) auto-resize when `data.len() > record.shape.size_bytes()`.
-2. **head_dim-96 flash support — RECLASSIFIED: not a live blocker (see Status
-   #2).** The dead templated kernels (`bf16`/`fp8`/`v2`/`fused_rope`) still
-   carry the silent `else { fprintf }` no-op and are a latent footgun for when
-   those op types get wired up. P2 hardening tracked as task #14: Rust-side
-   head_dim whitelists at the dead dispatch sites (`lib.rs:3168` BF16,
-   `lib.rs:3287` FP8, `lib.rs:1836` PagedAttentionV2) so a future wiring fails
-   loudly, + delete the stale `crates/rullur-cuda/src/flash_attention.rs`.
-   Real head_dim-96 template arms are only needed once a decomposer actually
-   emits those op types for a head_dim-96 model (deferred — dead code today).
+2. **head_dim-96 flash support — UNVERIFIED (see Status #2).** The code-dive
+   proved the live path routes to a runtime-head_dim flattened-GQA kernel (no
+   64/128 gate); it did NOT prove that kernel is correct for head_dim=96. The
+   `20260618-1348` Phi-3 cell hung, so head_dim-96 kernel correctness (hang?
+   wrong output?) is the leading suspect for the remaining Phi-3 blocker and
+   MUST be confirmed by the re-run with the `a2541b0` payload. The dead
+   templated kernels (`bf16`/`fp8`/`v2`/`fused_rope`) still carry the silent
+   `else { fprintf }` no-op and are a latent footgun for when those op types
+   get wired up. P2 hardening tracked as task #14: Rust-side head_dim
+   whitelists at the dead dispatch sites (`lib.rs:3168` BF16, `lib.rs:3287`
+   FP8, `lib.rs:1836` PagedAttentionV2) so a future wiring fails loudly, +
+   delete the stale `crates/rullur-cuda/src/flash_attention.rs`. Real
+   head_dim-96 template arms are only needed once a decomposer actually emits
+   those op types for a head_dim-96 model (deferred — dead code today).
 
-#1 was the gate to Phi-3 (and LLaMA) serving — now closed. #2 is no longer
-considered a live gate (the live flattened-GQA kernel handles head_dim=96 at
-runtime); it is a latent footgun on dead kernels, hardened as P2 cleanup.
+#1 was the gate to Phi-3 (and LLaMA) serving — closed on LLaMA, and for Phi-3
+it unblocked prefill but exposed a further phi-specific hang (#3). #2 is
+unverified, not dismissed — head_dim-96 kernel correctness is the leading
+suspect for #3 and will be pinned by the re-run with the observability fix.
 
 ## Commits
 
