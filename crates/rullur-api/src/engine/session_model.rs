@@ -617,7 +617,25 @@ impl ServableModel for SessionBackedModel {
             backend.begin_forward_pass()?;
         }
 
-        // Set input token IDs
+        // Grow the per-activation device buffers to the prefill length BEFORE
+        // the host->device copy below. The input_ids / position_ids buffers
+        // are allocated at the decode shape [1, 1] = 4 bytes; `prepare_for_prefill`
+        // grows them to [1, seq_len]. The copy uses a strict size-equality
+        // check, so copying a multi-token prefill into the 4-byte decode
+        // buffer fails with `Host copy size mismatch for BufferId(N): M != 4`
+        // (reproduced for Phi-3 AND, on capture-on, TinyLlama — see
+        // PHI3_INFERENCE_BROKEN.md / KV_CACHE_AND_GRAPH_CAPTURE.md). The
+        // embeddings path (tokenization.rs) already resizes before copying;
+        // this mirrors that order. Decode (seq_len == 1) needs no resize.
+        let prefill_snapshot = if is_prefill {
+            Some(self.session.prepare_for_prefill(seq_len).map_err(|e| {
+                rullur_core::RullurError::Backend(format!("prepare_for_prefill failed: {}", e))
+            })?)
+        } else {
+            None
+        };
+
+        // Set input token IDs (now into the correctly-sized buffer).
         let input_bytes: Vec<u8> = input_ids.iter().flat_map(|&id| id.to_le_bytes()).collect();
         self.session.set_input(0, &input_bytes).map_err(|e| {
             rullur_core::RullurError::Backend(format!("Failed to set input_ids: {}", e))
@@ -633,9 +651,8 @@ impl ServableModel for SessionBackedModel {
 
         if is_prefill {
             // ===== BATCHED PREFILL: Process all prompt tokens =====
-            let snapshot = self.session.prepare_for_prefill(seq_len).map_err(|e| {
-                rullur_core::RullurError::Backend(format!("prepare_for_prefill failed: {}", e))
-            })?;
+            let snapshot = prefill_snapshot
+                .expect("prefill_snapshot is Some iff is_prefill");
 
             self.session.run().map_err(|e| {
                 rullur_core::RullurError::Backend(format!("Prefill run failed: {}", e))

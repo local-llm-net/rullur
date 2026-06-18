@@ -2,35 +2,42 @@
 
 ## Status
 
-**Open.** Phi-3 **load** is grid-verified working end-to-end on a 4090 (run
+**Primary bug FIXED (pending GPU verify); secondary still Open.** Phi-3
+**load** is grid-verified working end-to-end on a 4090 (run
 `20260618-1009-phi3-loadverify`): 195 on-disk weights → 291 graph tensors
 (fused QKV/gate_up split, `947eab1`), 451-op graph, BF16 KV cache, Cuda
-backend, startup `fallback_count=0`. But Phi-3 **inference is completely
-broken** — every bench request dies before any GPU compute. Phi-3 is **not**
-a second end-to-end-verified family; LLaMA-family remains the only serving
-slice (see `RULLUR_LLAMA_ONLY.md`).
+backend, startup `fallback_count=0`. But Phi-3 **inference is broken** by two
+distinct bugs, in order of severity:
 
-Two distinct bugs are exposed, in order of severity:
-
-1. **`Host copy size mismatch for BufferId(127): N != 4` at `set_input_ids`
-   (PRIMARY blocker).** The `input_ids` device buffer is statically sized for
-   1 token (4 bytes) and is not resized for variable-length prefill. The very
-   first step of every request — host→device copy of the prompt — fails:
-   `148 != 4` (37-token prompt), `12 != 4` (3-token prompt). This is the same
-   *bug class* as the CUDA-graph capture break (`KV_CACHE_AND_GRAPH_CAPTURE.md`),
-   but it reproduces here with **capture OFF** (`RULLUR_DISABLE_CUDA_GRAPH=1`).
-   It does **not** hit LLaMA-family (TinyLlama/SmolLM2 serve fine capture-off),
-   so the trigger is phi-specific (head_dim 96? graph construction? buffer
-   sizing keyed on something phi differs on) — needs a code-dive, not yet
-   root-caused.
-2. **head_dim-96 flash-attention silent no-op (LATENT — would block even
-   after #1).** Phi-3 has head_dim = 3072/32 = **96**. The flash-attention
-   kernels template only head_dim 64/128 with a silent `else { fprintf(...); }`
-   no-op (void launchers). Post-bench `fallback_count` jumped 0 → **466,080**,
-   all `{"FlashAttention": 466080}`, and the decode loop floods
-   `Failed to reshape output: ShapeError/IncompatibleShape`. Even with the
-   input_ids bug fixed, flash attention would silently no-op for head_dim 96
-   → garbage.
+1. **`Host copy size mismatch for BufferId(N): N != 4` at `set_input_ids`
+   (PRIMARY) — UNIVERSAL ordering bug, fix applied, pending verify.** NOT
+   phi-specific. `SessionBackedModel::forward` called `set_input(0, ...)`
+   (the host→device copy) **before** `prepare_for_prefill(seq_len)` (the
+   resize). The `input_ids` device buffer is allocated at the decode shape
+   `[1,1] U32` = **4 bytes for every model** (LLaMA `model_loader.rs:865` and
+   Phi `:940` are identical), so ANY prefill chunk > 1 token copies
+   `seq_len*4` bytes into a 4-byte buffer and is rejected by the strict
+   size-equality check in `copy_host_into_buffer` (`rullur-cuda/src/lib.rs:2969-2988`).
+   Decode (seq_len=1) works because 4==4 — which is why only the first
+   (prefill) step died. The earlier "does NOT hit LLaMA-family" claim was
+   wrong: the documented LLaMA success is from binary `0c574cc` (2026-06-12);
+   current HEAD was unverified, and the code-dive found **no** immunity path
+   — LLaMA prefill is almost certainly broken on HEAD too (H1). Same root as
+   the CUDA-graph capture bug class (`KV_CACHE_AND_GRAPH_CAPTURE.md`). **Fix
+   applied in this change:** reorder `forward()` to call
+   `prepare_for_prefill(seq_len)` before `set_input`, mirroring the
+   already-correct embeddings path (`tokenization.rs:96-104`). `cargo check
+   -p rullur-api` clean. **Pending a TinyLlama capture-off verify cell** to
+   confirm the fix and disambiguate H1 vs H2.
+2. **head_dim-96 flash-attention silent no-op (LATENT, phi-specific, Open).**
+   Phi-3 has head_dim = 3072/32 = **96**. The flash-attention kernels template
+   only head_dim 64/128 with a silent `else { fprintf(...); }` no-op (void
+   launchers). Post-bench `fallback_count` jumped 0 → **466,080**, all
+   `{"FlashAttention": 466080}`, and the decode loop floods
+   `Failed to reshape output: ShapeError/IncompatibleShape`. This is the
+   phi-specific bug; it would surface after #1 is fixed. Fix = add a
+   head_dim-96 template to the flash kernels, or (minimal) convert the
+   silent `else` to a loud `return cudaError` + Rust-side head_dim pre-check.
 
 ## Evidence — run `20260618-1009-phi3-loadverify` (4090, sm_89, capture OFF, snapshot `331529e`)
 
@@ -92,15 +99,20 @@ BufferId(127)`.
 
 ## What's expected to ship the fix
 
-1. **input_ids buffer resize (primary).** Find where the `input_ids` device
-   buffer is allocated (static 1-token / 4-byte size) and why it resizes for
-   LLaMA-family but not Phi-3. Likely in `crates/rullur-api/src/engine/`
-   (buffer management / `set_input_ids`) or a phi-specific graph-construction
-   quirk. The fix should resize the host→device copy target to the actual
-   prefill length (the same shape the CUDA-graph capture bug needs — a
-   static-shape buffer-resize path). Investigate why LLaMA-family is immune.
-2. **head_dim-96 flash support (latent).** Add a head_dim-96 template to the
-   flash-attention kernels (or at minimum convert the silent `fprintf`-and-
+1. **input_ids buffer resize (primary) — FIX APPLIED (this change).** Root cause:
+   a call-ordering bug in `SessionBackedModel::forward`
+   (`crates/rullur-api/src/engine/session_model.rs`): `set_input(0, ...)` ran
+   before `prepare_for_prefill(seq_len)`, so the host→device copy hit the
+   4-byte decode-shaped `input_ids` buffer before it was grown to `[1, seq_len]`.
+   Fix: call `prepare_for_prefill(seq_len)` first (only when `is_prefill`),
+   then `set_input(0)` and `set_input(1)` — mirroring the correct order
+   already in `tokenization.rs:96-104`. This closes the `N != 4` class for
+   **all** architectures (Phi-3 AND LLaMA AND the CUDA-graph capture bug,
+   which is the same static-1-token `input_ids` root). Pending GPU verify.
+   Optional hardening (defense-in-depth): make `copy_host_into_buffer`
+   (`lib.rs:2969-2988`) auto-resize when `data.len() > record.shape.size_bytes()`.
+2. **head_dim-96 flash support (latent, Open).** Add a head_dim-96 template to
+   the flash-attention kernels (or at minimum convert the silent `fprintf`-and
    -continue `else` to a loud `return cudaError` so an unsupported head_dim
    fails loudly instead of silently producing garbage). The latter is the
    `fprintf`→`cudaError` P2 item (`fp8_flash_attention.cu:159`,
@@ -109,7 +121,8 @@ BufferId(127)`.
    proper fix. Either way, the Rust wrappers should pre-check head_dim
    before dispatching to a void launcher.
 
-Both must be fixed before Phi-3 can serve. The input_ids bug is the gate.
+#1 is the gate to Phi-3 (and LLaMA) serving; #2 is the gate to Phi-3 serving
+*correctly* once #1 lands.
 
 ## Commits
 

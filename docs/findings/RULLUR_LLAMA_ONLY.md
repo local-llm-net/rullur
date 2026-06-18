@@ -2,16 +2,23 @@
 
 ## Status
 
-**LLaMA-family is the only end-to-end serving slice** — fully supported and
-grid-verified (TinyLlama-1.1B, SmolLM2-1.7B, capture-off). **Phi-3 load is
-now grid-verified working** by run `20260618-1009-phi3-loadverify` (195→291
-weights via `947eab1` fused split, 451-op graph, BF16 KV cache, Cuda backend,
-startup `fallback_count=0`; D003 sharded-loader dispatch + D004 phi3 config
-both confirmed). **But Phi-3 inference is broken** — every request dies at
-`set input_ids` before GPU compute, and head_dim-96 flash-attention silently
-no-ops. See `PHI3_INFERENCE_BROKEN.md` (Open). So Phi-3 is **not** a second
-verified family; it loads but does not serve. **Gemma / Qwen still blocked**
-at the loader (no codepath wired).
+**LLaMA-family was the only end-to-end serving slice** — grid-verified on
+binary `0c574cc` (2026-06-12): TinyLlama-1.1B, SmolLM2-1.7B, capture-off.
+**Current HEAD is UNVERIFIED and likely also broken**: the input_ids
+prefill ordering bug (`PHI3_INFERENCE_BROKEN.md` #1) is universal —
+`SessionBackedModel::forward` copied inputs into the 4-byte decode-shaped
+buffer before `prepare_for_prefill` grew it, so any prefill > 1 token fails
+with `Host copy size mismatch: N != 4` for every architecture, LLaMA
+included. A fix is applied (reorder) pending a TinyLlama re-verify cell to
+re-ground LLaMA status on HEAD. **Phi-3 load is grid-verified working** by
+run `20260618-1009-phi3-loadverify` (195→291 weights via `947eab1` fused
+split, 451-op graph, BF16 KV cache, Cuda backend, startup `fallback_count=0`;
+D003 sharded-loader dispatch + D004 phi3 config both confirmed). **But Phi-3
+inference is broken** — the universal input_ids bug (fix applied, pending
+verify) PLUS the phi-specific head_dim-96 flash no-op (Open). See
+`PHI3_INFERENCE_BROKEN.md`. So Phi-3 is **not** a second verified family; it
+loads but does not yet serve. **Gemma / Qwen still blocked** at the loader
+(no codepath wired).
 
 ## Observed behaviour
 

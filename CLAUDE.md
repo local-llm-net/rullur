@@ -17,11 +17,17 @@ file is the project guide for any agent or subagent working in the repo.
   `docs/roadmap/ROADMAP.md`, `docs/roadmap/ROADMAP_INTEGRATED.md`,
   `docs/roadmap/PHASE_1_2_COMPLETE.md`. The "32 architectures,
   Production Ready, 287+ tests" framing overstates reality. Only **LLaMA-family**
-  is verified end-to-end on CUDA today (TinyLlama-1.1B, SmolLM2-1.7B on 4090);
-  Phi-3 **loads** cleanly (grid-verified, `20260618-1009-phi3-loadverify`) but
-  **inference is broken** — `set input_ids` buffer-resize + head_dim-96 flash
-  no-op (see `docs/findings/PHI3_INFERENCE_BROKEN.md`); Gemma/Qwen are still
-  blocked at the loader. `docs/CURRENT_STATUS.md` was removed as stale (Jan 2025).
+  is verified end-to-end on CUDA today (TinyLlama-1.1B, SmolLM2-1.7B on 4090,
+  per binary `0c574cc` 2026-06-12); **HEAD is unverified** — a universal
+  input_ids prefill ordering bug (`SessionBackedModel::forward` copied inputs
+  before `prepare_for_prefill` grew the 4-byte decode buffer → `Host copy size
+  mismatch: N != 4` for any prefill > 1 token, all architectures) likely breaks
+  LLaMA serving too; a reorder fix is applied pending a re-verify cell. Phi-3
+  **loads** cleanly (grid-verified, `20260618-1009-phi3-loadverify`) but
+  **inference is broken** — the same input_ids bug (fix applied, pending
+  verify) plus the phi-specific head_dim-96 flash no-op (Open; see
+  `docs/findings/PHI3_INFERENCE_BROKEN.md`); Gemma/Qwen are still blocked at
+  the loader. `docs/CURRENT_STATUS.md` was removed as stale (Jan 2025).
 
 ## Findings must reflect HEAD
 
