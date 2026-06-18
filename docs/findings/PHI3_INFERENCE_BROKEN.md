@@ -50,6 +50,23 @@ and then hangs in load/serve. So input_ids is **not** the only Phi-3 blocker.
    `20260618-1348` cell hung**, so the flattened kernel's behavior at
    head_dim=96 (hang? wrong output? deadlock in the BF16 decode-cache path?)
    is unverified and the leading suspect for the remaining Phi-3 blocker.
+   **Code-level refinement (2026-06-18, `attention_helpers.cu` read):** the
+   flattened-GQA kernels are **head_dim-agnostic** — every inner loop is
+   `for (int d = 0; d < head_dim; d++)` (lines 76/98/116/290/311/329/388/409/427)
+   with `head_dim` a runtime int and no shared-memory tile sized to a fixed
+   head_dim. So an *arithmetic* head_dim=96 bug is **unlikely**. Two structural
+   facts re-rank the hang suspects: (a) the launchers use `dim3 block(1)` (lines
+   459/528/576) — one thread per `(q_pos, q_head, batch)` block, serial over
+   `kv_seq_len × head_dim` ×3 passes; correct but **very slow** for long prefills,
+   enough to blow per-request timeouts and masquerade as a hang; (b)
+   `CUDA_CHECK` calls `exit(EXIT_FAILURE)` (line 29), so a launch *failure*
+   crashes (observable), it does not hang — a true hang is a Rust-side block,
+   not a kernel fault. **Re-ranked suspects:** SWA (phi-3 sliding-window
+   attention — these kernels walk the *full* `kv_seq_len` with no window clamp,
+   so a phi graph that emits SWA may pass a windowed mask the kernel ignores or
+   a `kv_seq_len` that grows unbounded) > phi graph / executor block >
+   slow-prefill-timeout > head_dim-96 kernel arithmetic (now least likely).
+   The `a2541b0` re-run captures the actual error and settles this.
 3. **Phi-3 load/serve HANG (Open, unverified — server log lost).** Run
    `20260618-1348-phi3-inputids-verify` (snapshot `d09e520`) timed out at 25
    min with no marker and an empty results bucket. The rullur server log was
