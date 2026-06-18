@@ -41,10 +41,13 @@ file is the project guide for any agent or subagent working in the repo.
   with reshape errors but lost its log on TaskStop-before-cleanup. The
   head_dim-96 flash kernel ran the full Phi-3 bench without crashing (no-crash
   confirmed), but **correctness vs HF logits is still unverified** (#2,
-  demoted). A separate P2 finding — `KV_CACHE_OUT_OF_SLOTS_LOG_FLOOD.md` —
-  captures a 197 MB / 682 K ERROR-line log flood from the batch=1 KV cache
-  rejecting concurrent bench requests every step (non-fatal, pre-existing,
-  orthogonal to the vocab fix). Gemma/Qwen are still blocked at the loader.
+  demoted). The `KV_CACHE_OUT_OF_SLOTS_LOG_FLOOD.md` finding — a 197 MB /
+  682 K ERROR-line log flood from the batch=1 KV cache over-scheduling
+  concurrent bench requests every step (root cause: `ChunkedPrefillScheduler`
+  had no request-count cap; non-fatal, pre-existing, orthogonal to the vocab
+  fix) — is **Closed by `3beec3f`**, verified GPU (run
+  `20260618-2345-tl-slotsfix-verify`: flood 682K→0, synthetic 5/5 + sharegpt
+  6/6). Gemma/Qwen are still blocked at the loader.
   `docs/CURRENT_STATUS.md` was removed as stale.
 
 ## Findings must reflect HEAD
@@ -114,7 +117,13 @@ hand-edit it. The frontmatter schema is defined in `_TEMPLATE.md`.
   `ChunkedPrefillScheduler`. **Fixed by `3beec3f`** — `ChunkConfig.max_batch_size`
   is threaded into `ChunkedPrefillScheduler` and `schedule()` breaks when
   `batch.len() >= max_batch_size`, so under `gpu_max_batch=1` the batch holds
-  one request and the "out of slots" error cannot fire. GPU verify pending.
+  one request and the "out of slots" error cannot fire. **Verified GPU** (run
+  `20260618-2345-tl-slotsfix-verify`, TinyLlama, `85e5d2e`/`3beec3f`):
+  `grep -c "out of slots"` 682,541→0; onstart.log 197 MB/682K lines→45 KB/492
+  lines; synthetic 5/5 + sharegpt 6/6, 0 errors (the cap also cleared the
+  sharegpt empty-string issue). The same verify run surfaced a new P3 —
+  `CHUNKED_COMPLETE_HITS_UNDRIVEN_BATCHER.md` (19 one-shot `RequestId(N) not
+  found` ERROR lines, pre-existing teardown noise the flood had buried).
   See `docs/findings/KV_CACHE_OUT_OF_SLOTS_LOG_FLOOD.md`.
 - **CUDA graph capture** ships **OFF by default** — the bare-default
   `auto_on` gate in `crates/rullur-api/src/engine/construction.rs` is a

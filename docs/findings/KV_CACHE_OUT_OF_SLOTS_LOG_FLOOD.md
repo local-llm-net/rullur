@@ -2,10 +2,11 @@
 
 ## Status
 
-**Fixed by `3beec3f` (pending GPU verify; no correctness impact).** Filed
-from run `20260618-2100-phi3-vocabfix-verify` (Phi-3, `bfb0555`, 4090). The
-first framing — "logging hygiene + possible perf" — was **wrong**: this was
-never just noisy logging, it was a real **scheduler over-scheduling bug**.
+**Closed by `3beec3f` (verified GPU 2026-06-18, run
+`20260618-2345-tl-slotsfix-verify`).** Filed from run
+`20260618-2100-phi3-vocabfix-verify` (Phi-3, `bfb0555`, 4090). The first
+framing — "logging hygiene + possible perf" — was **wrong**: this was never
+just noisy logging, it was a real **scheduler over-scheduling bug**.
 `ChunkedPrefillScheduler` (the hot path when `chunk_size > 0`, which is the
 default — `construction.rs` sets `chunk_size: 512`) had **no request-count
 cap**, only the `max_batch_tokens` token budget. So under the default
@@ -22,15 +23,17 @@ batch now holds one request, matching the 1-slot cache, so the "out of
 slots" error cannot fire — the flood dies at the source (not throttled or
 downgraded). Orthogonal to the Phi-3 vocab fix (`PHI3_INFERENCE_BROKEN.md`
 #4, Closed by `bfb0555`) — KV-slot scheduling, unchanged by `bfb0555`, and
-pre-existing. It only became visible once Phi-3 actually served (pre-fix it
-died at the reshape before any decode could flood). Almost certainly present
-on LLaMA verify runs too (same batch=1 + concurrent-bench pattern; the
-scheduler is architecture-independent) — the GPU verify cell will confirm the
-log shrinks on both.
+pre-existing.
 
-**Pending:** a Phi-3 / TinyLlama verify cell on the `3beec3f` snapshot
-confirming `grep -c "out of slots" onstart.log` drops from 682,541 to ~0 and
-generation is still correct (synthetic 5/5).
+**Verified GPU:** `grep -c "out of slots" onstart.log` = **0** (was 682,541);
+onstart.log = **45 KB / 492 lines** (was 197 MB / 682,541 lines, ~1400×
+smaller); synthetic **5/5, 0 errors** (13952 input + 567 output tokens, TTFT
+85 ms, TPOT 7.8 ms); sharegpt **6/6, 0 errors** — the cap also cleared the
+sharegpt empty-string issue (the over-scheduling had been starving a
+request's decode, producing empty output). A new P3 finding
+(`CHUNKED_COMPLETE_HITS_UNDRIVEN_BATCHER.md`) was surfaced by the same run:
+19 one-shot `RequestId(N) not found` ERROR lines (pre-existing teardown
+noise, previously buried under the flood).
 
 ## Symptom
 
@@ -162,8 +165,13 @@ cargo test --package rullur-executor --lib chunked::tests::test_schedule_caps_ba
   (`ChunkConfig.max_batch_size`, `ChunkedBatch::len`, `schedule()` guards),
   `crates/rullur-executor/src/serving_engine/mod.rs` (thread `config.max_batch_size`
   into `ChunkConfig`). Local: `cargo build` + `cargo test` + `cargo clippy` clean;
-  regression test green. GPU verify pending.
+  regression test green.
+* **Verified GPU** by run `20260618-2345-tl-slotsfix-verify` (TinyLlama,
+  `85e5d2e`/`3beec3f`, 4090): `grep -c "out of slots"` 682,541→0; onstart.log
+  197 MB/682K lines→45 KB/492 lines; synthetic 5/5 + sharegpt 6/6, 0 errors.
 * Related: `PHI3_INFERENCE_BROKEN.md` (#4 Closed by `bfb0555`; orthogonal),
   `PAGED_KV_EXECUTION_DISCONNECT.md` (D011 batch=1 + step 3 pending — the cap
   here is the scheduler-side half of "don't schedule >1 request into a 1-slot
-  cache"; the kernel-side half, per-batch `seq_lens`, remains step 3).
+  cache"; the kernel-side half, per-batch `seq_lens`, remains step 3),
+  `CHUNKED_COMPLETE_HITS_UNDRIVEN_BATCHER.md` (P3, surfaced by the same
+  verify run — pre-existing teardown noise the flood had buried).
