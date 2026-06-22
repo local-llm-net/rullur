@@ -335,10 +335,19 @@ run_grid() {
             emit_event "engine" "begin" "engine=rullur" "model=${model}"
             kill_server 8000
             local rullur_config="/tmp/rullur_${safe_model}.toml"
-            python ./scripts/generate_model_config.py \
-                --model-path "${MODELS_DIR}/${model}" \
-                --backend cuda --port 8000 \
-                --output "${rullur_config}"
+            # Batched-decode experiment override (D011 step 3): when
+            # RULLUR_GPU_MAX_BATCH>1, raise both max_batch_size and
+            # gpu_max_batch so the scheduler clamp (min(max_batch_size,
+            # gpu_max_batch)) and the KV-cache slot budget both admit batch>1.
+            # Default (unset/0) -> generate_model_config omits gpu_max_batch
+            # and keeps max_batch_size=1 (the verified single-request path).
+            local gmab="${RULLUR_GPU_MAX_BATCH:-0}"
+            local gen_args=(--model-path "${MODELS_DIR}/${model}" \
+                --backend cuda --port 8000 --output "${rullur_config}")
+            if [[ "${gmab}" -gt 1 ]]; then
+                gen_args+=(--max-batch-size "${gmab}" --gpu-max-batch "${gmab}")
+            fi
+            python ./scripts/generate_model_config.py "${gen_args[@]}"
             RULLUR_NVTX=1 RULLUR_LOG=debug RULLUR_LOG_FORMAT=json \
                 ./rullur serve --config "${rullur_config}" \
                 > "${LOG_DIR}/${safe_model}_rullur.log" 2>&1 &

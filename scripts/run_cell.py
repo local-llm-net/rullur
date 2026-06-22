@@ -156,7 +156,8 @@ def find_gpu_offer(tier: str, max_dph: float,
 
 
 def create_instance(offer: dict, label: str, onstart_b64: str,
-                    enable_cuda_graph: bool = False) -> int | None:
+                    enable_cuda_graph: bool = False,
+                    gpu_max_batch: int = 0) -> int | None:
     # CUDA graph capture default: OFF. The runtime classifier in rullur-cuda
     # defaults to "cuda-ada" (sm_version=89) when RULLUR_CUDA_ARCH/CUDA_ARCH
     # are unset, which turns capture on even on Ampere where the captured
@@ -172,6 +173,13 @@ def create_instance(offer: dict, label: str, onstart_b64: str,
         env["RULLUR_FORCE_CUDA_GRAPH"] = "1"
     else:
         env["RULLUR_DISABLE_CUDA_GRAPH"] = "1"
+    # Batched-decode experiment override (D011 step 3): raise the GPU KV-cache
+    # slot budget + scheduler clamp so the cell exercises batch>1 decode. The
+    # onstart payload reads RULLUR_GPU_MAX_BATCH and threads it into
+    # generate_model_config.py (both max_batch_size and gpu_max_batch). 0/unset
+    # = the verified single-request path.
+    if gpu_max_batch and gpu_max_batch > 1:
+        env["RULLUR_GPU_MAX_BATCH"] = str(gpu_max_batch)
     payload = {
         "client_id": "me",
         "image": "pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel",
@@ -240,12 +248,17 @@ def append_ledger(iid: int, cost: float, run_id: str, cell_id: str) -> None:
 
 def build_onstart(*, run_id: str, cell_id: str, hf_name: str, gpu_tier: str,
                   engines: str, marker_key: str,
-                  enable_cuda_graph: bool = False) -> str:
+                  enable_cuda_graph: bool = False,
+                  gpu_max_batch: int = 0) -> str:
     cuda_graph_env = (
         'RULLUR_FORCE_CUDA_GRAPH="1"'
         if enable_cuda_graph
         else 'RULLUR_DISABLE_CUDA_GRAPH="1"'
     )
+    # Exported into the payload env so vast_test_payload.sh threads it into
+    # generate_model_config.py (D011 step 3 batched-decode override). 0 = the
+    # verified single-request path (generate_model_config omits gpu_max_batch).
+    gpu_max_batch_env = f'export RULLUR_GPU_MAX_BATCH="{gpu_max_batch}"'
     safe_model = hf_name.replace("/", "--")
     # Derive SKIP_ENGINES so vast_test_payload.sh runs only what --engines asked
     # for. Every other engine becomes `<hf_name>:<engine>` in SKIP_ENGINES.
@@ -411,6 +424,9 @@ export DESTROY_ON_EXIT=0
 # propagates the container-level env into nested shells. Mirrors the
 # choice made in create_instance.
 export {cuda_graph_env}
+# D011 step 3 batched-decode override: threaded into generate_model_config.py
+# by vast_test_payload.sh (both max_batch_size and gpu_max_batch). 0 = single.
+{gpu_max_batch_env}
 # vast_test_payload.sh runs all 4 engines unconditionally unless SKIP_ENGINES
 # names them. Derive SKIP_ENGINES from --engines so a "--engines vllm" cell
 # actually runs only vllm (otherwise rullur runs first for 10 minutes and
@@ -452,6 +468,9 @@ def main() -> int:
     ap.add_argument("--offer-rank", type=int, default=0, help="N-th cheapest offer (0=cheapest)")
     ap.add_argument("--enable-cuda-graph", action="store_true",
                     help="Set RULLUR_FORCE_CUDA_GRAPH=1 (default disables capture)")
+    ap.add_argument("--gpu-max-batch", type=int, default=0,
+                    help="Batched-decode override (D011 step 3): raise GPU KV slot budget + "
+                         "scheduler clamp to N. 0 = single-request (verified default).")
     args = ap.parse_args()
 
     _check_env()
@@ -468,6 +487,7 @@ def main() -> int:
         engines=args.engines,
         marker_key=marker_key,
         enable_cuda_graph=args.enable_cuda_graph,
+        gpu_max_batch=args.gpu_max_batch,
     )
     onstart_b64 = base64.b64encode(onstart.encode()).decode()
 
@@ -487,7 +507,8 @@ def main() -> int:
          gpu_ram=offer.get("gpu_ram"), dph=dph, projected_max_cost_usd=projected)
 
     iid = create_instance(offer, label, onstart_b64,
-                          enable_cuda_graph=args.enable_cuda_graph)
+                          enable_cuda_graph=args.enable_cuda_graph,
+                          gpu_max_batch=args.gpu_max_batch)
     if iid is None:
         return 1
 

@@ -195,6 +195,7 @@ def generate_config(
     port: int,
     max_batch_size: int,
     max_seq_len: int,
+    gpu_max_batch: int = 0,
 ) -> str:
     path = Path(model_path)
     arch = architecture or guess_architecture(model_path) or "llama"
@@ -240,6 +241,17 @@ def generate_config(
         f"max_batch_size = {max_batch_size}",
         f"max_seq_len = {max_seq_len}",
         "use_kv_cache = true",
+        # gpu_max_batch gates the GPU KV-cache slot budget AND the scheduler
+        # clamp (kv_batch = min(max_batch_size, gpu_max_batch)). Default 1 =
+        # single-active-request (verified). Omit when 0 so serde defaults to 1;
+        # emit an explicit override only for batched-decode experiments (D011
+        # step 3) — raising it >1 is correct only after the per-batch decode
+        # plumbing lands (see docs/findings/PAGED_KV_EXECUTION_DISCONNECT.md).
+        *(
+            [f"gpu_max_batch = {gpu_max_batch}"]
+            if gpu_max_batch and gpu_max_batch > 1
+            else []
+        ),
         "",
         "[server]",
         'host = "0.0.0.0"',
@@ -263,13 +275,24 @@ def main() -> None:
     parser.add_argument("--architecture", default=None, help="Override architecture detection")
     parser.add_argument("--backend", default="cuda", help="Runtime backend")
     parser.add_argument("--port", type=int, default=8000, help="Server port")
-    # Rullur's v1 GPU KV cache supports batch=1 only; the loader clamps higher
-    # values back down to 1 and the downstream input/output buffers end up sized
-    # for 1, so any value >1 causes a "Host copy size mismatch for BufferId(N)"
-    # at request time. Match the smoke driver's default until rullur graduates
-    # to continuous batching.
+    # max_batch_size defaults to 1 (the verified single-request path). The GPU
+    # KV-cache slot budget is gated separately by gpu_max_batch
+    # (kv_batch = min(max_batch_size, gpu_max_batch)); raising either alone keeps
+    # batch=1. Batched decode (D011 step 3) requires both raised together via
+    # --max-batch-size N --gpu-max-batch N — see
+    # docs/findings/PAGED_KV_EXECUTION_DISCONNECT.md.
     parser.add_argument("--max-batch-size", type=int, default=1, help="Max batch size")
     parser.add_argument("--max-seq-len", type=int, default=2048, help="Max sequence length")
+    # gpu_max_batch override for batched-decode experiments (D011 step 3). 0 =
+    # omit (serde defaults to 1, the verified single-request path). >1 also
+    # requires --max-batch-size >= gpu_max_batch or the scheduler clamp
+    # (min(max_batch_size, gpu_max_batch)) keeps batch=1.
+    parser.add_argument(
+        "--gpu-max-batch",
+        type=int,
+        default=0,
+        help="GPU KV-cache slot budget / scheduler batch clamp (0 = default 1)",
+    )
     parser.add_argument("--output", default=None, help="Output file (default stdout)")
     args = parser.parse_args()
 
@@ -280,6 +303,7 @@ def main() -> None:
         port=args.port,
         max_batch_size=args.max_batch_size,
         max_seq_len=args.max_seq_len,
+        gpu_max_batch=args.gpu_max_batch,
     )
 
     if args.output:
