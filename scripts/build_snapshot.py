@@ -134,13 +134,20 @@ def upload_source(tarball: Path, sha: str) -> str:
     return remote
 
 
-def find_builder_offer(max_dph: float, min_gpu_ram_mb: int = 12_000) -> dict | None:
+def find_builder_offer(max_dph: float, min_gpu_ram_mb: int = 12_000,
+                       skip_offers: set[int] | None = None,
+                       offer_rank: int = 0) -> dict | None:
     """Pick the cheapest verified Ampere-or-newer GPU.
 
     `compute_cap >= 800` excludes Turing (sm_75: 2080 Ti, T4) — the rullur
     flash-attention kernel requests ~256 KB of shared memory per block,
     which only exists on sm_80+ (A100 has 164 KB, sm_86/89 have 100 KB,
     sm_90 has 228 KB; Turing caps at 64 KB and ptxas hard-errors).
+
+    `skip_offers` excludes specific offer IDs (e.g. a host that wedges in
+    vast.ai image-pull "loading"). `offer_rank` picks the N-th cheapest
+    after skipping (0 = cheapest). Both help avoid a known-flaky host on
+    relaunch.
     """
     query = {
         "verified": {"eq": True},
@@ -162,9 +169,13 @@ def find_builder_offer(max_dph: float, min_gpu_ram_mb: int = 12_000) -> dict | N
     )
     resp.raise_for_status()
     offers = resp.json().get("offers", [])
+    skip = skip_offers or set()
+    offers = [o for o in offers if int(o["id"]) not in skip]
     if not offers:
         return None
-    return offers[0]
+    if offer_rank >= len(offers):
+        return None
+    return offers[offer_rank]
 
 
 def create_instance(offer: dict, label: str, onstart_b64: str, hf_token: str, git_sha: str) -> int | None:
@@ -254,6 +265,10 @@ def main() -> int:
     ap.add_argument("--hard-cap-usd", type=float, default=3.00, help="hard $ ceiling for this build")
     ap.add_argument("--wallclock-min", type=int, default=90, help="onstart wallclock cap (min)")
     ap.add_argument("--poll-min", type=int, default=120, help="how long to poll for marker (min)")
+    ap.add_argument("--skip-offers", default="",
+                    help="comma-separated offer IDs to exclude (e.g. a host that wedges in image-pull)")
+    ap.add_argument("--offer-rank", type=int, default=0,
+                    help="N-th cheapest offer after skipping (0=cheapest)")
     args = ap.parse_args()
 
     _check_env()
@@ -337,10 +352,12 @@ echo "marker uploaded to {marker_key}"
 
     onstart_b64 = base64.b64encode(onstart.encode()).decode()
 
-    offer = find_builder_offer(args.max_dph)
+    skip_ids = {int(x) for x in args.skip_offers.split(",") if x.strip()}
+    offer = find_builder_offer(args.max_dph, skip_offers=skip_ids, offer_rank=args.offer_rank)
     if offer is None:
-        _log("no_offer", max_dph=args.max_dph)
-        print(f"error: no offers <= ${args.max_dph}/hr with 22GB+ VRAM", file=sys.stderr)
+        _log("no_offer", max_dph=args.max_dph, skip=sorted(skip_ids), rank=args.offer_rank)
+        print(f"error: no offers <= ${args.max_dph}/hr with 12GB+ VRAM "
+              f"(skip={sorted(skip_ids)} rank={args.offer_rank})", file=sys.stderr)
         return 1
     dph = float(offer.get("dph_total", 0.0))
     projected_max = dph * (args.wallclock_min / 60.0)
