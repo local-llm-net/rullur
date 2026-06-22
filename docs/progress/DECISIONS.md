@@ -632,3 +632,64 @@ generation stays correct (synthetic 5/5). The fix is non-correctness-changing
 backpressure; this removes the over-scheduling that caused it). This is the
 scheduler-side half of "don't schedule >1 request into a 1-slot cache"; the
 kernel-side half (per-batch `seq_lens`) remains D011 step 3.
+
+## D017 — 2026-06-22 — D011 step 3 (MEDIUM) landed: decode-only static batching correct at gpu_max_batch>1 (9942210 + de4868c); first batch>1 verify found + fixed the set-input-before-resize bug class for the decode batch dim
+
+The keystone blocker for the throughput/parity goal (vLLM runs batched decode;
+rullur could not) was that `gpu_max_batch > 1` corrupted decode — per-request
+state collapsed to singletons before the CUDA kernels. The finding
+`PAGED_KV_EXECUTION_DISCONNECT.md` recommended a **MEDIUM increment first**:
+make decode batching correct for batch>1 on the existing flat `CudaKVCache`,
+then flip `gpu_max_batch > 1` (LARGE 4D paged + `PagedAttentionV2` deferred).
+
+**MEDIUM plumbing (`9942210`):** per-request decode + RoPE launch loops in
+`rullur-cuda` (slice Q/K/V per request, offset to the request's KV slot, launch
+existing append/decode/RoPE kernels with `batch_size=1` — zero CUDA kernel
+signature changes); `set_decode_batch_state` stages the Q-row-ordered KV slot
+map + per-request start_pos (gated on `batch>1`, so batch=1 clears its staging
+and falls through to the scalar path, byte-identical to HEAD);
+`prepare_for_decode_batch` resizes `[1,1]→[batch,1]` for input_ids / positions
+and `[1,1,hidden]→[batch,1,hidden]` for activations, excluding weights. The
+cuda-gated code compiled clean with nvcc (snapshot build `0eb90d7`).
+
+**The first batch>1 verify cell found a real bug (`20260622-1213-tl-batch4-
+verify`, status fail).** With `gpu_max_batch=4`, the first decode step with >1
+request flooded `Host copy size mismatch: {8,12,16} != 4` — 543,559 lines / 118
+MB onstart.log — crashing the `verify_batched_decode.py` probe. The distinct
+sizes decode to the decode batch (8=batch2, 12=batch3, 16=batch4): three input
+buffers stayed at `[1,1]=4 bytes` while the host→device copy wrote `batch×4`.
+Root cause was the **`d09e520` set-input-before-resize bug class, but for the
+decode batch dimension**: `set_input` ran BEFORE `prepare_for_decode_batch` grew
+the buffer. The resize *logic* was correct; only the **order** was wrong.
+
+**Fix (`de4868c`):** moved `prepare_for_decode_batch` BEFORE `set_input` in both
+`forward` (capture-OFF hot path) and `forward_decode` (capture-ON), mirroring
+the `d09e520` prefill reorder. batch=1 unchanged (no-op). Local build + the
+`test_prepare_for_decode_batch_and_restore` unit test pass; clippy clean. The
+build-driver crash that destroyed the first `de4868c` builder mid-compile (a
+60s rclone marker-fetch `TimeoutExpired` hit `finally: destroy_instance`)
+also exposed a `build_snapshot.py` robustness bug — fixed in `7c286c2`
+(`poll_marker` retries on rclone timeout; bumped per-call timeout 60s→120s).
+
+**Verification (`20260622-1851-tl-batch4-reverify`, status pass):** on the
+`88e22c6` binary, `gpu_max_batch=4`: probe **PASS 4/4** (token-identical
+sequential batch=1 vs concurrent batch=4 — the real proof, covering both the
+resize fix AND the per-request K/V slot + RoPE launch loops); `Host copy size
+mismatch` 543,559→0; `out of slots` 0 (3beec3f cap holds, no regression);
+synthetic 5/5, sharegpt 6/6 (was 2/6 broken pre-fix), 0 errors. batch=4 also
+**beat** batch=1: synthetic TTFT 61.9 vs 85.7 ms (-28%), aggregate throughput
+53.5 vs ~45 tok/s (+19%). Paired batch=1 no-regression control
+(`20260622-1851-tl-batch1-reverify`) clean (0 floods, 5/5 + 6/6).
+
+**Decision:** MEDIUM increment is verified and stays. `gpu_max_batch > 1` is
+unblocked for decode-only static batching (default still 1; the default flip is
+a separate operator decision now that batch>1 decode is correct). The LARGE
+paged-KV bridge (4D cache + `PagedAttentionV2` + prefix caching) remains the
+next throughput increment toward vLLM parity — separate project. The 27
+`RequestId not found` teardown lines on the re-verify are the known P3
+`CHUNKED_COMPLETE_HITS_UNDRIVEN_BATCHER.md` (log hygiene, independent, cheap).
+
+**Cost:** snapshot builds ~$0.008 + $0.010 (one lost to the driver-crash bug);
+cells $0.045 (batch1) + $0.100 (batch4 fail) + $0.042 (batch1 reverify) + $0.100
+(batch4 reverify) ≈ $0.31 total for the full find→fix→verify cycle. Within
+guardrails.

@@ -2,11 +2,13 @@
 
 ## Status
 
-**Open.** Fix landed in `de4868c` (resize-before-set_input reorder, mirroring the
-`d09e520` prefill fix). **GPU verify pending** — a batch=4 cell + the
-`verify_batched_decode.py` token-identity probe on the `de4868c` binary must
-show 0 `Host copy size mismatch` and PASS (sequential vs concurrent text
-identical) before this is closed.
+**Closed by `de4868c`** (verified GPU run `20260622-1851-tl-batch4-reverify`,
+TinyLlama-1.1B, 4090, `gpu_max_batch=4`, binary `rullur-cuda-release-88e22c6`).
+The `Host copy size mismatch` flood dropped 543,559 → 0; the
+`verify_batched_decode.py` probe returned **PASS 4/4** (token-identical
+sequential batch=1 vs concurrent batch=4); synthetic 5/5 + sharegpt 6/6, 0
+errors. The paired batch=1 no-regression control
+(`20260622-1851-tl-batch1-reverify`) is clean (0 floods, 5/5 + 6/6).
 
 ## Symptom
 
@@ -79,12 +81,15 @@ fix is byte-identical to HEAD at batch=1 by construction.
   `cargo test --release -p rullur-executor prepare_for_decode_batch` —
   `test_prepare_for_decode_batch_and_restore` passes; `cargo clippy` clean (one
   pre-existing `unused batch_size` warning in `run_with_graph`, unrelated).
-- **GPU (pending):** snapshot rebuild on `de4868c` → batch=4 cell re-run with
-  `verify_batched_decode.py`. Pass = 0 `Host copy size mismatch` + probe PASS
-  (token-identical sequential vs concurrent) + synthetic 5/5 + 0 `out of slots`.
+- **GPU (passed):** snapshot rebuild on `88e22c6` (includes `de4868c`) →
+  `20260622-1851-tl-batch4-reverify` cell with `verify_batched_decode.py`.
+  Result: 0 `Host copy size mismatch` + probe **PASS 4/4** (token-identical
+  sequential vs concurrent) + synthetic 5/5 + sharegpt 6/6 + 0 `out of slots`.
   The probe's per-prompt text diff is also the proof that the *other* half of
   `9942210` (the per-request K/V slot + RoPE start_pos launch loops) is correct
   — unblocking the copy does not by itself prove the per-request dispatch.
+  batch=4 also beat batch=1: synthetic TTFT 61.9 vs 85.7 ms (-28%), aggregate
+  throughput 53.5 vs ~45 tok/s (+19%).
 
 ## Why this was latent until now
 

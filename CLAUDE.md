@@ -151,11 +151,26 @@ hand-edit it. The frontmatter schema is defined in `_TEMPLATE.md`.
   clamp** — `ContinuousBatcher` since `681a95d`, `ChunkedPrefillScheduler`
   (the actual hot path under the default `chunk_size: 512`) since `3beec3f`,
   which added `ChunkConfig.max_batch_size` + `schedule()` guards (the chunked
-  path was previously unclamped — the `3beec3f` log-flood fix). Raising
-  `gpu_max_batch` >1 is **not yet correct** — Step 3 (per-batch `seq_lens` in
-  the append/decode CUDA kernels + threading per-request `batch_idx` through
-  `InferenceSession::run`) is still pending (no local nvcc; snapshot-verified).
-  See `docs/findings/PAGED_KV_EXECUTION_DISCONNECT.md` +
+  path was previously unclamped — the `3beec3f` log-flood fix). **D011 step 3
+  (MEDIUM) landed: batch>1 decode is now CORRECT** (`9942210` per-request
+  decode/RoPE launch loops + `set_decode_batch_state` + `prepare_for_decode_batch`,
+  + `de4868c` resize-before-`set_input` order fix — the `d09e520` set-input-
+  before-resize bug class completed for the decode batch dimension; see
+  `docs/findings/DECODE_BATCH_INPUT_IDS_RESIZE.md`). Verified GPU run
+  `20260622-1851-tl-batch4-reverify` (TinyLlama, 4090, `gpu_max_batch=4`,
+  binary `rullur-cuda-release-88e22c6`): `verify_batched_decode.py` probe
+  **PASS 4/4** (token-identical sequential batch=1 vs concurrent batch=4),
+  `Host copy size mismatch` 543,559→0, `out of slots` 0, synthetic 5/5 +
+  sharegpt 6/6 (was 2/6 broken pre-fix), and batch=4 beat batch=1 (synthetic
+  TTFT 61.9 vs 85.7 ms, +19% aggregate throughput). The `gpu_max_batch` default
+  stays 1 — flipping it is a separate operator decision now that batch>1 decode
+  is correct. The approach is decode-only static batching on the flat
+  `CudaKVCache` (zero CUDA kernel-signature changes; per-request launch loop
+  with `batch_size=1`); the LARGE paged-KV bridge (4D `[layers, blocks,
+  block_size, hidden]` layout + `PagedAttentionV2` + zero-copy prefix caching)
+  remains Open as the next throughput increment toward vLLM parity — it
+  unlocks variable-length batching (no padding), not needed for static
+  decode batching. See `docs/findings/PAGED_KV_EXECUTION_DISCONNECT.md` +
   `KV_CACHE_OUT_OF_SLOTS_LOG_FLOOD.md`.
 - **bf16 KV cache is decode-only** (`64be6ff`+`6caef29`); prefill still uses the
   F32 scratch path.

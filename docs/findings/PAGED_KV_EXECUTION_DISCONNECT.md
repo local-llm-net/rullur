@@ -2,13 +2,30 @@
 
 ## Status
 
-**Open.** The paged-KV *infrastructure* is almost entirely built and live, but
-the production CUDA model backend bypasses it — so **continuous batching is
-gated to batch=1**, **prefix caching is inert on CUDA** (and wrong-output on
-the non-default `step_continuous` path), and the **`PagedAttentionV2` CUDA
-kernel is built but unreachable** from the live graph. Two independent
-sub-agent investigations (continuous batching + prefix caching) converged on
-the same root cause, documented here in one place.
+**Partially closed — MEDIUM increment done, LARGE keystone still open.**
+
+**MEDIUM increment (decode-only static batching on the flat `CudaKVCache`) —
+Closed by `9942210` + `de4868c`** (verified GPU run
+`20260622-1851-tl-batch4-reverify`, TinyLlama-1.1B, 4090, `gpu_max_batch=4`):
+the per-request decode/RoPE launch loops (`9942210`) + the resize-before-
+`set_input` order fix (`de4868c`, the `d09e520` class completed for the decode
+batch dimension — see `DECODE_BATCH_INPUT_IDS_RESIZE.md`) together make
+batch>1 decode **correct** (probe PASS 4/4, token-identical batch=1 vs batch=4)
+**and faster** (synthetic TTFT -28%, aggregate throughput +19%). `gpu_max_batch
+> 1` is unblocked for decode-only static batching (the default stays 1; the flip
+is a separate operator decision). The latent decode-corruption landmine below
+is removed.
+
+**LARGE keystone (paged-KV bridge) — still Open.** The paged-KV
+*infrastructure* is almost entirely built and live, but the production CUDA
+model backend still bypasses it — so **prefix caching is inert on CUDA** (and
+wrong-output on the non-default `step_continuous` path), and the
+**`PagedAttentionV2` CUDA kernel is built but unreachable** from the live
+graph. The keystone fix remains: route the CUDA backend's attention through
+the `PagedKVCache` **block tables** (4D paged layout + `PagedAttentionV2`),
+which unlocks variable-length batching (no padding) + zero-copy prefix
+caching — the next throughput increment toward vLLM parity, separate from
+the MEDIUM decode-only increment just landed.
 
 The **keystone fix**: route the CUDA backend's attention through the
 `PagedKVCache` **block tables** instead of contiguous per-request
@@ -154,7 +171,14 @@ workload, measure TTFT vs full-prefill baseline).
 
 ## Commits
 
-_(none yet — finding filed from investigation; fix commits will append here.)_
+- `9942210` — per-request decode/RoPE launch loops in `rullur-cuda` +
+  `set_decode_batch_state` + `prepare_for_decode_batch` (the MEDIUM increment
+  plumbing; compiled clean, snapshot build `0eb90d7`/`88e22c6`).
+- `de4868c` — resize decode input buffers before `set_input` (the order fix that
+  made `9942210` actually run at batch>1; see `DECODE_BATCH_INPUT_IDS_RESIZE.md`).
+- MEDIUM increment verified by GPU run `20260622-1851-tl-batch4-reverify`
+  (probe PASS 4/4, 0 floods, synthetic 5/5, sharegpt 6/6).
+- LARGE paged-KV bridge: no commits yet.
 
 ## Cost
 
