@@ -622,22 +622,44 @@ impl ServableModel for SessionBackedModel {
             backend.begin_forward_pass()?;
         }
 
-        // Grow the per-activation device buffers to the prefill length BEFORE
-        // the host->device copy below. The input_ids / position_ids buffers
-        // are allocated at the decode shape [1, 1] = 4 bytes; `prepare_for_prefill`
-        // grows them to [1, seq_len]. The copy uses a strict size-equality
-        // check, so copying a multi-token prefill into the 4-byte decode
-        // buffer fails with `Host copy size mismatch for BufferId(N): M != 4`
-        // (reproduced for Phi-3 AND, on capture-on, TinyLlama — see
-        // PHI3_INFERENCE_BROKEN.md / KV_CACHE_AND_GRAPH_CAPTURE.md). The
-        // embeddings path (tokenization.rs) already resizes before copying;
-        // this mirrors that order. Decode (seq_len == 1) needs no resize.
-        let prefill_snapshot = if is_prefill {
-            Some(self.session.prepare_for_prefill(seq_len).map_err(|e| {
-                rullur_core::RullurError::Backend(format!("prepare_for_prefill failed: {}", e))
-            })?)
+        // Grow the per-activation device buffers BEFORE the host->device copy
+        // below. The input_ids / position_ids buffers are allocated at the
+        // decode shape [1, 1] = 4 bytes; the copy uses a strict size-equality
+        // check, so copying a multi-token prefill OR a multi-request decode
+        // into the 4-byte decode buffer fails with
+        // `Host copy size mismatch for BufferId(N): M != 4`.
+        //   - Prefill: `prepare_for_prefill` grows [1,1] -> [1, seq_len]. The
+        //     resize-before-set_input order is the d09e520 fix (reproduced for
+        //     Phi-3 AND, on capture-on, TinyLlama — see PHI3_INFERENCE_BROKEN.md
+        //     / KV_CACHE_AND_GRAPH_CAPTURE.md).
+        //   - Decode batch>1: `prepare_for_decode_batch` grows [1,1] ->
+        //     [batch, 1] for input_ids / positions. The SAME resize-before-copy
+        //     rule, completed for D011 step 3 — verified broken by run
+        //     20260622-1213-tl-batch4-verify, which flooded 543K
+        //     `Host copy size mismatch: {8,12,16} != 4` lines when the resize
+        //     ran AFTER set_input (batch×4-byte copy into the 4-byte buffer).
+        //     Decode batch=1 is a no-op (returns the current shapes).
+        let (prefill_snapshot, decode_snapshot) = if is_prefill {
+            (
+                Some(self.session.prepare_for_prefill(seq_len).map_err(|e| {
+                    rullur_core::RullurError::Backend(format!("prepare_for_prefill failed: {}", e))
+                })?),
+                None,
+            )
         } else {
-            None
+            (
+                None,
+                Some(
+                    self.session
+                        .prepare_for_decode_batch(input_ids.shape()[0])
+                        .map_err(|e| {
+                            rullur_core::RullurError::Backend(format!(
+                                "prepare_for_decode_batch failed: {}",
+                                e
+                            ))
+                        })?,
+                ),
+            )
         };
 
         // Set input token IDs (now into the correctly-sized buffer).
@@ -728,18 +750,9 @@ impl ServableModel for SessionBackedModel {
                     })?;
             }
 
-            // Grow decode activation buffers from [1, 1, ...] to
-            // [decode_batch, 1, ...] for batch>1 (D011 step 3). No-op snapshot
-            // for batch=1.
-            let decode_snapshot = self
-                .session
-                .prepare_for_decode_batch(decode_batch)
-                .map_err(|e| {
-                    rullur_core::RullurError::Backend(format!(
-                        "prepare_for_decode_batch failed: {}",
-                        e
-                    ))
-                })?;
+            // prepare_for_decode_batch already ran before set_input (see
+            // `decode_snapshot` above), so the input_ids / positions buffers
+            // are sized [decode_batch, 1] for the host->device copy.
 
             self.session.run().map_err(|e| {
                 rullur_core::RullurError::Backend(format!("Decode run failed: {}", e))
@@ -769,8 +782,10 @@ impl ServableModel for SessionBackedModel {
 
             // Restore decode shapes (buffers back to [1, 1, ...]) for the next
             // step. Safe now that the output has been copied to the host.
+            // `decode_snapshot` is Some iff this is the decode path (set above,
+            // before set_input).
             self.session
-                .restore_decode_shapes(decode_snapshot)
+                .restore_decode_shapes(decode_snapshot.expect("decode path sets decode_snapshot"))
                 .map_err(|e| {
                     rullur_core::RullurError::Backend(format!(
                         "restore_decode_shapes failed: {}",
@@ -815,7 +830,26 @@ impl ServableModel for SessionBackedModel {
             backend.begin_forward_pass()?;
         }
 
-        // Set input token IDs
+        // Grow decode activation buffers to [batch, 1, ...] BEFORE the
+        // host->device copy below (same resize-before-set_input rule as the
+        // `forward` path above — d09e520 for prefill, D011 step 3 for decode
+        // batch>1). The input_ids / positions buffers are allocated at [1, 1]
+        // = 4 bytes; without this resize a batch>1 decode copies batch×4 bytes
+        // into the 4-byte buffer and fails `Host copy size mismatch: N != 4`.
+        // This resize invalidates any captured CUDA graph (clear_graph_cache);
+        // run_with_graph then falls back to plain run(). Capture is off by
+        // default anyway (broken on sm_86/89 — see KV_CACHE_AND_GRAPH_CAPTURE.md).
+        let decode_snapshot = self
+            .session
+            .prepare_for_decode_batch(batch_size)
+            .map_err(|e| {
+                rullur_core::RullurError::Backend(format!(
+                    "prepare_for_decode_batch failed: {}",
+                    e
+                ))
+            })?;
+
+        // Set input token IDs (now into the correctly-sized [batch, 1] buffer)
         let input_bytes: Vec<u8> = input_ids.iter().flat_map(|&id| id.to_le_bytes()).collect();
         self.session.set_input(0, &input_bytes).map_err(|e| {
             rullur_core::RullurError::Backend(format!("Failed to set input_ids: {}", e))
@@ -851,20 +885,9 @@ impl ServableModel for SessionBackedModel {
                 })?;
         }
 
-        // Grow decode activation buffers to [batch, 1, ...] for batch>1. This
-        // resizes graph buffers, which invalidates any captured CUDA graph
-        // (clear_graph_cache); run_with_graph then falls back to plain run().
-        // Capture is off by default anyway (broken on sm_86/89 — see
-        // KV_CACHE_AND_GRAPH_CAPTURE.md).
-        let decode_snapshot = self
-            .session
-            .prepare_for_decode_batch(batch_size)
-            .map_err(|e| {
-                rullur_core::RullurError::Backend(format!(
-                    "prepare_for_decode_batch failed: {}",
-                    e
-                ))
-            })?;
+        // prepare_for_decode_batch already ran before set_input (see
+        // `decode_snapshot` above), so the input_ids / positions buffers are
+        // sized [batch, 1] for the host->device copy.
 
         // Use CUDA graph replay when enabled (static-shape decode step)
         self.session.run_with_graph(batch_size).map_err(|e| {
