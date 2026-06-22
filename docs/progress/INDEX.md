@@ -8,15 +8,17 @@
 
 ## Status board
 
-- Total runs: **17**
-- Status: fail: 6 | partial: 3 | pass: 8
-- Total logged GPU spend: **$1.71**
-- Date range: 2026-06-12 .. 2026-06-18
+- Total runs: **19**
+- Status: fail: 7 | partial: 3 | pass: 9
+- Total logged GPU spend: **$1.90**
+- Date range: 2026-06-12 .. 2026-06-22
 
 ## Runs (most recent first)
 
 | Date | Run | Engine | Model | GPU | Status | Cost | Findings | Tags |
 |------|-----|--------|-------|-----|--------|------|----------|------|
+| 2026-06-22 | [20260622-1213-tl-batch1-baseline](runs/20260622-1213-tl-batch1-baseline.md) | rullur | TinyLlama/TinyLlama-1.1B-Chat-v1.0 | RTX-4090 (sm_89) | pass | $0.04 | PAGED_KV_EXECUTION_DISCONNECT.md | decode-batching, d011-step3, llama, regression, kv-cache |
+| 2026-06-22 | [20260622-1213-tl-batch4-verify](runs/20260622-1213-tl-batch4-verify.md) | rullur | TinyLlama/TinyLlama-1.1B-Chat-v1.0 | RTX-4090 (sm_89) | fail | $0.14 | PAGED_KV_EXECUTION_DISCONNECT.md, DECODE_BATCH_INPUT_IDS_RESIZE.md | decode-batching, d011-step3, regression-found, llama, kv-cache, input-ids |
 | 2026-06-18 | [20260618-1009-phi3-loadverify](runs/20260618-1009-phi3-loadverify.md) | rullur | microsoft/Phi-3-mini-4k-instruct | RTX-4090 (sm_89) | partial | $0.34 | PHI3_INFERENCE_BROKEN.md, PHI3_WEIGHT_COUNT_MISMATCH.md, RULLUR_LLAMA_ONLY.md, KV_CACHE_AND_GRAPH_CAPTURE.md | phi3, load-verify, head-dim-96, input-ids, cuda-graph |
 | 2026-06-18 | [20260618-1318-tl-inputids-verify](runs/20260618-1318-tl-inputids-verify.md) | rullur | tinyllama-1.1b | RTX-4090 (sm_89) | partial | $0.13 | PHI3_INFERENCE_BROKEN.md, RULLUR_LLAMA_ONLY.md, KV_CACHE_AND_GRAPH_CAPTURE.md | input_ids, prefill, parity, llama-family, verify |
 | 2026-06-18 | [20260618-1348-phi3-inputids-verify](runs/20260618-1348-phi3-inputids-verify.md) | rullur | microsoft/Phi-3-mini-4k-instruct | RTX-4090 (sm_89) | fail | $0.14 | PHI3_INFERENCE_BROKEN.md, RULLUR_LLAMA_ONLY.md | input_ids, phi3, parity, verify, hang, observability |
