@@ -221,6 +221,18 @@ pub struct CudaBackend {
     /// the default); Step 3 of D011 threads per-request batch_idx into the
     /// attention call site without any backend-global in the way.
     active_batch_idx: AtomicUsize,
+    /// Per-request decode state staged by `set_decode_batch_state` (D011 step 3,
+    /// MEDIUM). `decode_batch_slots[b]` is the KV cache slot for Q-row `b`;
+    /// `decode_start_positions[b]` is that request's RoPE start position
+    /// (= seq_len - 1). Both are Q-row-ordered (indexed by the Q tensor's batch
+    /// dim) and staged once per decode step before `run()` / `run_with_graph()`.
+    /// Empty outside a decode pass — the attention/RoPE dispatches fall back to
+    /// the single-`active_batch_idx` scalar path (prefill, or `gpu_max_batch=1`
+    /// when staging was skipped). With the per-request launch loop, `batch=1`
+    /// stages a length-1 array and runs one iteration — identical to the
+    /// scalar path, so behavior is preserved for the default `gpu_max_batch=1`.
+    decode_batch_slots: RwLock<Vec<usize>>,
+    decode_start_positions: RwLock<Vec<usize>>,
     /// Cache of captured CUDA graphs keyed by operation signature.
     graph_cache: RwLock<HashMap<String, CudaGraph>>,
     /// Whether to use CUDA graph capture/replay for eligible operations.
@@ -301,6 +313,8 @@ impl CudaBackend {
             kv_cache_slots: RwLock::new(HashMap::new()),
             kv_cache_free_slots: Mutex::new(Vec::new()),
             active_batch_idx: AtomicUsize::new(0),
+            decode_batch_slots: RwLock::new(Vec::new()),
+            decode_start_positions: RwLock::new(Vec::new()),
             graph_cache: RwLock::new(HashMap::new()),
             use_cuda_graphs: AtomicBool::new(false),
         })
@@ -1405,6 +1419,78 @@ impl CudaBackend {
         let cache = self.get_rope_cache(theta, max_seq_len, rotary_dim, dtype)?;
         let cache_offset = start_pos * (rotary_dim / 2);
 
+        // D011 step 3 (MEDIUM): per-request RoPE for batched decode. When
+        // `set_decode_batch_state` staged per-request start positions covering
+        // the Q batch and this is decode (q_seq == 1), launch RoPE once per
+        // request — slicing Q/K in/out per Q-row and offsetting cos/sin by that
+        // request's start_pos. F32 only here (the forced-F32 weight path that
+        // TinyLlama/LLaMA-family use); F16/BF16 batched-decode RoPE is a
+        // follow-on (guarded below). `batch=1` stages a length-1 array → one
+        // iteration with `start_positions[0] == start_pos`, byte-identical to
+        // the single launch below, so the default `gpu_max_batch=1` unchanged.
+        let staged_starts = self.decode_start_positions.read().clone();
+        if q_seq == 1 && staged_starts.len() >= q_batch {
+            if dtype != DataType::F32 {
+                return Err(RullurError::UnsupportedOp(format!(
+                    "Per-request batched decode RoPE (batch>1) not yet supported \
+                     for {:?}; only F32 (forced-F32 weight path). See D011 step 3.",
+                    dtype
+                )));
+            }
+            let max_sp = staged_starts[..q_batch].iter().copied().max().unwrap_or(0);
+            if max_sp + q_seq > max_seq_len {
+                return Err(RullurError::UnsupportedOp(format!(
+                    "CUDA RoPE per-request start_pos {} + seq {} exceeds max_seq_len {}",
+                    max_sp, q_seq, max_seq_len
+                )));
+            }
+            let q_in_ptr = self.buffer_ptr(q_in_buffer)? as *const f32;
+            let k_in_ptr = self.buffer_ptr(k_in_buffer)? as *const f32;
+            let q_out_ptr = self.buffer_ptr(q_out_buffer)? as *mut f32;
+            let k_out_ptr = self.buffer_ptr(k_out_buffer)? as *mut f32;
+            let cos_base = cache.cos_ptr();
+            let sin_base = cache.sin_ptr();
+            let q_stride = q_seq * num_q_heads * head_dim;
+            let k_stride = q_seq * num_kv_heads * head_dim;
+            for b in 0..q_batch {
+                let sp = staged_starts[b];
+                let off = sp * (rotary_dim / 2);
+                let q_in_b = unsafe { q_in_ptr.add(b * q_stride) };
+                let q_out_b = unsafe { q_out_ptr.add(b * q_stride) };
+                let k_in_b = unsafe { k_in_ptr.add(b * k_stride) };
+                let k_out_b = unsafe { k_out_ptr.add(b * k_stride) };
+                let cos_ptr = unsafe { cos_base.add(off) };
+                let sin_ptr = unsafe { sin_base.add(off) };
+                unsafe {
+                    ffi::launch_rope_fp32(
+                        q_in_b,
+                        q_out_b,
+                        cos_ptr,
+                        sin_ptr,
+                        1,
+                        q_seq as i32,
+                        num_q_heads as i32,
+                        head_dim as i32,
+                        rotary_dim as i32,
+                        self.stream,
+                    );
+                    ffi::launch_rope_fp32(
+                        k_in_b,
+                        k_out_b,
+                        cos_ptr,
+                        sin_ptr,
+                        1,
+                        q_seq as i32,
+                        num_kv_heads as i32,
+                        head_dim as i32,
+                        rotary_dim as i32,
+                        self.stream,
+                    );
+                }
+            }
+            return check_cuda_error().map_err(cuda_to_rullur_error);
+        }
+
         match dtype {
             DataType::F32 => {
                 let q_in_ptr = self.buffer_ptr(q_in_buffer)? as *const f32;
@@ -1653,6 +1739,137 @@ impl CudaBackend {
                     .store(idx as u64 + 1, Ordering::SeqCst);
                 idx
             };
+
+            // D011 step 3 (MEDIUM): per-request decode launch loop. When
+            // `set_decode_batch_state` staged a per-request slot array covering
+            // the Q batch and this is a decode step (q_seq_len == 1), drive each
+            // request's append + decode attention in its own launch — slicing
+            // Q/K/V per Q-row and offsetting the cache to that request's slot.
+            // `batch=1` stages a length-1 array → one iteration, byte-identical
+            // to the single-launch path below, so the default `gpu_max_batch=1`
+            // is unchanged. Prefill (q_seq_len > 1) and unstaged decode fall
+            // through to the single-`active_batch_idx` path.
+            let staged_slots = self.decode_batch_slots.read().clone();
+            if q_seq_len == 1 && staged_slots.len() >= q_batch {
+                let (max_seq_len, cache_dtype) = {
+                    let cache_guard = self.kv_cache.read();
+                    let cache = cache_guard.as_ref().unwrap();
+                    (cache.max_seq_len, cache.dtype)
+                };
+
+                for b in 0..q_batch {
+                    let slot = staged_slots[b];
+
+                    // Read this slot's cached length, grab its cache region, and
+                    // advance the per-slot length — all under one write lock.
+                    let (cache_seq_len_before, cache_k_ptr, cache_v_ptr) = {
+                        let mut cache_guard = self.kv_cache.write();
+                        let cache = cache_guard.as_mut().unwrap();
+                        let layer = &mut cache.layers[layer_idx];
+                        let elem_size = layer.key_cache.elem_size();
+                        let cache_offset = slot * max_seq_len * kv_hidden;
+                        let ck = unsafe {
+                            layer.key_cache.as_raw_ptr().add(cache_offset * elem_size)
+                        };
+                        let cv = unsafe {
+                            layer.value_cache.as_raw_ptr().add(cache_offset * elem_size)
+                        };
+                        let before = layer.seq_lens[slot];
+                        layer.seq_lens[slot] = before + q_seq_len;
+                        (before, ck, cv)
+                    };
+
+                    // Append this request's new K/V (slice the source at Q-row b).
+                    let src_off = b * q_seq_len * kv_hidden;
+                    let k_b = unsafe { k_ptr.add(src_off) };
+                    let v_b = unsafe { v_ptr.add(src_off) };
+                    match cache_dtype {
+                        DataType::F32 => unsafe {
+                            ffi::launch_kv_cache_append_fp32(
+                                k_b,
+                                v_b,
+                                cache_k_ptr as *mut f32,
+                                cache_v_ptr as *mut f32,
+                                1,
+                                q_seq_len as i32,
+                                cache_seq_len_before as i32,
+                                kv_hidden as i32,
+                                max_seq_len as i32,
+                                self.stream,
+                            );
+                        },
+                        DataType::BF16 => unsafe {
+                            ffi::launch_kv_cache_append_f32_to_bf16(
+                                k_b,
+                                v_b,
+                                cache_k_ptr as *mut std::ffi::c_void,
+                                cache_v_ptr as *mut std::ffi::c_void,
+                                1,
+                                q_seq_len as i32,
+                                cache_seq_len_before as i32,
+                                kv_hidden as i32,
+                                max_seq_len as i32,
+                                self.stream,
+                            );
+                        },
+                        _ => {
+                            return Err(RullurError::UnsupportedOp(format!(
+                                "Unsupported KV cache dtype for append: {:?}",
+                                cache_dtype
+                            )));
+                        }
+                    }
+
+                    // Decode attention for this request (slice Q/output at Q-row b).
+                    let total_kv_seq_len = cache_seq_len_before + q_seq_len;
+                    let q_off = b * q_seq_len * q_hidden;
+                    let q_b = unsafe { q_ptr.add(q_off) };
+                    let out_b = unsafe { out_ptr.add(q_off) };
+                    match cache_dtype {
+                        DataType::F32 => unsafe {
+                            ffi::launch_flattened_attention_decode_gqa_fp32(
+                                q_b,
+                                cache_k_ptr as *const f32,
+                                cache_v_ptr as *const f32,
+                                out_b,
+                                1,
+                                q_seq_len as i32,
+                                total_kv_seq_len as i32,
+                                num_heads as i32,
+                                num_kv_heads as i32,
+                                head_dim as i32,
+                                causal,
+                                max_seq_len as i32,
+                                self.stream,
+                            );
+                        },
+                        DataType::BF16 => unsafe {
+                            ffi::launch_flattened_attention_decode_gqa_bf16_cache(
+                                q_b,
+                                cache_k_ptr as *const std::ffi::c_void,
+                                cache_v_ptr as *const std::ffi::c_void,
+                                out_b,
+                                1,
+                                q_seq_len as i32,
+                                total_kv_seq_len as i32,
+                                num_heads as i32,
+                                num_kv_heads as i32,
+                                head_dim as i32,
+                                causal,
+                                max_seq_len as i32,
+                                self.stream,
+                            );
+                        },
+                        _ => {
+                            return Err(RullurError::UnsupportedOp(format!(
+                                "Unsupported KV cache dtype for decode: {:?}",
+                                cache_dtype
+                            )));
+                        }
+                    }
+                }
+                return check_cuda_error().map_err(cuda_to_rullur_error);
+            }
 
             // Read current cache state for the active request's slot.
             // `active_batch_idx` is set explicitly by `reset_request_state`
@@ -3691,6 +3908,50 @@ impl Backend for CudaBackend {
         // the same single slot as before — identical behavior to HEAD.
         let batch_idx = slots[&request_id];
         self.active_batch_idx.store(batch_idx, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn set_decode_batch_state(
+        &self,
+        seq_lens: &[usize],
+        request_ids: &[u64],
+    ) -> RullurResult<()> {
+        // Batch=1 keeps the verified scalar path (single `active_batch_idx` +
+        // scalar start_pos) byte-identical to HEAD — clear any stale per-request
+        // arrays so the attention/RoPE dispatches' `staged.len() >= q_batch`
+        // gates fall through to the scalar path. Only batch>1 (raised
+        // `gpu_max_batch`) stages and exercises the per-request launch loop.
+        if request_ids.len() <= 1 {
+            self.decode_batch_slots.write().clear();
+            self.decode_start_positions.write().clear();
+            return Ok(());
+        }
+        // Map each Q-row's request_id to its KV cache slot (populated by the
+        // `reset_request_state` loop in `forward()`/`forward_decode()`). Build
+        // Q-row-ordered arrays the attention/RoPE dispatches consume.
+        let slots = self.kv_cache_slots.read();
+        let mut batch_slots = Vec::with_capacity(request_ids.len());
+        for rid in request_ids {
+            let slot = slots.get(rid).copied().ok_or_else(|| {
+                RullurError::Backend(format!(
+                    "set_decode_batch_state: request_id={} not in KV slot map \
+                     (was reset_request_state called for it?)",
+                    rid
+                ))
+            })?;
+            batch_slots.push(slot);
+        }
+        let start_positions: Vec<usize> =
+            seq_lens.iter().map(|&s| s.saturating_sub(1)).collect();
+        if batch_slots.len() != start_positions.len() {
+            return Err(RullurError::Backend(format!(
+                "set_decode_batch_state: len mismatch ({} request_ids vs {} seq_lens)",
+                batch_slots.len(),
+                start_positions.len()
+            )));
+        }
+        *self.decode_batch_slots.write() = batch_slots;
+        *self.decode_start_positions.write() = start_positions;
         Ok(())
     }
 

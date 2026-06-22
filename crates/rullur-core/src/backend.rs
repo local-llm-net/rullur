@@ -108,6 +108,28 @@ pub trait Backend: Send + Sync {
         Ok(())
     }
 
+    /// Stage per-request decode state, Q-row-ordered, so a backend with
+    /// resident KV state can drive batched decode correctly for `batch > 1`.
+    ///
+    /// `seq_lens[b]` is request `b`'s total sequence length (cached + the new
+    /// token); `request_ids[b]` identifies request `b` so the backend can map
+    /// Q-row `b` to its KV cache slot. The backend derives RoPE `start_pos` as
+    /// `seq_lens[b] - 1` and the per-request cache length from its slot map.
+    /// This is D011 step 3 (MEDIUM) — replaces the single global
+    /// `active_batch_idx` + scalar `set_attention_seq_len` / `set_rope_start_pos`
+    /// that collapse every request to one slot/length (decode-corruption for
+    /// `batch > 1`). Called once per decode step, before `run()` /
+    /// `run_with_graph()`. Not called for prefill (scalar path stays).
+    ///
+    /// Default implementation is a no-op (backends without resident KV state).
+    fn set_decode_batch_state(
+        &self,
+        _seq_lens: &[usize],
+        _request_ids: &[u64],
+    ) -> Result<()> {
+        Ok(())
+    }
+
     /// Discard any cached forward-pass artifacts that depend on the current
     /// buffer table being stable — most importantly, CUDA graph captures
     /// whose recorded kernel parameters reference specific GPU memory

@@ -703,8 +703,43 @@ impl ServableModel for SessionBackedModel {
             })
         } else {
             // ===== DECODE: GPU KV cache handled automatically by CudaBackend =====
+            let decode_batch = input_ids.shape()[0];
             let start_pos = total_seq_len.saturating_sub(1);
+            // Scalar start_pos (request 0) is the op-field fallback; the CUDA
+            // RoPE dispatch's per-request loop uses the staged start_positions
+            // for batch>1 (D011 step 3).
             self.session.set_rope_start_pos(start_pos);
+
+            // Stage per-request decode state (Q-row-ordered KV slot map +
+            // start_pos) so the CUDA attention/RoPE dispatches drive each
+            // request's slot/length independently (D011 step 3, MEDIUM). For
+            // batch=1 this stages a length-1 array and the dispatch loop runs
+            // one iteration — identical to HEAD.
+            {
+                let backend = self.session.backend();
+                let request_ids_u64: Vec<u64> = request_ids.iter().map(|r| r.0).collect();
+                backend
+                    .set_decode_batch_state(seq_lens, &request_ids_u64)
+                    .map_err(|e| {
+                        rullur_core::RullurError::Backend(format!(
+                            "set_decode_batch_state failed: {}",
+                            e
+                        ))
+                    })?;
+            }
+
+            // Grow decode activation buffers from [1, 1, ...] to
+            // [decode_batch, 1, ...] for batch>1 (D011 step 3). No-op snapshot
+            // for batch=1.
+            let decode_snapshot = self
+                .session
+                .prepare_for_decode_batch(decode_batch)
+                .map_err(|e| {
+                    rullur_core::RullurError::Backend(format!(
+                        "prepare_for_decode_batch failed: {}",
+                        e
+                    ))
+                })?;
 
             self.session.run().map_err(|e| {
                 rullur_core::RullurError::Backend(format!("Decode run failed: {}", e))
@@ -715,6 +750,8 @@ impl ServableModel for SessionBackedModel {
                 tracing::info!("TP all-reduce would run here on decode output");
             }
 
+            // Read the (decode_batch, vocab) output BEFORE restoring decode
+            // shapes — restore resizes the output buffer back to [1, 1, vocab].
             let output_size = {
                 let graph = self.session.graph();
                 let output_shape = graph
@@ -730,13 +767,24 @@ impl ServableModel for SessionBackedModel {
                 rullur_core::RullurError::Backend(format!("Failed to get output: {}", e))
             })?;
 
+            // Restore decode shapes (buffers back to [1, 1, ...]) for the next
+            // step. Safe now that the output has been copied to the host.
+            self.session
+                .restore_decode_shapes(decode_snapshot)
+                .map_err(|e| {
+                    rullur_core::RullurError::Backend(format!(
+                        "restore_decode_shapes failed: {}",
+                        e
+                    ))
+                })?;
+
             let output_f32: Vec<f32> = output_bytes
                 .chunks_exact(4)
                 .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
                 .collect();
 
             let vocab_size = self.vocab_size;
-            ndarray::Array2::from_shape_vec((1, vocab_size), output_f32).map_err(|e| {
+            ndarray::Array2::from_shape_vec((decode_batch, vocab_size), output_f32).map_err(|e| {
                 rullur_core::RullurError::Backend(format!("Failed to reshape output: {}", e))
             })
         }
@@ -781,10 +829,42 @@ impl ServableModel for SessionBackedModel {
             })?;
         }
 
-        // Decode: GPU KV cache handled automatically by CudaBackend
+        // Decode: GPU KV cache handled automatically by CudaBackend.
+        // D011 step 3 (MEDIUM): stage per-request decode state so the CUDA
+        // attention/RoPE dispatches drive each request's slot/length
+        // independently. The scalar `set_attention_seq_len(total)` is dropped
+        // — it stamped the op seq_len to the total length, which fails the
+        // `seq_len == kv_seq_len` (==1 for decode) guard in the CUDA dispatch;
+        // the per-request cache length is read inside the dispatch instead.
         let start_pos = total_seq_len.saturating_sub(1);
         self.session.set_rope_start_pos(start_pos);
-        self.session.set_attention_seq_len(total_seq_len);
+        {
+            let backend = self.session.backend();
+            let request_ids_u64: Vec<u64> = request_ids.iter().map(|r| r.0).collect();
+            backend
+                .set_decode_batch_state(seq_lens, &request_ids_u64)
+                .map_err(|e| {
+                    rullur_core::RullurError::Backend(format!(
+                        "set_decode_batch_state failed: {}",
+                        e
+                    ))
+                })?;
+        }
+
+        // Grow decode activation buffers to [batch, 1, ...] for batch>1. This
+        // resizes graph buffers, which invalidates any captured CUDA graph
+        // (clear_graph_cache); run_with_graph then falls back to plain run().
+        // Capture is off by default anyway (broken on sm_86/89 — see
+        // KV_CACHE_AND_GRAPH_CAPTURE.md).
+        let decode_snapshot = self
+            .session
+            .prepare_for_decode_batch(batch_size)
+            .map_err(|e| {
+                rullur_core::RullurError::Backend(format!(
+                    "prepare_for_decode_batch failed: {}",
+                    e
+                ))
+            })?;
 
         // Use CUDA graph replay when enabled (static-shape decode step)
         self.session.run_with_graph(batch_size).map_err(|e| {
@@ -796,6 +876,7 @@ impl ServableModel for SessionBackedModel {
             tracing::info!("TP all-reduce would run here on decode output");
         }
 
+        // Read the (batch, vocab) output BEFORE restoring decode shapes.
         let output_size = {
             let graph = self.session.graph();
             let output_shape = graph
@@ -810,6 +891,15 @@ impl ServableModel for SessionBackedModel {
         self.session.get_output(0, &mut output_bytes).map_err(|e| {
             rullur_core::RullurError::Backend(format!("Failed to get output: {}", e))
         })?;
+
+        self.session
+            .restore_decode_shapes(decode_snapshot)
+            .map_err(|e| {
+                rullur_core::RullurError::Backend(format!(
+                    "restore_decode_shapes failed: {}",
+                    e
+                ))
+            })?;
 
         let output_f32: Vec<f32> = output_bytes
             .chunks_exact(4)

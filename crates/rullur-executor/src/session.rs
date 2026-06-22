@@ -437,6 +437,148 @@ impl InferenceSession {
         Ok(snapshot)
     }
 
+    /// Grow the decode activation buffers from the decode batch shape
+    /// (`[1, 1, hidden]`, batch=1) to a batched decode shape
+    /// (`[batch, 1, hidden]`) so a batched decode step can run.
+    ///
+    /// This is the batch-dim analog of `prepare_for_prefill` (which grows the
+    /// *seq* dim for prefill). D011 step 3 (MEDIUM): batched decode needs the
+    /// input_ids / positions / Q / K / V / output buffers sized to the current
+    /// decode batch, not the static `[1, 1, ...]` decode shape they're
+    /// allocated at. Only the batch (first) axis grows; the seq axis stays 1
+    /// (decode is one token/step). Gemm `m` (= batch * seq_len = batch) grows
+    /// from 1 to `batch`. Attention `seq_len` stays 1 (the per-request cache
+    /// length is read inside the CUDA dispatch, not via the op field). RoPE
+    /// `start_pos` is left to the per-request staging (`set_decode_batch_state`).
+    ///
+    /// Returns a snapshot to pass to `restore_decode_shapes` after the pass so
+    /// the next decode-1 (or prefill) step sees the original `[1, 1, ...]`
+    /// shapes. Callers MUST read `get_output` before restoring (restore
+    /// resizes the output buffer back to `[1, 1, vocab]`).
+    pub fn prepare_for_decode_batch(&self, batch: usize) -> Result<DecodeSnapshot> {
+        if batch <= 1 {
+            // Nothing to do for batch=1; return a snapshot of the current
+            // (decode) shapes so restore_decode_shapes is a no-op.
+            let graph = self.graph.read();
+            let mut gemm_m_values = Vec::new();
+            let mut attention_seq_len_values = Vec::new();
+            for op in &graph.ops {
+                if let MicroOpType::Gemm { m, .. } = op.op_type {
+                    gemm_m_values.push(m);
+                }
+                match op.op_type {
+                    MicroOpType::FlashAttention { seq_len, .. } => {
+                        attention_seq_len_values.push(seq_len);
+                    }
+                    MicroOpType::Attention { seq_len, .. } => {
+                        attention_seq_len_values.push(seq_len);
+                    }
+                    _ => {}
+                }
+            }
+            return Ok(DecodeSnapshot {
+                tensor_shapes: graph.tensor_shapes.clone(),
+                gemm_m_values,
+                attention_seq_len_values,
+            });
+        }
+
+        // Snapshot current (decode) tensor shapes + Gemm m + attn seq_len.
+        let mut snapshot = DecodeSnapshot {
+            tensor_shapes: self.graph.read().tensor_shapes.clone(),
+            gemm_m_values: Vec::new(),
+            attention_seq_len_values: Vec::new(),
+        };
+        for op in &self.graph.read().ops {
+            if let MicroOpType::Gemm { m, .. } = op.op_type {
+                snapshot.gemm_m_values.push(m);
+            }
+            match op.op_type {
+                MicroOpType::FlashAttention { seq_len, .. } => {
+                    snapshot.attention_seq_len_values.push(seq_len);
+                }
+                MicroOpType::Attention { seq_len, .. } => {
+                    snapshot.attention_seq_len_values.push(seq_len);
+                }
+                _ => {}
+            }
+        }
+
+        // Identify weight tensors (rank-2 with last dim > 1, and all rank-1)
+        // so we only resize activations, not weights. Mirrors prepare_for_prefill.
+        let weight_tensor_ids: std::collections::HashSet<TensorId> = {
+            let graph = self.graph.read();
+            let mut weights = std::collections::HashSet::new();
+            for &input_id in &graph.inputs {
+                if let Some(shape) = graph.tensor_shapes.get(&input_id) {
+                    if shape.dims.len() == 2 && shape.dims.last() != Some(&1) {
+                        weights.insert(input_id);
+                    }
+                }
+            }
+            for (&tensor_id, shape) in &graph.tensor_shapes {
+                if shape.dims.len() == 1 {
+                    weights.insert(tensor_id);
+                }
+            }
+            weights
+        };
+
+        // Resize the batch (first) axis of activation tensors. Decode keeps
+        // seq=1, so only the leading 1 grows:
+        //   [1, 1, hidden] -> [batch, 1, hidden]
+        //   [1, 1]         -> [batch, 1]        (input token_ids / positions)
+        //   [1, hidden]    -> [batch, hidden]   (flattened [batch*seq, hidden])
+        let tensor_ids_to_resize: Vec<(TensorId, TensorShape)> = {
+            let graph = self.graph.read();
+            let mut resize_list = Vec::new();
+            for (&tensor_id, shape) in &graph.tensor_shapes {
+                if weight_tensor_ids.contains(&tensor_id) {
+                    continue;
+                }
+                match shape.dims.as_slice() {
+                    [1, 1, hidden] if *hidden > 1 => {
+                        resize_list.push((
+                            tensor_id,
+                            TensorShape::new(vec![batch, 1, *hidden], shape.dtype),
+                        ));
+                    }
+                    [1, 1] => {
+                        resize_list
+                            .push((tensor_id, TensorShape::new(vec![batch, 1], shape.dtype)));
+                    }
+                    [1, hidden] if *hidden > 1 => {
+                        resize_list
+                            .push((tensor_id, TensorShape::new(vec![batch, *hidden], shape.dtype)));
+                    }
+                    _ => {}
+                }
+            }
+            resize_list
+        };
+
+        for (tensor_id, new_shape) in &tensor_ids_to_resize {
+            self.resize_buffer(*tensor_id, new_shape.clone())?;
+        }
+
+        // Update Gemm `m` (decode m = batch * seq_len = batch). Only Gemms
+        // whose original m was 1 (the decode-batch=1 value) grow.
+        {
+            let mut graph = self.graph.write();
+            let mut gemm_idx = 0;
+            for op in &mut graph.ops {
+                if let MicroOpType::Gemm { ref mut m, .. } = op.op_type {
+                    if snapshot.gemm_m_values[gemm_idx] == 1 {
+                        *m = batch;
+                    }
+                    gemm_idx += 1;
+                }
+            }
+        }
+
+        Ok(snapshot)
+    }
+
     /// Restore the session to decode shapes (seq_len=1) after a prefill pass.
     ///
     /// This reverses the changes made by `prepare_for_prefill`, restoring
@@ -1039,6 +1181,236 @@ mod tests {
                 }
                 if let MicroOpType::FlashAttention { seq_len, .. } = op.op_type {
                     assert_eq!(seq_len, 1, "FlashAttention seq_len should be restored to 1");
+                }
+            }
+        }
+    }
+
+    /// D011 step 3 (MEDIUM): `prepare_for_decode_batch(batch)` grows the batch
+    /// (first) axis of decode activation tensors — `[1,1,hidden]` ->
+    /// `[batch,1,hidden]`, `[1,1]` -> `[batch,1]` — leaves the seq axis at 1,
+    /// grows decode Gemm `m` from 1 to `batch`, leaves attention `seq_len` at 1
+    /// (the per-request cache length is read inside the CUDA dispatch), and
+    /// never touches weights. `restore_decode_shapes` reverses it. Mirrors
+    /// `test_prepare_for_prefill_and_restore` (which grows the seq axis).
+    #[test]
+    fn test_prepare_for_decode_batch_and_restore() {
+        use rullur_micro_ops::MicroOpType;
+
+        let backend = Arc::new(MockBackend::new());
+        let mut builder = GraphBuilder::new();
+
+        let hidden = 64;
+        let kv_hidden = 32;
+        let vocab_size = 128;
+        let batch = 4;
+
+        let token_ids = builder.alloc_tensor(TensorShape::new(vec![1, 1], DataType::U32));
+        let position_ids = builder.alloc_tensor(TensorShape::new(vec![1, 1], DataType::U32));
+        let embed_weight =
+            builder.alloc_tensor(TensorShape::new(vec![vocab_size, hidden], DataType::F32));
+        let q_weight = builder.alloc_tensor(TensorShape::new(vec![hidden, hidden], DataType::F32));
+        let k_weight =
+            builder.alloc_tensor(TensorShape::new(vec![hidden, kv_hidden], DataType::F32));
+        let embeddings = builder.alloc_tensor(TensorShape::new(vec![1, 1, hidden], DataType::F32));
+        let q_proj = builder.alloc_tensor(TensorShape::new(vec![1, 1, hidden], DataType::F32));
+        let k_proj = builder.alloc_tensor(TensorShape::new(vec![1, 1, kv_hidden], DataType::F32));
+        let q_rope = builder.alloc_tensor(TensorShape::new(vec![1, 1, hidden], DataType::F32));
+        let k_rope = builder.alloc_tensor(TensorShape::new(vec![1, 1, kv_hidden], DataType::F32));
+        let attn_out = builder.alloc_tensor(TensorShape::new(vec![1, 1, hidden], DataType::F32));
+        let logits = builder.alloc_tensor(TensorShape::new(vec![1, 1, vocab_size], DataType::F32));
+        let norm_weight = builder.alloc_tensor(TensorShape::new(vec![hidden], DataType::F32));
+
+        builder
+            .add_op(
+                MicroOpType::EmbeddingLookup {
+                    vocab_size,
+                    hidden_size: hidden,
+                },
+                vec![token_ids, embed_weight],
+                vec![embeddings],
+                64,
+            )
+            .unwrap();
+        builder
+            .add_op(
+                MicroOpType::Gemm {
+                    trans_a: false,
+                    trans_b: false,
+                    m: 1,
+                    n: hidden,
+                    k: hidden,
+                    alpha: 1.0,
+                    beta: 0.0,
+                },
+                vec![embeddings, q_weight],
+                vec![q_proj],
+                64,
+            )
+            .unwrap();
+        builder
+            .add_op(
+                MicroOpType::Gemm {
+                    trans_a: false,
+                    trans_b: false,
+                    m: 1,
+                    n: kv_hidden,
+                    k: hidden,
+                    alpha: 1.0,
+                    beta: 0.0,
+                },
+                vec![embeddings, k_weight],
+                vec![k_proj],
+                32,
+            )
+            .unwrap();
+        builder
+            .add_op(
+                MicroOpType::RoPE {
+                    theta: 10000.0,
+                    max_seq_len: 2048,
+                    rotary_dim: 8,
+                    num_q_heads: 2,
+                    num_kv_heads: 1,
+                    head_dim: 32,
+                    start_pos: 0,
+                },
+                vec![q_proj, k_proj],
+                vec![q_rope, k_rope],
+                32,
+            )
+            .unwrap();
+        builder
+            .add_op(
+                MicroOpType::FlashAttention {
+                    num_heads: 2,
+                    head_dim: 32,
+                    seq_len: 1,
+                    causal: true,
+                    num_kv_heads: Some(1),
+                },
+                vec![q_rope, k_rope, k_proj],
+                vec![attn_out],
+                64,
+            )
+            .unwrap();
+        builder
+            .add_op(
+                MicroOpType::Gemm {
+                    trans_a: false,
+                    trans_b: false,
+                    m: 1,
+                    n: vocab_size,
+                    k: hidden,
+                    alpha: 1.0,
+                    beta: 0.0,
+                },
+                vec![attn_out, norm_weight],
+                vec![logits],
+                128,
+            )
+            .unwrap();
+        builder.mark_inputs(vec![
+            token_ids,
+            position_ids,
+            embed_weight,
+            q_weight,
+            k_weight,
+            norm_weight,
+        ]);
+        builder.mark_outputs(vec![logits]);
+
+        let graph = builder.build().unwrap();
+        let session = InferenceSession::new(backend, graph).unwrap();
+
+        // batch=1 is a no-op: shapes unchanged, snapshot captures current state.
+        let snap1 = session.prepare_for_decode_batch(1).unwrap();
+        assert_eq!(session.tensor_shape(token_ids).unwrap().dims, vec![1, 1]);
+        assert_eq!(
+            session.tensor_shape(embeddings).unwrap().dims,
+            vec![1, 1, hidden]
+        );
+        session.restore_decode_shapes(snap1).unwrap();
+
+        // batch=4 grows the batch axis; seq stays 1.
+        let snapshot = session.prepare_for_decode_batch(batch).unwrap();
+        assert_eq!(
+            session.tensor_shape(token_ids).unwrap().dims,
+            vec![batch, 1]
+        );
+        assert_eq!(
+            session.tensor_shape(position_ids).unwrap().dims,
+            vec![batch, 1]
+        );
+        assert_eq!(
+            session.tensor_shape(embeddings).unwrap().dims,
+            vec![batch, 1, hidden]
+        );
+        assert_eq!(
+            session.tensor_shape(q_proj).unwrap().dims,
+            vec![batch, 1, hidden]
+        );
+        assert_eq!(
+            session.tensor_shape(k_proj).unwrap().dims,
+            vec![batch, 1, kv_hidden]
+        );
+        assert_eq!(
+            session.tensor_shape(attn_out).unwrap().dims,
+            vec![batch, 1, hidden]
+        );
+        assert_eq!(
+            session.tensor_shape(logits).unwrap().dims,
+            vec![batch, 1, vocab_size]
+        );
+        // Weights untouched.
+        assert_eq!(
+            session.tensor_shape(embed_weight).unwrap().dims,
+            vec![vocab_size, hidden]
+        );
+        assert_eq!(
+            session.tensor_shape(q_weight).unwrap().dims,
+            vec![hidden, hidden]
+        );
+        assert_eq!(
+            session.tensor_shape(norm_weight).unwrap().dims,
+            vec![hidden]
+        );
+
+        // Gemm m grew to batch; attention seq_len stayed 1.
+        {
+            let graph = session.graph();
+            for op in &graph.ops {
+                if let MicroOpType::Gemm { m, .. } = op.op_type {
+                    assert_eq!(m, batch, "Gemm m should be decode batch");
+                }
+                if let MicroOpType::FlashAttention { seq_len, .. } = op.op_type {
+                    assert_eq!(
+                        seq_len, 1,
+                        "FlashAttention seq_len stays 1 for decode-batch"
+                    );
+                }
+            }
+        }
+
+        // Restore returns everything to [1, 1, ...] / m=1.
+        session.restore_decode_shapes(snapshot).unwrap();
+        assert_eq!(session.tensor_shape(token_ids).unwrap().dims, vec![1, 1]);
+        assert_eq!(
+            session.tensor_shape(embeddings).unwrap().dims,
+            vec![1, 1, hidden]
+        );
+        assert_eq!(
+            session.tensor_shape(logits).unwrap().dims,
+            vec![1, 1, vocab_size]
+        );
+        {
+            let graph = session.graph();
+            for op in &graph.ops {
+                if let MicroOpType::Gemm { m, .. } = op.op_type {
+                    assert_eq!(m, 1, "Gemm m restored to 1");
+                }
+                if let MicroOpType::FlashAttention { seq_len, .. } = op.op_type {
+                    assert_eq!(seq_len, 1, "FlashAttention seq_len restored to 1");
                 }
             }
         }
