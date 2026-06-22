@@ -228,7 +228,18 @@ def poll_marker(marker_remote: str, timeout_min: int) -> str | None:
     tmp = Path("/tmp/builder_marker.txt")
     last_log = 0.0
     while time.time() < deadline:
-        rc = _rclone("copyto", marker_remote, str(tmp), timeout=60)
+        # Transient rclone/B2 hiccups (TimeoutExpired, connection resets) must
+        # NOT propagate — the caller's `finally: destroy_instance` would kill a
+        # still-compiling builder on a flaky marker-fetch. Catch and retry.
+        try:
+            rc = _rclone("copyto", marker_remote, str(tmp), timeout=120)
+        except subprocess.TimeoutExpired:
+            now = time.time()
+            if now - last_log > 60:
+                _log("poll_marker_timeout_retry", remote=marker_remote, remaining_s=int(deadline - now))
+                last_log = now
+            time.sleep(30)
+            continue
         if rc.returncode == 0 and tmp.exists():
             return tmp.read_text().strip()
         now = time.time()
