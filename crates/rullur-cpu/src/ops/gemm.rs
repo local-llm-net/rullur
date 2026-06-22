@@ -59,30 +59,33 @@ pub fn gemm_f32(
     Ok(())
 }
 
-/// Fused QKV projection: split combined QKV weights and compute attention
-/// Input QKV: [batch*seq, 3*hidden] -> Q, K, V each [batch*seq, hidden]
+/// Fused QKV projection split: split combined QKV columns into Q, K, V.
+///
+/// Input `qkv`: `[batch*seq, q_dim + k_dim + v_dim]` (row-major; a 3D
+/// `[batch, seq, fused_dim]` tensor flattened to 2D by `get_tensor_f32`).
+/// Supports GQA — `k_dim`/`v_dim` may differ from `q_dim` (LLaMA: Q=hidden,
+/// K=V=kv_hidden, smaller). The CUDA split kernel (`split_qkv_kernel_fp32`)
+/// uses the same `q_dim + k_dim + v_dim` column layout, so the two backends
+/// agree on the fused-weight row order: Q rows, then K rows, then V rows.
 pub fn fused_qkv_split_f32(
     qkv: ArrayView2<f32>,
-    hidden_size: usize,
+    q_dim: usize,
+    k_dim: usize,
+    v_dim: usize,
 ) -> Result<(Array2<f32>, Array2<f32>, Array2<f32>)> {
     let (_rows, cols) = qkv.dim();
+    let fused = q_dim + k_dim + v_dim;
 
-    if cols != 3 * hidden_size {
+    if cols != fused {
         return Err(RullurError::Backend(format!(
-            "FusedQKV: expected {} cols (3*{}), got {}",
-            3 * hidden_size,
-            hidden_size,
-            cols
+            "FusedQKV: expected {} cols ({}+{}+{}), got {}",
+            fused, q_dim, k_dim, v_dim, cols
         )));
     }
 
-    let q = qkv.slice(ndarray::s![.., 0..hidden_size]).to_owned();
-    let k = qkv
-        .slice(ndarray::s![.., hidden_size..2 * hidden_size])
-        .to_owned();
-    let v = qkv
-        .slice(ndarray::s![.., 2 * hidden_size..3 * hidden_size])
-        .to_owned();
+    let q = qkv.slice(ndarray::s![.., 0..q_dim]).to_owned();
+    let k = qkv.slice(ndarray::s![.., q_dim..q_dim + k_dim]).to_owned();
+    let v = qkv.slice(ndarray::s![.., q_dim + k_dim..fused]).to_owned();
 
     Ok((q, k, v))
 }

@@ -155,7 +155,138 @@ impl LlamaDecomposer {
         Ok(output)
     }
 
-    /// Decompose MLP (Feed-Forward) layer
+    /// Decompose a single attention layer with a **fused QKV projection**.
+    ///
+    /// Instead of 3 separate Q/K/V GEMMs (`decompose_attention`), this emits
+    /// ONE GEMM into a fused `qkv_weight` `[q_dim+k_dim+v_dim, hidden]` (a
+    /// row-stack of the q/k/v weights, `[out, in]` convention) producing
+    /// `fused_qkv [batch, seq, q_dim+k_dim+v_dim]`, then a `FusedQKVProj` op
+    /// that splits it column-wise into Q/K/V. RoPE + FlashAttention + o_proj
+    /// are identical to the unfused path — Q/K/V tensors feeding them have the
+    /// same shapes and content. The win is 3 GEMM launches → 1 GEMM + 1 cheap
+    /// split kernel per layer.
+    ///
+    /// `qkv_weight` is the fused weight tensor (allocated by the loader as a
+    /// row-stack of q_proj/k_proj/v_proj). GQA is honored: Q = num_heads*head_dim,
+    /// K = V = num_kv_heads*head_dim.
+    pub fn decompose_attention_fused(
+        &self,
+        builder: &mut GraphBuilder,
+        input: TensorId,
+        qkv_weight: TensorId,
+        o_weight: TensorId,
+        batch_size: usize,
+        seq_len: usize,
+    ) -> Result<TensorId> {
+        let hidden = self.metadata.hidden_size;
+        let num_heads = self.metadata.num_heads;
+        let num_kv_heads = self.metadata.num_kv_heads;
+        let head_dim = hidden / num_heads;
+        let q_dim = num_heads * head_dim; // == hidden
+        let k_dim = num_kv_heads * head_dim; // == kv_hidden
+        let v_dim = k_dim;
+        let fused_dim = q_dim + k_dim + v_dim;
+
+        // Fused QKV projection: [batch*seq, hidden] @ [fused_dim, hidden]^T
+        //   = [batch*seq, fused_dim] -> reshaped [batch, seq, fused_dim].
+        let fused_qkv_shape =
+            TensorShape::new(vec![batch_size, seq_len, fused_dim], DataType::F32);
+        let fused_qkv = builder.alloc_tensor(fused_qkv_shape);
+
+        builder.add_op(
+            MicroOpType::Gemm {
+                trans_a: false,
+                trans_b: true,
+                m: batch_size * seq_len,
+                n: fused_dim,
+                k: hidden,
+                alpha: 1.0,
+                beta: 0.0,
+            },
+            vec![input, qkv_weight],
+            vec![fused_qkv],
+            (2 * (batch_size * seq_len * hidden * fused_dim)) as u64,
+        )?;
+
+        // Split fused_qkv -> Q [batch, seq, q_dim], K/V [batch, seq, k_dim].
+        // The split kernel is flat-indexed (m = batch*seq rows, fused_dim
+        // cols), so the 3D tensor is consumed as 2D row-major — no reshape.
+        let q_proj_shape = TensorShape::new(vec![batch_size, seq_len, q_dim], DataType::F32);
+        let k_proj_shape = TensorShape::new(vec![batch_size, seq_len, k_dim], DataType::F32);
+        let v_proj_shape = TensorShape::new(vec![batch_size, seq_len, v_dim], DataType::F32);
+        let q_proj = builder.alloc_tensor(q_proj_shape.clone());
+        let k_proj = builder.alloc_tensor(k_proj_shape.clone());
+        let v_proj = builder.alloc_tensor(v_proj_shape);
+
+        builder.add_op(
+            MicroOpType::FusedQKVProj {
+                hidden_size: hidden,
+                num_heads,
+                num_kv_heads,
+                head_dim,
+            },
+            vec![fused_qkv],
+            vec![q_proj, k_proj, v_proj],
+            (batch_size * seq_len * fused_dim) as u64,
+        )?;
+
+        // RoPE on Q and K (identical to the unfused path).
+        let q_rope = builder.alloc_tensor(q_proj_shape.clone());
+        let k_rope = builder.alloc_tensor(k_proj_shape.clone());
+
+        builder.add_op(
+            MicroOpType::RoPE {
+                theta: self.metadata.rope_theta,
+                max_seq_len: self.metadata.max_seq_len,
+                rotary_dim: head_dim,
+                num_q_heads: num_heads,
+                num_kv_heads,
+                head_dim,
+                start_pos: 0,
+            },
+            vec![q_proj, k_proj],
+            vec![q_rope, k_rope],
+            (batch_size * seq_len * hidden) as u64,
+        )?;
+
+        // Attention with GQA (identical to the unfused path).
+        let attn_output_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
+        let attn_output = builder.alloc_tensor(attn_output_shape);
+
+        builder.add_op(
+            MicroOpType::FlashAttention {
+                num_heads,
+                head_dim,
+                seq_len,
+                causal: true,
+                num_kv_heads: Some(num_kv_heads),
+            },
+            vec![q_rope, k_rope, v_proj],
+            vec![attn_output],
+            (4 * batch_size * num_heads * seq_len * seq_len * head_dim) as u64,
+        )?;
+
+        // Output projection (identical to the unfused path).
+        let output_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
+        let output = builder.alloc_tensor(output_shape);
+
+        builder.add_op(
+            MicroOpType::Gemm {
+                trans_a: false,
+                trans_b: true,
+                m: batch_size * seq_len,
+                n: hidden,
+                k: hidden,
+                alpha: 1.0,
+                beta: 0.0,
+            },
+            vec![attn_output, o_weight],
+            vec![output],
+            (2 * (batch_size * seq_len * hidden * hidden)) as u64,
+        )?;
+
+        Ok(output)
+    }
     pub fn decompose_mlp(
         &self,
         builder: &mut GraphBuilder,
@@ -306,6 +437,92 @@ impl LlamaDecomposer {
             weights.q_weight,
             weights.k_weight,
             weights.v_weight,
+            weights.o_weight,
+            batch_size,
+            seq_len,
+        )?;
+
+        // Residual connection 1
+        let input_shape = TensorShape::new(
+            vec![batch_size, seq_len, self.metadata.hidden_size],
+            DataType::F32,
+        );
+        let residual1 = builder.alloc_tensor(input_shape.clone());
+
+        builder.add_op(
+            MicroOpType::ElementwiseBinary {
+                op: rullur_micro_ops::BinaryOp::Add,
+            },
+            vec![input, attn_output],
+            vec![residual1],
+            (batch_size * seq_len * self.metadata.hidden_size) as u64,
+        )?;
+
+        // Pre-MLP norm
+        let norm2_output = self.decompose_rms_norm(
+            builder,
+            residual1,
+            weights.mlp_norm_weight,
+            batch_size,
+            seq_len,
+        )?;
+
+        // MLP
+        let mlp_output = self.decompose_mlp(
+            builder,
+            norm2_output,
+            weights.gate_weight,
+            weights.up_weight,
+            weights.down_weight,
+            batch_size,
+            seq_len,
+        )?;
+
+        // Residual connection 2
+        let output = builder.alloc_tensor(input_shape);
+
+        builder.add_op(
+            MicroOpType::ElementwiseBinary {
+                op: rullur_micro_ops::BinaryOp::Add,
+            },
+            vec![residual1, mlp_output],
+            vec![output],
+            (batch_size * seq_len * self.metadata.hidden_size) as u64,
+        )?;
+
+        Ok(output)
+    }
+
+    /// Decompose a full transformer layer with a **fused QKV projection**.
+    ///
+    /// Same structure as `decompose_transformer_layer` (pre-attn norm → fused
+    /// attention → residual → pre-MLP norm → MLP → residual), but routes the
+    /// attention through `decompose_attention_fused` using the per-layer
+    /// `qkv_weight` instead of separate q/k/v weights. All non-attention ops
+    /// are byte-identical to the unfused path.
+    pub fn decompose_transformer_layer_fused(
+        &self,
+        builder: &mut GraphBuilder,
+        input: TensorId,
+        weights: &TransformerLayerWeights,
+        qkv_weight: TensorId,
+        batch_size: usize,
+        seq_len: usize,
+    ) -> Result<TensorId> {
+        // Pre-attention norm
+        let norm1_output = self.decompose_rms_norm(
+            builder,
+            input,
+            weights.attn_norm_weight,
+            batch_size,
+            seq_len,
+        )?;
+
+        // Fused attention
+        let attn_output = self.decompose_attention_fused(
+            builder,
+            norm1_output,
+            qkv_weight,
             weights.o_weight,
             batch_size,
             seq_len,

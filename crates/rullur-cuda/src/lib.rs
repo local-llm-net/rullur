@@ -835,6 +835,18 @@ impl CudaBackend {
                     num_kv_heads.unwrap_or(num_heads),
                 )
                 .map(|_| true),
+            // Fused QKV projection split (#18, env-gated via RULLUR_FUSED_QKV).
+            // The fused GEMM is handled by the existing `Gemm` dispatch; this
+            // arm only does the column-wise split of `fused_qkv` into Q/K/V.
+            // GQA: q_dim = num_heads*head_dim, k_dim = v_dim = num_kv_heads*head_dim.
+            MicroOpType::FusedQKVProj {
+                num_heads,
+                num_kv_heads,
+                head_dim,
+                ..
+            } => self
+                .execute_fused_qkv_proj_native(op, buffers, num_heads, num_kv_heads, head_dim)
+                .map(|_| true),
             _ => Ok(false),
         };
 
@@ -1165,6 +1177,99 @@ impl CudaBackend {
         }
 
         check_cuda_error().map_err(cuda_to_rullur_error)
+    }
+
+    /// Execute the fused-QKV projection split (#18, env-gated via
+    /// `RULLUR_FUSED_QKV`).
+    ///
+    /// Splits `fused_qkv` `[batch, seq, q_dim+k_dim+v_dim]` column-wise into
+    /// Q `[batch, seq, q_dim]`, K `[batch, seq, k_dim]`, V `[batch, seq, v_dim]`.
+    /// The split kernel is flat-indexed (`m = batch*seq` rows, `qkv_dim` cols),
+    /// so the 3D tensor is consumed as 2D row-major — no reshape op needed,
+    /// and Q/K/V outputs (3D) flatten to the same `[m, dim]` row-major layout.
+    /// F32/F16 only (the `FusedQkvProjection` kernel constraint); BF16 errors.
+    /// GQA: `q_dim = num_heads*head_dim`, `k_dim = v_dim = num_kv_heads*head_dim`.
+    /// The fused GEMM that produces `fused_qkv` is handled by the existing
+    /// `Gemm` dispatch — this method only does the column-wise split.
+    fn execute_fused_qkv_proj_native(
+        &self,
+        op: &MicroOp,
+        buffers: &BufferMap,
+        num_heads: usize,
+        num_kv_heads: usize,
+        head_dim: usize,
+    ) -> RullurResult<()> {
+        let qkv_buffer = buffers[&op.inputs[0]];
+        let q_buffer = buffers[&op.outputs[0]];
+        let k_buffer = buffers[&op.outputs[1]];
+        let v_buffer = buffers[&op.outputs[2]];
+
+        let qkv_shape = self.buffer_shape(qkv_buffer)?;
+        let q_shape = self.buffer_shape(q_buffer)?;
+        let k_shape = self.buffer_shape(k_buffer)?;
+        let v_shape = self.buffer_shape(v_buffer)?;
+
+        // All four tensors must share a dtype (the split is dispatched by dtype).
+        let dtype = qkv_shape.dtype;
+        if q_shape.dtype != dtype || k_shape.dtype != dtype || v_shape.dtype != dtype {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA FusedQKVProj requires matching dtypes: qkv={:?}, q={:?}, k={:?}, v={:?}",
+                qkv_shape.dtype, q_shape.dtype, k_shape.dtype, v_shape.dtype
+            )));
+        }
+        if !matches!(dtype, DataType::F32 | DataType::F16) {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA native FusedQKVProj split supports F32 or F16 only (kernel constraint); got {:?}",
+                dtype
+            )));
+        }
+
+        let q_dim = (num_heads * head_dim) as i32;
+        let k_dim = (num_kv_heads * head_dim) as i32;
+        let v_dim = k_dim;
+        let fused_dim = q_dim + k_dim + v_dim;
+
+        // m = product of the leading dims (batch*seq). fused_qkv is 3D
+        // [batch, seq, fused_dim] (row-major) → flattened [m, fused_dim], the
+        // exact 2D layout split_qkv_kernel expects. Q/K/V are 3D
+        // [batch, seq, dim] → [m, dim], same row-major agreement.
+        let m = qkv_shape
+            .dims
+            .split_last()
+            .map(|(_last, leading)| leading.iter().product::<usize>())
+            .unwrap_or(0) as i32;
+
+        if qkv_shape.dims.last().copied().unwrap_or(0) as i32 != fused_dim {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA FusedQKVProj fused_dim mismatch: qkv trailing={}, expected {} (q={}+k={}+v={})",
+                qkv_shape.dims.last().copied().unwrap_or(0),
+                fused_dim,
+                q_dim,
+                k_dim,
+                v_dim
+            )));
+        }
+
+        let qkv_ptr = self.buffer_ptr(qkv_buffer)? as *const u8;
+        let q_ptr = self.buffer_ptr(q_buffer)? as *mut u8;
+        let k_ptr = self.buffer_ptr(k_buffer)? as *mut u8;
+        let v_ptr = self.buffer_ptr(v_buffer)? as *mut u8;
+
+        unsafe {
+            FusedQkvProjection::new(dtype).split_qkv(
+                qkv_ptr,
+                q_ptr,
+                k_ptr,
+                v_ptr,
+                m,
+                q_dim,
+                k_dim,
+                v_dim,
+                Some(self.stream),
+            )
+        }
+        .map_err(cuda_to_rullur_error)?;
+        Ok(())
     }
 
     fn execute_rmsnorm_native(

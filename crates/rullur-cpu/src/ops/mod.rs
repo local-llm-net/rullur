@@ -449,7 +449,7 @@ mod tests {
 
     #[test]
     fn test_fused_qkv_split() {
-        // batch*seq = 2, hidden = 4, so QKV = 12
+        // MHA: batch*seq = 2, q=k=v=4, so QKV cols = 12
         let qkv = Array2::from_shape_vec(
             (2, 12),
             vec![
@@ -461,7 +461,7 @@ mod tests {
         )
         .unwrap();
 
-        let (q, k, v) = fused_qkv_split_f32(qkv.view(), 4).unwrap();
+        let (q, k, v) = fused_qkv_split_f32(qkv.view(), 4, 4, 4).unwrap();
 
         assert_eq!(q.dim(), (2, 4));
         assert_eq!(k.dim(), (2, 4));
@@ -469,5 +469,34 @@ mod tests {
         assert_eq!(q[[0, 0]], 1.0);
         assert_eq!(k[[0, 0]], 5.0);
         assert_eq!(v[[0, 0]], 9.0);
+    }
+
+    #[test]
+    fn test_fused_qkv_split_gqa() {
+        // GQA (LLaMA-style): q_dim=4, k_dim=v_dim=2, fused=8.
+        // Row layout matches the fused-weight row-stack (Q rows, K rows, V
+        // rows) consumed by split_qkv_kernel_fp32.
+        let qkv = Array2::from_shape_vec(
+            (2, 8),
+            vec![
+                // row 0: Q[0..4], K[4..6], V[6..8]
+                1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0,
+                // row 1
+                9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0,
+            ],
+        )
+        .unwrap();
+
+        let (q, k, v) = fused_qkv_split_f32(qkv.view(), 4, 2, 2).unwrap();
+
+        assert_eq!(q.dim(), (2, 4));
+        assert_eq!(k.dim(), (2, 2));
+        assert_eq!(v.dim(), (2, 2));
+        assert_eq!(q[[0, 0]], 1.0);
+        assert_eq!(q[[1, 3]], 12.0);
+        assert_eq!(k[[0, 0]], 5.0);
+        assert_eq!(k[[1, 1]], 14.0);
+        assert_eq!(v[[0, 0]], 7.0);
+        assert_eq!(v[[1, 1]], 16.0);
     }
 }

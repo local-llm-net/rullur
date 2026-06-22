@@ -339,14 +339,28 @@ impl CpuBackend {
 
     /// Execute fused QKV projection split
     pub(super) fn execute_fused_qkv_proj(&self, op: &MicroOp, buffers: &BufferMap) -> Result<()> {
-        if let MicroOpType::FusedQKVProj { hidden_size, .. } = op.op_type {
+        if let MicroOpType::FusedQKVProj {
+            num_heads,
+            num_kv_heads,
+            head_dim,
+            ..
+        } = op.op_type
+        {
             let qkv_id = buffers[&op.inputs[0]];
             let q_out_id = buffers[&op.outputs[0]];
             let k_out_id = buffers[&op.outputs[1]];
             let v_out_id = buffers[&op.outputs[2]];
 
+            // GQA: Q = num_heads*head_dim, K = V = num_kv_heads*head_dim (LLaMA:
+            // K/V are smaller than Q). The 3D [batch, seq, fused_dim] input is
+            // flattened to 2D [batch*seq, fused_dim] by `get_tensor_f32`, so the
+            // 2D split here matches the CUDA kernel's flat layout.
+            let q_dim = num_heads * head_dim;
+            let k_dim = num_kv_heads * head_dim;
+            let v_dim = k_dim;
+
             let qkv = self.get_tensor_f32(qkv_id)?;
-            let (q, k, v) = ops::fused_qkv_split_f32(qkv.view(), hidden_size)?;
+            let (q, k, v) = ops::fused_qkv_split_f32(qkv.view(), q_dim, k_dim, v_dim)?;
 
             self.set_tensor_f32(q_out_id, q)?;
             self.set_tensor_f32(k_out_id, k)?;
