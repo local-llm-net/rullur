@@ -387,6 +387,21 @@ run_grid() {
                     --corpus "${CORPUS_DIR}" \
                     --output "${RESULTS_DIR}/${safe_model}_rullur_correct.json" || true
 
+                # D011 step 3 batched-decode identity probe: only when the cell
+                # raised gpu_max_batch>1. Sends fixed greedy prompts sequentially
+                # (batch=1, scalar CUDA path) then concurrently (batch>1,
+                # per-request launch loop) and asserts the full generated text is
+                # byte-identical per prompt — the real proof decode batching is
+                # correct (a per-prompt output-token count match is only weak
+                # evidence). Stdlib-only so it runs in the bare container.
+                if [[ "${RULLUR_GPU_MAX_BATCH:-0}" -gt 1 ]]; then
+                    echo "--- rullur batched-decode identity probe (gpu_max_batch=${RULLUR_GPU_MAX_BATCH}) ---"
+                    run_step "rullur_decodebatch_probe" python3 ./scripts/verify_batched_decode.py \
+                        --base-url http://localhost:8000 --model "${model}" \
+                        --concurrency "${RULLUR_GPU_MAX_BATCH}" \
+                        --output "${RESULTS_DIR}/${safe_model}_rullur_decodebatch_probe.json" || true
+                fi
+
                 # Final readiness probe so we see post-bench fallback counts
                 # and the production-gate signal lands in artifacts.
                 curl -s --max-time 5 http://localhost:8000/health/ready \
