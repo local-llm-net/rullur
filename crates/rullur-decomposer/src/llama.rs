@@ -372,6 +372,103 @@ impl LlamaDecomposer {
         Ok(output)
     }
 
+    /// Decompose a single MLP layer with a **fused gate+up projection**.
+    ///
+    /// Instead of 2 separate gate/up GEMMs (`decompose_mlp`), this emits ONE GEMM
+    /// into a fused `gate_up_weight` `[2*intermediate, hidden]` (a row-stack of
+    /// the gate/up weights, `[out, in]` convention — gate rows then up rows,
+    /// pure byte concatenation at load time) producing `gate_up
+    /// [batch, seq, 2*intermediate]`, then a `FusedGateUpProj` op that splits it
+    /// column-wise into gate/up (the two equal-sized halves). `Swiglu` + the
+    /// down projection are identical to the unfused path — the gate/up tensors
+    /// feeding them have the same shapes and content. The win is 2 GEMM launches
+    /// → 1 GEMM + 1 cheap split kernel per layer (~22 fewer launches/step on
+    /// TinyLlama's 22 layers, on top of the QKV fuse).
+    pub fn decompose_mlp_fused(
+        &self,
+        builder: &mut GraphBuilder,
+        input: TensorId,
+        gate_up_weight: TensorId,
+        down_weight: TensorId,
+        batch_size: usize,
+        seq_len: usize,
+    ) -> Result<TensorId> {
+        let hidden = self.metadata.hidden_size;
+        let intermediate = self.metadata.intermediate_size;
+        let fused_intermediate = 2 * intermediate;
+
+        // Fused gate+up projection: [batch*seq, hidden] @ [2*intermediate, hidden]^T
+        //   = [batch*seq, 2*intermediate] -> reshaped [batch, seq, 2*intermediate].
+        let gate_up_shape =
+            TensorShape::new(vec![batch_size, seq_len, fused_intermediate], DataType::F32);
+        let gate_up = builder.alloc_tensor(gate_up_shape);
+
+        builder.add_op(
+            MicroOpType::Gemm {
+                trans_a: false,
+                trans_b: true,
+                m: batch_size * seq_len,
+                n: fused_intermediate,
+                k: hidden,
+                alpha: 1.0,
+                beta: 0.0,
+            },
+            vec![input, gate_up_weight],
+            vec![gate_up],
+            (2 * (batch_size * seq_len * hidden * fused_intermediate)) as u64,
+        )?;
+
+        // Split gate_up -> gate [batch, seq, intermediate], up [batch, seq, intermediate].
+        // The split kernel is flat-indexed (m = batch*seq rows, 2*intermediate cols),
+        // so the 3D tensor is consumed as 2D row-major — no reshape.
+        let half_shape = TensorShape::new(vec![batch_size, seq_len, intermediate], DataType::F32);
+        let gate = builder.alloc_tensor(half_shape.clone());
+        let up = builder.alloc_tensor(half_shape);
+
+        builder.add_op(
+            MicroOpType::FusedGateUpProj {
+                hidden_size: hidden,
+                intermediate_size: intermediate,
+            },
+            vec![gate_up],
+            vec![gate, up],
+            (batch_size * seq_len * fused_intermediate) as u64,
+        )?;
+
+        // SwiGLU: element-wise activation (identical to the unfused path).
+        let swiglu_output_shape =
+            TensorShape::new(vec![batch_size, seq_len, intermediate], DataType::F32);
+        let swiglu_output = builder.alloc_tensor(swiglu_output_shape);
+
+        builder.add_op(
+            MicroOpType::Swiglu,
+            vec![gate, up],
+            vec![swiglu_output],
+            (batch_size * seq_len * intermediate * 10) as u64, // Approximate FLOPs for swish
+        )?;
+
+        // Down projection (identical to the unfused path).
+        let output_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
+        let output = builder.alloc_tensor(output_shape);
+
+        builder.add_op(
+            MicroOpType::Gemm {
+                trans_a: false,
+                trans_b: true,
+                m: batch_size * seq_len,
+                n: hidden,
+                k: intermediate,
+                alpha: 1.0,
+                beta: 0.0,
+            },
+            vec![swiglu_output, down_weight],
+            vec![output],
+            (2 * (batch_size * seq_len * intermediate * hidden)) as u64,
+        )?;
+
+        Ok(output)
+    }
+
     /// Decompose RMSNorm layer
     pub fn decompose_rms_norm(
         &self,
@@ -493,19 +590,25 @@ impl LlamaDecomposer {
         Ok(output)
     }
 
-    /// Decompose a full transformer layer with a **fused QKV projection**.
+    /// Decompose a full transformer layer with **optional fused QKV and/or fused
+    /// gate+up** projections (#18 + follow-on).
     ///
-    /// Same structure as `decompose_transformer_layer` (pre-attn norm → fused
-    /// attention → residual → pre-MLP norm → MLP → residual), but routes the
-    /// attention through `decompose_attention_fused` using the per-layer
-    /// `qkv_weight` instead of separate q/k/v weights. All non-attention ops
-    /// are byte-identical to the unfused path.
-    pub fn decompose_transformer_layer_fused(
+    /// Same structure as `decompose_transformer_layer` (pre-attn norm → attention
+    /// → residual → pre-MLP norm → MLP → residual). When `qkv_weight` is
+    /// `Some`, attention routes through `decompose_attention_fused` (1 GEMM +
+    /// `FusedQKVProj` split) using that fused weight instead of separate q/k/v.
+    /// When `gate_up_weight` is `Some`, the MLP routes through
+    /// `decompose_mlp_fused` (1 GEMM + `FusedGateUpProj` split) instead of
+    /// separate gate/up GEMMs. The two flags are independent, covering all four
+    /// combinations; all non-fused ops are byte-identical to the unfused path.
+    /// When both are `None` this is equivalent to `decompose_transformer_layer`.
+    pub fn decompose_transformer_layer_with_fuses(
         &self,
         builder: &mut GraphBuilder,
         input: TensorId,
         weights: &TransformerLayerWeights,
-        qkv_weight: TensorId,
+        qkv_weight: Option<TensorId>,
+        gate_up_weight: Option<TensorId>,
         batch_size: usize,
         seq_len: usize,
     ) -> Result<TensorId> {
@@ -518,15 +621,27 @@ impl LlamaDecomposer {
             seq_len,
         )?;
 
-        // Fused attention
-        let attn_output = self.decompose_attention_fused(
-            builder,
-            norm1_output,
-            qkv_weight,
-            weights.o_weight,
-            batch_size,
-            seq_len,
-        )?;
+        // Attention: fused QKV when qkv_weight is Some, else separate q/k/v.
+        let attn_output = match qkv_weight {
+            Some(qkv) => self.decompose_attention_fused(
+                builder,
+                norm1_output,
+                qkv,
+                weights.o_weight,
+                batch_size,
+                seq_len,
+            )?,
+            None => self.decompose_attention(
+                builder,
+                norm1_output,
+                weights.q_weight,
+                weights.k_weight,
+                weights.v_weight,
+                weights.o_weight,
+                batch_size,
+                seq_len,
+            )?,
+        };
 
         // Residual connection 1
         let input_shape = TensorShape::new(
@@ -553,16 +668,26 @@ impl LlamaDecomposer {
             seq_len,
         )?;
 
-        // MLP
-        let mlp_output = self.decompose_mlp(
-            builder,
-            norm2_output,
-            weights.gate_weight,
-            weights.up_weight,
-            weights.down_weight,
-            batch_size,
-            seq_len,
-        )?;
+        // MLP: fused gate+up when gate_up_weight is Some, else separate gate/up.
+        let mlp_output = match gate_up_weight {
+            Some(gate_up) => self.decompose_mlp_fused(
+                builder,
+                norm2_output,
+                gate_up,
+                weights.down_weight,
+                batch_size,
+                seq_len,
+            )?,
+            None => self.decompose_mlp(
+                builder,
+                norm2_output,
+                weights.gate_weight,
+                weights.up_weight,
+                weights.down_weight,
+                batch_size,
+                seq_len,
+            )?,
+        };
 
         // Residual connection 2
         let output = builder.alloc_tensor(input_shape);

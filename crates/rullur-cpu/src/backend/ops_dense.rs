@@ -370,4 +370,34 @@ impl CpuBackend {
             Err(RullurError::Backend("Expected FusedQKVProj op".to_string()))
         }
     }
+
+    /// Execute fused MLP gate+up projection split (#18 follow-on, env-gated via
+    /// RULLUR_FUSED_MLP). Splits `gate_up` `[batch*seq, 2*intermediate]` into
+    /// `gate` and `up` (the two equal-sized halves), feeding the unchanged
+    /// `Swiglu` op. Mirrors `execute_fused_qkv_proj`.
+    pub(super) fn execute_fused_gate_up_proj(
+        &self,
+        op: &MicroOp,
+        buffers: &BufferMap,
+    ) -> Result<()> {
+        if let MicroOpType::FusedGateUpProj { intermediate_size, .. } = op.op_type
+        {
+            let gate_up_id = buffers[&op.inputs[0]];
+            let gate_out_id = buffers[&op.outputs[0]];
+            let up_out_id = buffers[&op.outputs[1]];
+
+            // gate/up are the two equal-sized halves of the fused gate_up GEMM
+            // output. The 3D [batch, seq, 2*intermediate] input is flattened to
+            // 2D [batch*seq, 2*intermediate] by `get_tensor_f32`, matching the
+            // CUDA kernel's flat layout.
+            let gate_up = self.get_tensor_f32(gate_up_id)?;
+            let (gate, up) = ops::fused_gate_up_split_f32(gate_up.view(), intermediate_size)?;
+
+            self.set_tensor_f32(gate_out_id, gate)?;
+            self.set_tensor_f32(up_out_id, up)?;
+            Ok(())
+        } else {
+            Err(RullurError::Backend("Expected FusedGateUpProj op".to_string()))
+        }
+    }
 }

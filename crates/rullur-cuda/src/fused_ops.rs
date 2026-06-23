@@ -9,8 +9,8 @@ use crate::ffi::{
     fused_qkv_full_fp16, fused_qkv_full_fp32, fused_qkv_projection_bias_fp16,
     fused_qkv_projection_bias_fp32, fused_qkv_projection_fp16, fused_qkv_projection_fp32,
     fused_rmsnorm_gemm_fp16, fused_rmsnorm_gemm_fp32, gemm_bias_fp16, gemm_bias_fp32,
-    launch_rmsnorm_gemm_prepare_fp32, launch_split_qkv_fp16, launch_split_qkv_fp32, CublasHandleT,
-    CudaStreamT,
+    launch_rmsnorm_gemm_prepare_fp32, launch_split_gate_up_fp16, launch_split_gate_up_fp32,
+    launch_split_qkv_fp16, launch_split_qkv_fp32, CublasHandleT, CudaStreamT,
 };
 use crate::{CudaError, CudaResult};
 use rullur_core::DataType;
@@ -468,6 +468,86 @@ impl FusedQkvProjection {
     }
 }
 
+/// Fused MLP Gate+Up Projection operator (#18 follow-on, Tier 2).
+///
+/// Splits a fused `gate_up` GEMM output `[M, 2*intermediate]` column-wise into
+/// `gate [M, intermediate]` and `up [M, intermediate]` (the two equal-sized
+/// halves), which then feed the existing `Swiglu` op. The fused GEMM itself is
+/// handled by the existing `Gemm` dispatch (trans_b); this struct only does the
+/// column-wise split, mirroring `FusedQkvProjection::split_qkv`.
+///
+/// Memory layout (row-major):
+/// - gate_up: [M, 2*intermediate]
+/// - gate:    [M, intermediate]  (cols 0..intermediate)
+/// - up:      [M, intermediate]  (cols intermediate..2*intermediate)
+pub struct FusedMlpProjection {
+    dtype: DataType,
+}
+
+impl FusedMlpProjection {
+    pub fn new(dtype: DataType) -> Self {
+        Self { dtype }
+    }
+
+    /// Split fused gate_up output into separate gate, up tensors.
+    ///
+    /// # Arguments
+    ///
+    /// * `gate_up` - Input concatenated gate+up [M, 2*intermediate]
+    /// * `gate` - Output gate tensor [M, intermediate]
+    /// * `up` - Output up tensor [M, intermediate]
+    /// * `m` - Batch * sequence length
+    /// * `intermediate` - Per-projection (intermediate) dimension
+    /// * `stream` - Optional CUDA stream
+    ///
+    /// # Safety
+    ///
+    /// All pointers must be valid device pointers.
+    pub unsafe fn split_gate_up(
+        &self,
+        gate_up: *const u8,
+        gate: *mut u8,
+        up: *mut u8,
+        m: i32,
+        intermediate: i32,
+        stream: Option<CudaStreamT>,
+    ) -> CudaResult<()> {
+        let stream = stream.unwrap_or(ptr::null_mut());
+
+        match self.dtype {
+            DataType::F32 => {
+                launch_split_gate_up_fp32(
+                    gate_up as *const f32,
+                    gate as *mut f32,
+                    up as *mut f32,
+                    m,
+                    intermediate,
+                    stream,
+                );
+            }
+            DataType::F16 => {
+                launch_split_gate_up_fp16(
+                    gate_up as *const c_void,
+                    gate as *mut c_void,
+                    up as *mut c_void,
+                    m,
+                    intermediate,
+                    stream,
+                );
+            }
+            _ => {
+                return Err(CudaError::UnsupportedDataType(format!(
+                    "FusedMlpProjection only supports F32 and F16, got {:?}",
+                    self.dtype
+                )));
+            }
+        }
+
+        crate::check_cuda_error()?;
+        Ok(())
+    }
+}
+
 /// Fused GEMM + Bias operator (without activation)
 ///
 /// Computes: C = alpha * A @ B + bias
@@ -571,6 +651,12 @@ mod tests {
     #[test]
     fn test_fused_qkv_projection_creation() {
         let op = FusedQkvProjection::new(DataType::F32);
+        assert_eq!(op.dtype, DataType::F32);
+    }
+
+    #[test]
+    fn test_fused_mlp_projection_creation() {
+        let op = FusedMlpProjection::new(DataType::F32);
         assert_eq!(op.dtype, DataType::F32);
     }
 

@@ -89,3 +89,32 @@ pub fn fused_qkv_split_f32(
 
     Ok((q, k, v))
 }
+
+/// Fused MLP gate+up projection split: split the combined gate_up columns into
+/// gate and up (the two equal-sized halves).
+///
+/// Input `gate_up`: `[batch*seq, 2*intermediate]` (row-major; a 3D
+/// `[batch, seq, 2*intermediate]` tensor flattened to 2D by `get_tensor_f32`).
+/// `gate` is the first `intermediate` columns, `up` the second `intermediate`
+/// columns. The CUDA split kernel (`split_gate_up_kernel_fp32`) uses the same
+/// `2*intermediate` column layout, so the two backends agree on the fused-weight
+/// row order: gate rows, then up rows (see `model_loader::llama_fused_srcs`).
+pub fn fused_gate_up_split_f32(
+    gate_up: ArrayView2<f32>,
+    intermediate: usize,
+) -> Result<(Array2<f32>, Array2<f32>)> {
+    let (_rows, cols) = gate_up.dim();
+    let fused = 2 * intermediate;
+
+    if cols != fused {
+        return Err(RullurError::Backend(format!(
+            "FusedGateUp: expected {} cols (2*{}), got {}",
+            fused, intermediate, cols
+        )));
+    }
+
+    let gate = gate_up.slice(ndarray::s![.., 0..intermediate]).to_owned();
+    let up = gate_up.slice(ndarray::s![.., intermediate..fused]).to_owned();
+
+    Ok((gate, up))
+}

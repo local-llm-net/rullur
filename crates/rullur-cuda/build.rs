@@ -34,6 +34,7 @@ fn main() {
     println!("cargo:rerun-if-changed=src/fused_kernels.cu");
     println!("cargo:rerun-if-changed=src/fused_rmsnorm_gemm.cu");
     println!("cargo:rerun-if-changed=src/fused_qkv.cu");
+    println!("cargo:rerun-if-changed=src/fused_mlp.cu");
     println!("cargo:rerun-if-changed=src/rope_kernel.cu");
     println!("cargo:rerun-if-changed=src/int8_gemm.cu");
     println!("cargo:rerun-if-changed=src/awq_kernels.cu");
@@ -151,6 +152,7 @@ fn compile_cuda_kernels(cuda_path: &Path) {
         "fused_kernels",
         "fused_rmsnorm_gemm",
         "fused_qkv",
+        "fused_mlp",
         "rope_kernel",
         "int8_gemm",
         "awq_kernels",

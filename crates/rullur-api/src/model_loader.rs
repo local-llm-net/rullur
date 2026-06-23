@@ -535,15 +535,18 @@ fn phi_weight_srcs(metadata: &ModelMetadata) -> Vec<PhiSrc> {
 /// One source descriptor in the LLaMA **fused-QKV** weight-concat plan
 /// (`RULLUR_FUSED_QKV=1`).
 ///
-/// The inverse of Phi-3's split: LLaMA ships **separate** q/k/v on disk, but
-/// the fused graph allocates ONE `qkv_weight` slot per layer, so the loader
-/// must **concatenate** the three on-disk tensors into the fused slot.
-/// `Direct` names a tensor loaded verbatim (attn_norm, o_proj, norms, MLP,
-/// embed, lm_head). `QkvConcat` names the three on-disk q/k/v tensors to
-/// concatenate row-wise into the fused `qkv_weight` `[q_dim+k_dim+v_dim,
-/// hidden]` (a row-stack — valid because all three are `[out_i, hidden]`
-/// row-major sharing the `hidden` in-dim, so stacking along dim 0 is pure byte
-/// concatenation).
+/// The inverse of Phi-3's split: LLaMA ships **separate** q/k/v (and gate/up)
+/// on disk, but a fused graph allocates ONE `qkv_weight` and/or ONE
+/// `gate_up_weight` slot per layer, so the loader must **concatenate** the
+/// on-disk tensors into each fused slot. `Direct` names a tensor loaded
+/// verbatim (attn_norm, o_proj, norms, embed, lm_head, and any non-fused
+/// proj). `QkvConcat` names the three on-disk q/k/v tensors to concatenate
+/// row-wise into the fused `qkv_weight` `[q_dim+k_dim+v_dim, hidden]`.
+/// `GateUpConcat` names the two on-disk gate/up tensors to concatenate row-wise
+/// into the fused `gate_up_weight` `[2*intermediate, hidden]` (gate rows then
+/// up rows). Both are row-stacks — valid because all source tensors are
+/// `[out_i, hidden]` row-major sharing the `hidden` in-dim, so stacking along
+/// dim 0 is pure byte concatenation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LlamaFusedSrc {
     Direct(String),
@@ -552,21 +555,27 @@ enum LlamaFusedSrc {
         k: String,
         v: String,
     },
+    GateUpConcat {
+        gate: String,
+        up: String,
+    },
 }
 
 /// Build the per-graph-tensor-ID source descriptor list for the LLaMA
-/// fused-QKV path, in the exact order `LlamaModel::get_weight_tensor_ids`
-/// returns when `RULLUR_FUSED_QKV=1`:
-/// `[embed, (attn_norm, qkv, o, mlp_norm, gate, up, down)×L, final_norm,
-/// lm_head?]` — 7 per layer (vs 9 unfused).
+/// fused path, in the exact order `LlamaModel::get_weight_tensor_ids`
+/// returns: `[embed, (attn_norm, qkv|q,k,v, o, mlp_norm, gate_up|gate,up,
+/// down)×L, final_norm, lm_head?]`. Per-layer count is 9 minus (2 if
+/// `fused_qkv`) minus (1 if `fused_mlp`) — so 9 / 7 / 8 / 6 across the four
+/// flag combinations.
 ///
-/// Pure function of `metadata` — extracted so the layout is unit-testable
-/// without a session/backend (mirrors `phi_weight_srcs`). The element size is
-/// `PHI_ELEM_BYTES` (4, F32) — the same `convert_to_f32`-forced F32 landmine
-/// applies; see `PHI_ELEM_BYTES`. Respects `tie_word_embeddings` (no
-/// `lm_head` slot when tied, e.g. TinyLlama).
-fn llama_fused_srcs(metadata: &ModelMetadata) -> Vec<LlamaFusedSrc> {
-    let mut srcs: Vec<LlamaFusedSrc> = Vec::with_capacity(2 + metadata.num_layers * 7);
+/// Pure function of `metadata` + the two flags — extracted so the layout is
+/// unit-testable without a session/backend (mirrors `phi_weight_srcs`). The
+/// element size is `PHI_ELEM_BYTES` (4, F32) — the same `convert_to_f32`-forced
+/// F32 landmine applies; see `PHI_ELEM_BYTES`. Respects `tie_word_embeddings`
+/// (no `lm_head` slot when tied, e.g. TinyLlama).
+fn llama_fused_srcs(metadata: &ModelMetadata, fused_qkv: bool, fused_mlp: bool) -> Vec<LlamaFusedSrc> {
+    let per_layer = 9 - (if fused_qkv { 2 } else { 0 }) - (if fused_mlp { 1 } else { 0 });
+    let mut srcs: Vec<LlamaFusedSrc> = Vec::with_capacity(2 + metadata.num_layers * per_layer);
     srcs.push(LlamaFusedSrc::Direct("model.embed_tokens.weight".to_string()));
 
     for layer in 0..metadata.num_layers {
@@ -574,13 +583,28 @@ fn llama_fused_srcs(metadata: &ModelMetadata) -> Vec<LlamaFusedSrc> {
             "model.layers.{}.input_layernorm.weight",
             layer
         )));
-        // Concatenate the three separate on-disk QKV weights into the fused
-        // qkv_weight slot (row-stack: Q rows, then K rows, then V rows).
-        srcs.push(LlamaFusedSrc::QkvConcat {
-            q: format!("model.layers.{}.self_attn.q_proj.weight", layer),
-            k: format!("model.layers.{}.self_attn.k_proj.weight", layer),
-            v: format!("model.layers.{}.self_attn.v_proj.weight", layer),
-        });
+        if fused_qkv {
+            // Concatenate the three separate on-disk QKV weights into the fused
+            // qkv_weight slot (row-stack: Q rows, then K rows, then V rows).
+            srcs.push(LlamaFusedSrc::QkvConcat {
+                q: format!("model.layers.{}.self_attn.q_proj.weight", layer),
+                k: format!("model.layers.{}.self_attn.k_proj.weight", layer),
+                v: format!("model.layers.{}.self_attn.v_proj.weight", layer),
+            });
+        } else {
+            srcs.push(LlamaFusedSrc::Direct(format!(
+                "model.layers.{}.self_attn.q_proj.weight",
+                layer
+            )));
+            srcs.push(LlamaFusedSrc::Direct(format!(
+                "model.layers.{}.self_attn.k_proj.weight",
+                layer
+            )));
+            srcs.push(LlamaFusedSrc::Direct(format!(
+                "model.layers.{}.self_attn.v_proj.weight",
+                layer
+            )));
+        }
         srcs.push(LlamaFusedSrc::Direct(format!(
             "model.layers.{}.self_attn.o_proj.weight",
             layer
@@ -589,14 +613,23 @@ fn llama_fused_srcs(metadata: &ModelMetadata) -> Vec<LlamaFusedSrc> {
             "model.layers.{}.post_attention_layernorm.weight",
             layer
         )));
-        srcs.push(LlamaFusedSrc::Direct(format!(
-            "model.layers.{}.mlp.gate_proj.weight",
-            layer
-        )));
-        srcs.push(LlamaFusedSrc::Direct(format!(
-            "model.layers.{}.mlp.up_proj.weight",
-            layer
-        )));
+        if fused_mlp {
+            // Concatenate the two separate on-disk MLP weights into the fused
+            // gate_up_weight slot (row-stack: gate rows, then up rows).
+            srcs.push(LlamaFusedSrc::GateUpConcat {
+                gate: format!("model.layers.{}.mlp.gate_proj.weight", layer),
+                up: format!("model.layers.{}.mlp.up_proj.weight", layer),
+            });
+        } else {
+            srcs.push(LlamaFusedSrc::Direct(format!(
+                "model.layers.{}.mlp.gate_proj.weight",
+                layer
+            )));
+            srcs.push(LlamaFusedSrc::Direct(format!(
+                "model.layers.{}.mlp.up_proj.weight",
+                layer
+            )));
+        }
         srcs.push(LlamaFusedSrc::Direct(format!(
             "model.layers.{}.mlp.down_proj.weight",
             layer
@@ -1815,46 +1848,59 @@ impl ModelLoader {
         Ok(())
     }
 
-    /// Load LLaMA-family weights into the **fused-QKV** graph
-    /// (`RULLUR_FUSED_QKV=1`, #18).
+    /// Load LLaMA-family weights into the **fused** graph (`RULLUR_FUSED_QKV=1`
+    /// and/or `RULLUR_FUSED_MLP=1`; #18 + follow-on).
     ///
     /// The fused graph allocates ONE `qkv_weight` slot per layer (row-stack of
-    /// q/k/v) instead of 3 separate q/k/v slots, so the generic 1:1
-    /// name↔tensor-ID zip in `load_weights_for_metadata` does not apply. This
-    /// loader walks `llama_fused_srcs` (which matches the
-    /// `get_weight_tensor_ids` fused order exactly) and, for each `QkvConcat`
-    /// slot, concatenates the three on-disk `q_proj`/`k_proj`/`v_proj`
-    /// `[out_i, hidden]` F32 buffers into one `[q_dim+k_dim+v_dim, hidden]`
-    /// buffer (pure byte concatenation — all three share the `hidden` in-dim,
-    /// so stacking rows is contiguous). `Direct` slots fill verbatim.
+    /// q/k/v) when `RULLUR_FUSED_QKV=1`, and/or ONE `gate_up_weight` slot per
+    /// layer (row-stack of gate then up) when `RULLUR_FUSED_MLP=1`, instead of
+    /// the separate q/k/v and gate/up slots, so the generic 1:1 name↔tensor-ID
+    /// zip in `load_weights_for_metadata` does not apply. This loader walks
+    /// `llama_fused_srcs` (which matches `get_weight_tensor_ids` fused order
+    /// exactly) and, for each `QkvConcat` slot, concatenates the three on-disk
+    /// `q_proj`/`k_proj`/`v_proj` `[out_i, hidden]` F32 buffers into one
+    /// `[q_dim+k_dim+v_dim, hidden]` buffer; for each `GateUpConcat` slot, it
+    /// concatenates the two on-disk `gate_proj`/`up_proj` buffers into one
+    /// `[2*intermediate, hidden]` buffer (pure byte concatenation — all sources
+    /// share the `hidden` in-dim, so stacking rows is contiguous). `Direct`
+    /// slots fill verbatim. The two flags are independent (four combinations).
     fn load_llama_fused_weights(
         session: &InferenceSession,
         model_weights: &ModelWeights,
         weight_tensor_ids: &[TensorId],
         metadata: &ModelMetadata,
     ) -> ApiResult<()> {
-        let srcs = llama_fused_srcs(metadata);
+        use rullur_decomposer::llama_model::{fused_mlp_enabled, fused_qkv_enabled};
+
+        let fused_qkv = fused_qkv_enabled();
+        let fused_mlp = fused_mlp_enabled();
+        let srcs = llama_fused_srcs(metadata, fused_qkv, fused_mlp);
 
         if weight_tensor_ids.len() != srcs.len() {
             let head_dim = metadata.hidden_size / metadata.num_heads;
             let kv_hidden = metadata.num_kv_heads * head_dim;
             return Err(ApiError::Internal(format!(
-                "LLaMA fused-QKV loader: graph has {} tensor IDs but fused layout \
-                 expected {} (hidden={}, kv_hidden={}, layers={}, tied={}) — \
-                 is RULLUR_FUSED_QKV set consistently at graph-build and load time?",
+                "LLaMA fused loader: graph has {} tensor IDs but fused layout \
+                 expected {} (hidden={}, kv_hidden={}, layers={}, tied={}, \
+                 fused_qkv={}, fused_mlp={}) — are RULLUR_FUSED_QKV / \
+                 RULLUR_FUSED_MLP set consistently at graph-build and load time?",
                 weight_tensor_ids.len(),
                 srcs.len(),
                 metadata.hidden_size,
                 kv_hidden,
                 metadata.num_layers,
                 metadata.tie_word_embeddings,
+                fused_qkv,
+                fused_mlp,
             )));
         }
 
         tracing::info!(
-            "Loading {} LLaMA-fused weight tensors (concatenating q/k/v into {} fused qkv slots)...",
+            "Loading {} LLaMA-fused weight tensors (fused_qkv={}, fused_mlp={}; \
+             concatenating q/k/v and/or gate/up into fused slots)...",
             srcs.len(),
-            metadata.num_layers
+            fused_qkv,
+            fused_mlp,
         );
 
         let graph = session.graph();
@@ -1894,6 +1940,29 @@ impl ModelLoader {
                     fused.extend_from_slice(vb);
                     fused
                 }
+                LlamaFusedSrc::GateUpConcat { gate, up } => {
+                    let (gb, ub) = match (model_weights.get(gate), model_weights.get(up)) {
+                        (Some(g), Some(u)) => (g, u),
+                        _ => {
+                            for n in [gate, up] {
+                                if model_weights.get(n).is_none() {
+                                    missing.push(n.clone());
+                                }
+                            }
+                            continue;
+                        }
+                    };
+                    // Row-stack: gate rows, then up rows. Each is
+                    // `[intermediate, hidden]` row-major sharing the `hidden`
+                    // in-dim, so concatenating the byte slices stacks rows
+                    // contiguously (no rearrangement). The fused GEMM (trans_b)
+                    // then yields [m, 2*intermediate] and FusedGateUpProj splits
+                    // it back into the two equal-sized halves.
+                    let mut fused = Vec::with_capacity(gb.len() + ub.len());
+                    fused.extend_from_slice(gb);
+                    fused.extend_from_slice(ub);
+                    fused
+                }
             };
 
             if let Some(expected_shape) = graph.tensor_shapes.get(tensor_id) {
@@ -1902,9 +1971,10 @@ impl ModelLoader {
                     let label = match src {
                         LlamaFusedSrc::Direct(n) => n.as_str(),
                         LlamaFusedSrc::QkvConcat { q, .. } => q.as_str(),
+                        LlamaFusedSrc::GateUpConcat { gate, .. } => gate.as_str(),
                     };
                     return Err(ApiError::Internal(format!(
-                        "LLaMA fused-QKV shape mismatch for '{}' (slot {:?}): \
+                        "LLaMA fused shape mismatch for '{}' (slot {:?}): \
                          expected {} bytes ({:?}), got {} bytes",
                         label,
                         tensor_id,
@@ -1919,9 +1989,10 @@ impl ModelLoader {
                 let label = match src {
                     LlamaFusedSrc::Direct(n) => n.as_str(),
                     LlamaFusedSrc::QkvConcat { q, .. } => q.as_str(),
+                    LlamaFusedSrc::GateUpConcat { gate, .. } => gate.as_str(),
                 };
                 ApiError::Internal(format!(
-                    "LLaMA fused-QKV: failed to set tensor data for '{}': {}",
+                    "LLaMA fused: failed to set tensor data for '{}': {}",
                     label, e
                 ))
             })?;
@@ -1934,12 +2005,12 @@ impl ModelLoader {
 
         if !missing.is_empty() {
             tracing::warn!(
-                "LLaMA fused-QKV: missing {} weights: {:?}",
+                "LLaMA fused: missing {} weights: {:?}",
                 missing.len(),
                 &missing[..missing.len().min(5)]
             );
             return Err(ApiError::Internal(format!(
-                "LLaMA fused-QKV: missing {} required weights from model file",
+                "LLaMA fused: missing {} required weights from model file",
                 missing.len()
             )));
         }
@@ -1957,7 +2028,7 @@ impl ModelLoader {
         // TODO: When tensor parallelism size > 1, weights must be sharded per TP rank
         // before being loaded into the session.
         use rullur_model_loader::LlamaWeightNames;
-        use rullur_decomposer::llama_model::fused_qkv_enabled;
+        use rullur_decomposer::llama_model::{fused_mlp_enabled, fused_qkv_enabled};
 
         // Phi-3 ships fused `qkv_proj` and `gate_up_proj` tensors on disk
         // (195 names) but the rullur graph allocates them split (291
@@ -1973,21 +2044,23 @@ impl ModelLoader {
             );
         }
 
-        // #18: LLaMA-family fused-QKV path (env-gated, `RULLUR_FUSED_QKV=1`).
-        // The fused graph allocates ONE qkv_weight slot per layer (7 weights/
-        // layer vs the 9 unfused), so the generic 1:1 name↔tensor zip below
-        // does not apply — the loader must concatenate the three on-disk q/k/v
-        // weights into each fused slot. Only LLaMA-family is verified; the flag
-        // is off by default (byte-identical to HEAD).
-        if fused_qkv_enabled()
-            && matches!(
-                metadata.architecture,
-                ModelArchitecture::Llama
-                    | ModelArchitecture::Llama3
-                    | ModelArchitecture::CodeLlama
-                    | ModelArchitecture::Yi
-            )
-        {
+        // #18 + follow-on: LLaMA-family fused path (env-gated,
+        // `RULLUR_FUSED_QKV=1` and/or `RULLUR_FUSED_MLP=1`). The fused graph
+        // allocates ONE qkv_weight slot per layer when fused_qkv (7 weights/
+        // layer vs 9 unfused) and/or ONE gate_up_weight slot per layer when
+        // fused_mlp (8 weights/layer; 6 when both), so the generic 1:1
+        // name↔tensor zip below does not apply — the loader must concatenate
+        // the on-disk q/k/v and/or gate/up weights into each fused slot. Only
+        // LLaMA-family is verified; both flags are off by default
+        // (byte-identical to HEAD).
+        let llama_family = matches!(
+            metadata.architecture,
+            ModelArchitecture::Llama
+                | ModelArchitecture::Llama3
+                | ModelArchitecture::CodeLlama
+                | ModelArchitecture::Yi
+        );
+        if llama_family && (fused_qkv_enabled() || fused_mlp_enabled()) {
             return Self::load_llama_fused_weights(
                 session,
                 model_weights,
@@ -2630,13 +2703,14 @@ mod tests {
     }
 
     /// `llama_fused_srcs` must produce one source per fused-graph weight tensor
-    /// ID, in the exact order `LlamaModel::get_weight_tensor_ids` emits when
-    /// `RULLUR_FUSED_QKV=1`: `[embed, (attn_norm, qkv, o, mlp_norm, gate, up,
-    /// down)×L, final_norm, lm_head?]` — 7 per layer (vs 9 unfused). The
-    /// QkvConcat slot is the fiddly one: it names the three on-disk q/k/v
-    /// tensors the loader row-concatenates into the fused `qkv_weight`. This
-    /// test pins the count, bookends, layer-0 layout, and the tied-vs-untied
-    /// `lm_head` tail so a reorder here is caught before a GPU cell.
+    /// ID, in the exact order `LlamaModel::get_weight_tensor_ids` emits. This
+    /// test pins the **fused-QKV-only** layout (`fused_qkv=true, fused_mlp=false`):
+    /// `[embed, (attn_norm, qkv, o, mlp_norm, gate, up, down)×L, final_norm,
+    /// lm_head?]` — 7 per layer (vs 9 unfused). The QkvConcat slot is the fiddly
+    /// one: it names the three on-disk q/k/v tensors the loader row-concatenates
+    /// into the fused `qkv_weight`. This pins the count, bookends, layer-0
+    /// layout, and the tied-vs-untied `lm_head` tail. The four-combination
+    /// matrix (QKV × MLP) is covered by `test_llama_fused_srcs_four_combos`.
     #[test]
     fn test_llama_fused_srcs() {
         // --- Untied, GQA: LLaMA-3 8B (32 layers, num_kv_heads=8). ---
@@ -2646,7 +2720,7 @@ mod tests {
         assert_eq!(untied.num_kv_heads, 8); // GQA — k_dim != q_dim
         assert!(!untied.tie_word_embeddings);
 
-        let srcs = super::llama_fused_srcs(&untied);
+        let srcs = super::llama_fused_srcs(&untied, true, false);
         // 1 embed + 32×7 + 1 final_norm + 1 lm_head = 228
         assert_eq!(
             srcs.len(),
@@ -2737,7 +2811,7 @@ mod tests {
             tie_word_embeddings: true,
             eos_token_id: None,
         };
-        let srcs = super::llama_fused_srcs(&tied);
+        let srcs = super::llama_fused_srcs(&tied, true, false);
         // 1 embed + 22×7 + 1 final_norm (NO lm_head — tied) = 156
         assert_eq!(
             srcs.len(),
@@ -2757,5 +2831,124 @@ mod tests {
                     && k == "model.layers.0.self_attn.k_proj.weight"
                     && v == "model.layers.0.self_attn.v_proj.weight"
         ));
+    }
+
+    /// `llama_fused_srcs` across all four `RULLUR_FUSED_QKV × RULLUR_FUSED_MLP`
+    /// combinations. Per-layer count is 9 - 2*fused_qkv - 1*fused_mlp, so:
+    /// (off,off)=9, (on,off)=7, (off,on)=8, (on,on)=6. Pins the per-layer slot
+    /// *kind* (Direct/QkvConcat/GateUpConcat) for each combination so a
+    /// reorder between `llama_fused_srcs` and `get_weight_tensor_ids` is
+    /// caught before a GPU cell. Uses a fixed 2-layer GQA metadata for stable
+    /// arithmetic.
+    #[test]
+    fn test_llama_fused_srcs_four_combos() {
+        let m = ModelMetadata {
+            architecture: ModelArchitecture::Llama,
+            num_layers: 2,
+            hidden_size: 64,
+            num_heads: 4,
+            num_kv_heads: 2,
+            intermediate_size: 128,
+            vocab_size: 100,
+            max_seq_len: 128,
+            rope_theta: 10000.0,
+            rms_norm_eps: 1e-5,
+            sliding_window: None,
+            num_experts: None,
+            num_experts_per_token: None,
+            kv_lora_rank: None,
+            q_lora_rank: None,
+            num_shared_experts: None,
+            first_moe_layer: None,
+            routed_scaling_factor: None,
+            rope_head_dim: None,
+            tie_word_embeddings: false,
+            eos_token_id: None,
+        };
+        // total = 1 embed + per_layer*L + 1 final_norm + 1 lm_head (untied).
+        for (fqkv, fmlp, per_layer) in [(false, false, 9), (true, false, 7), (false, true, 8), (true, true, 6)] {
+            let srcs = super::llama_fused_srcs(&m, fqkv, fmlp);
+            let expected = 1 + per_layer * m.num_layers + 1 + 1;
+            assert_eq!(
+                srcs.len(), expected,
+                "combo (qkv={}, mlp={}): expected {} total, got {}",
+                fqkv, fmlp, expected, srcs.len()
+            );
+
+            // Per-layer slot kinds for layer 0 (starts at index 1):
+            //   [attn_norm(D), qkv-or-q/k/v, o(D), mlp_norm(D), gate_up-or-gate/up, down(D)]
+            // The attn/qkv/mlp halves are where the two flags bite.
+            let l0_start = 1usize;
+            let mut idx = l0_start;
+            assert!(matches!(
+                &srcs[idx],
+                LlamaFusedSrc::Direct(n) if n == "model.layers.0.input_layernorm.weight"
+            ));
+            idx += 1;
+            if fqkv {
+                assert!(matches!(
+                    &srcs[idx],
+                    LlamaFusedSrc::QkvConcat { q, k, v }
+                        if q == "model.layers.0.self_attn.q_proj.weight"
+                            && k == "model.layers.0.self_attn.k_proj.weight"
+                            && v == "model.layers.0.self_attn.v_proj.weight"
+                ));
+                idx += 1;
+            } else {
+                for (off, suffix) in [
+                    ("q_proj", "q_proj"),
+                    ("k_proj", "k_proj"),
+                    ("v_proj", "v_proj"),
+                ] {
+                    let _ = off;
+                    assert!(matches!(
+                        &srcs[idx],
+                        LlamaFusedSrc::Direct(n) if n == &format!("model.layers.0.self_attn.{}.weight", suffix)
+                    ));
+                    idx += 1;
+                }
+            }
+            assert!(matches!(
+                &srcs[idx],
+                LlamaFusedSrc::Direct(n) if n == "model.layers.0.self_attn.o_proj.weight"
+            ));
+            idx += 1;
+            assert!(matches!(
+                &srcs[idx],
+                LlamaFusedSrc::Direct(n) if n == "model.layers.0.post_attention_layernorm.weight"
+            ));
+            idx += 1;
+            if fmlp {
+                assert!(matches!(
+                    &srcs[idx],
+                    LlamaFusedSrc::GateUpConcat { gate, up }
+                        if gate == "model.layers.0.mlp.gate_proj.weight"
+                            && up == "model.layers.0.mlp.up_proj.weight"
+                ));
+                idx += 1;
+            } else {
+                assert!(matches!(
+                    &srcs[idx],
+                    LlamaFusedSrc::Direct(n) if n == "model.layers.0.mlp.gate_proj.weight"
+                ));
+                idx += 1;
+                assert!(matches!(
+                    &srcs[idx],
+                    LlamaFusedSrc::Direct(n) if n == "model.layers.0.mlp.up_proj.weight"
+                ));
+                idx += 1;
+            }
+            assert!(matches!(
+                &srcs[idx],
+                LlamaFusedSrc::Direct(n) if n == "model.layers.0.mlp.down_proj.weight"
+            ));
+            // idx now points at the last layer-0 slot (down); next is layer 1.
+            assert_eq!(
+                idx - l0_start + 1,
+                per_layer,
+                "combo (qkv={}, mlp={}): layer-0 slot count mismatch",
+                fqkv, fmlp
+            );
+        }
     }
 }

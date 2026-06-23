@@ -114,6 +114,7 @@ impl Backend for CpuBackend {
             // Advanced attention operations
             MicroOpType::PartialRoPE { .. } => self.execute_partial_rope(op, buffers),
             MicroOpType::FusedQKVProj { .. } => self.execute_fused_qkv_proj(op, buffers),
+            MicroOpType::FusedGateUpProj { .. } => self.execute_fused_gate_up_proj(op, buffers),
             MicroOpType::FusedQKVAttention { .. } => self.execute_fused_qkv_attention(op, buffers),
             // INT quantization operations
             MicroOpType::GemmInt8 { .. } => self.execute_gemm_int8(op, buffers),

@@ -416,6 +416,26 @@ extern "C" {
         stream: CudaStreamT,
     );
 
+    /// Split fused gate_up into gate, up (FP32) — #18 follow-on (MLP fuse).
+    pub fn launch_split_gate_up_fp32(
+        gate_up: *const c_float,
+        gate: *mut c_float,
+        up: *mut c_float,
+        m: c_int,
+        intermediate: c_int,
+        stream: CudaStreamT,
+    );
+
+    /// Split fused gate_up into gate, up (FP16) — #18 follow-on (MLP fuse).
+    pub fn launch_split_gate_up_fp16(
+        gate_up: *const c_void,
+        gate: *mut c_void,
+        up: *mut c_void,
+        m: c_int,
+        intermediate: c_int,
+        stream: CudaStreamT,
+    );
+
     /// Full Fused QKV: Projection + Split (FP32)
     pub fn fused_qkv_full_fp32(
         handle: CublasHandleT,

@@ -128,6 +128,15 @@ pub enum MicroOpType {
         head_dim: usize,
     },
 
+    /// Fused MLP Gate+Up Projection (LLaMA SwiGLU style, #18 follow-on).
+    /// Splits a fused `gate_up` GEMM output `[m, 2*intermediate_size]` column-wise
+    /// into `gate [m, intermediate_size]` and `up [m, intermediate_size]`, feeding
+    /// the existing `Swiglu` op. Env-gated `RULLUR_FUSED_MLP=1` (default OFF).
+    FusedGateUpProj {
+        hidden_size: usize,
+        intermediate_size: usize,
+    },
+
     /// Fused QKV Split + Attention (Falcon, BLOOM style)
     /// Takes fused QKV output and computes attention in one op
     /// Supports ALiBi positional encoding

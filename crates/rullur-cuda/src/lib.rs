@@ -102,7 +102,7 @@ pub use cuda_context::{CudaContext, CudaStream};
 #[cfg(feature = "cuda")]
 pub use fused::{FusedGemmBiasGelu, LayerNorm, RmsNorm};
 #[cfg(feature = "cuda")]
-pub use fused_ops::{FusedGemmBias, FusedQkvProjection, FusedRmsNormGemm};
+pub use fused_ops::{FusedGemmBias, FusedMlpProjection, FusedQkvProjection, FusedRmsNormGemm};
 #[cfg(feature = "cuda")]
 pub use rope::{RoPE, RoPECache};
 
@@ -847,6 +847,13 @@ impl CudaBackend {
             } => self
                 .execute_fused_qkv_proj_native(op, buffers, num_heads, num_kv_heads, head_dim)
                 .map(|_| true),
+            // Fused MLP gate+up split (#18 follow-on, env-gated via
+            // RULLUR_FUSED_MLP). The fused GEMM is handled by the existing
+            // `Gemm` dispatch; this arm only does the column-wise split of
+            // `gate_up` `[m, 2*intermediate]` into gate/up (equal halves).
+            MicroOpType::FusedGateUpProj { intermediate_size, .. } => self
+                .execute_fused_gate_up_proj_native(op, buffers, intermediate_size)
+                .map(|_| true),
             _ => Ok(false),
         };
 
@@ -1265,6 +1272,83 @@ impl CudaBackend {
                 q_dim,
                 k_dim,
                 v_dim,
+                Some(self.stream),
+            )
+        }
+        .map_err(cuda_to_rullur_error)?;
+        Ok(())
+    }
+
+    /// Splits `gate_up` `[batch, seq, 2*intermediate]` column-wise into
+    /// `gate [batch, seq, intermediate]` and `up [batch, seq, intermediate]`
+    /// (the two equal-sized halves), feeding the existing `Swiglu` op. The split
+    /// kernel is flat-indexed (`m = batch*seq` rows, `2*intermediate` cols), so
+    /// the 3D tensor is consumed as 2D row-major — no reshape op needed, and the
+    /// 3D gate/up outputs flatten to the same `[m, intermediate]` row-major
+    /// layout. F32/F16 only (the `FusedMlpProjection` kernel constraint); BF16
+    /// errors. The fused GEMM that produces `gate_up` is handled by the existing
+    /// `Gemm` dispatch — this method only does the column-wise split.
+    fn execute_fused_gate_up_proj_native(
+        &self,
+        op: &MicroOp,
+        buffers: &BufferMap,
+        intermediate_size: usize,
+    ) -> RullurResult<()> {
+        let gate_up_buffer = buffers[&op.inputs[0]];
+        let gate_buffer = buffers[&op.outputs[0]];
+        let up_buffer = buffers[&op.outputs[1]];
+
+        let gate_up_shape = self.buffer_shape(gate_up_buffer)?;
+        let gate_shape = self.buffer_shape(gate_buffer)?;
+        let up_shape = self.buffer_shape(up_buffer)?;
+
+        let dtype = gate_up_shape.dtype;
+        if gate_shape.dtype != dtype || up_shape.dtype != dtype {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA FusedGateUpProj requires matching dtypes: gate_up={:?}, gate={:?}, up={:?}",
+                gate_up_shape.dtype, gate_shape.dtype, up_shape.dtype
+            )));
+        }
+        if !matches!(dtype, DataType::F32 | DataType::F16) {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA native FusedGateUpProj split supports F32 or F16 only (kernel constraint); got {:?}",
+                dtype
+            )));
+        }
+
+        let intermediate = intermediate_size as i32;
+        let fused_dim = 2 * intermediate;
+
+        // m = product of the leading dims (batch*seq). gate_up is 3D
+        // [batch, seq, 2*intermediate] (row-major) → flattened [m, fused_dim],
+        // the 2D layout split_gate_up_kernel expects. gate/up are 3D
+        // [batch, seq, intermediate] → [m, intermediate], same row-major agreement.
+        let m = gate_up_shape
+            .dims
+            .split_last()
+            .map(|(_last, leading)| leading.iter().product::<usize>())
+            .unwrap_or(0) as i32;
+
+        if gate_up_shape.dims.last().copied().unwrap_or(0) as i32 != fused_dim {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA FusedGateUpProj fused_dim mismatch: gate_up trailing={}, expected {} (2*intermediate={})",
+                gate_up_shape.dims.last().copied().unwrap_or(0),
+                fused_dim,
+                intermediate,
+            )));
+        }
+
+        let gate_up_ptr = self.buffer_ptr(gate_up_buffer)? as *const u8;
+        let gate_ptr = self.buffer_ptr(gate_buffer)? as *mut u8;
+        let up_ptr = self.buffer_ptr(up_buffer)? as *mut u8;
+
+        unsafe {
+            FusedMlpProjection::new(dtype).split_gate_up(
+                gate_up_ptr,
+                gate_ptr,
+                up_ptr,
+                m,
+                intermediate,
                 Some(self.stream),
             )
         }

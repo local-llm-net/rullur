@@ -18,7 +18,7 @@ pub use activation::{gelu_f32, relu_f32, silu_f32, swiglu_f32};
 pub use attention::{alibi_bias_f32, apply_alibi_f32, gqa_f32, mha_f32};
 pub use binary::elementwise_binary_f32;
 pub use embedding::{embedding_lookup_f32, embedding_lookup_u32};
-pub use gemm::{fused_qkv_split_f32, gemm_f32};
+pub use gemm::{fused_gate_up_split_f32, fused_qkv_split_f32, gemm_f32};
 pub use misc::matryoshka_slice_f32;
 pub use norm::{
     l2_normalize_f32, layer_norm_affine_f32, layer_norm_f32, rms_norm_f32, rms_norm_weighted_f32,
@@ -498,5 +498,42 @@ mod tests {
         assert_eq!(k[[1, 1]], 14.0);
         assert_eq!(v[[0, 0]], 7.0);
         assert_eq!(v[[1, 1]], 16.0);
+    }
+
+    #[test]
+    fn test_fused_gate_up_split() {
+        // gate/up are equal-sized halves: intermediate=4, fused cols=8.
+        // Column layout matches the fused-weight row-stack (gate rows then up
+        // rows) consumed by split_gate_up_kernel_fp32: gate=cols[0..4],
+        // up=cols[4..8].
+        let gate_up = Array2::from_shape_vec(
+            (2, 8),
+            vec![
+                // row 0: gate[0..4], up[4..8]
+                1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0,
+                // row 1
+                9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0,
+            ],
+        )
+        .unwrap();
+
+        let (gate, up) = fused_gate_up_split_f32(gate_up.view(), 4).unwrap();
+
+        assert_eq!(gate.dim(), (2, 4));
+        assert_eq!(up.dim(), (2, 4));
+        assert_eq!(gate[[0, 0]], 1.0);
+        assert_eq!(gate[[0, 3]], 4.0);
+        assert_eq!(gate[[1, 3]], 12.0);
+        assert_eq!(up[[0, 0]], 5.0);
+        assert_eq!(up[[0, 3]], 8.0);
+        assert_eq!(up[[1, 0]], 13.0);
+        assert_eq!(up[[1, 3]], 16.0);
+    }
+
+    #[test]
+    fn test_fused_gate_up_split_dim_mismatch() {
+        // Wrong col count (7 vs expected 2*4=8) must error, not silently slice.
+        let bad = Array2::from_shape_vec((1, 7), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]).unwrap();
+        assert!(fused_gate_up_split_f32(bad.view(), 4).is_err());
     }
 }
