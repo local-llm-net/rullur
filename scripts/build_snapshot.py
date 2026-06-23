@@ -49,6 +49,12 @@ BUCKET = os.environ.get("B2_BUCKET", "rullur-bench")
 KEY_ID = os.environ.get("B2_APPLICATION_KEY_ID", "")
 APP_KEY = os.environ.get("B2_APPLICATION_KEY", "")
 
+# Pure-Python B2 uploader/downloader (scripts/b2_helper.py), base64-embedded
+# into the cell onstart so the builder has it BEFORE the source tarball is
+# extracted. Decouples log + result-marker + 2.6 MB source-pull from rclone
+# (see the onstart comment for why this matters).
+_B2_HELPER_B64 = base64.b64encode((HERE / "b2_helper.py").read_bytes()).decode()
+
 
 def _log(event: str, **kv) -> None:
     rec = {"ts": dt.datetime.now(dt.timezone.utc).isoformat(), "event": event, **kv}
@@ -295,49 +301,62 @@ def main() -> int:
     marker_remote = f"b2:{BUCKET}/{marker_key}"
 
     onstart = f"""#!/usr/bin/env bash
-set -euxo pipefail
+set -Eeuo pipefail
 exec > >(tee -a /var/log/rullur_builder.log) 2>&1
 echo "=== rullur snapshot builder $(date -u +%FT%TZ) ==="
 
-# --- rclone FIRST (curl install is fast + reliable), then start the
-#     background log-sync BEFORE the slow/hang-prone apt-get below. A prior
-#     run wedged in apt-get on a bad vast.ai instance and never reached the
-#     log-sync, leaving zero B2 artifacts to diagnose from; starting the
-#     sync here means even a bootstrap wedge uploads the partial log.
-curl -sfL https://rclone.org/install.sh | bash
-mkdir -p ~/.config/rclone
-cat > ~/.config/rclone/rclone.conf <<EOF
-[b2]
-type = b2
-account = ${{B2_APPLICATION_KEY_ID}}
-key = ${{B2_APPLICATION_KEY}}
-hard_delete = true
-EOF
+# --- Pure-Python B2 helper (bulletproof log/marker/source upload; no rclone) ---
+# Embedded as base64 so the cell has it before the source tarball is extracted.
+# Builds #1 and #2 died BLIND (zero B2 artifacts to diagnose from) when the
+# `curl rclone.org/install.sh` step / rclone's B2 auth flaked on the host: every
+# rclone upload silently failed via `|| true`, the source-pull then tripped
+# `set -e` and killed the onstart before the build ran. This helper reads creds
+# straight from env (no config file, no XDG dependency), so a broken rclone can
+# never make a run blind again — rclone stays only for the large phase-5 binary
+# upload, and even if THAT fails, the log still lands.
+echo '{_B2_HELPER_B64}' | base64 -d > /usr/local/bin/b2_helper.py
+chmod +x /usr/local/bin/b2_helper.py
+
+# --- Cred-presence check (loud + early). The other way these builds died blind
+#     is empty B2 env vars in the cell; if so, say so to the log and abort fast
+#     instead of burning 2 hours of apt+rustup for nothing. ---
+echo "cell env: B2_BUCKET=${{B2_BUCKET:-<empty>}} B2_KEY_ID_len=${{#B2_APPLICATION_KEY_ID}} B2_APP_KEY_len=${{#B2_APPLICATION_KEY}} HF_TOKEN=${{HF_TOKEN:+set}}"
+if [ -z "${{B2_APPLICATION_KEY_ID:-}}" ] || [ -z "${{B2_APPLICATION_KEY:-}}" ] || [ -z "${{B2_BUCKET:-}}" ]; then
+  echo "FATAL: B2 creds missing in cell env — cannot upload artifacts. Aborting."
+  exit 2
+fi
+
+# --- log-sync via pure-python (every 30s; survives rclone being broken) ---
 (
   while true; do
     sleep 30
-    rclone copyto /var/log/rullur_builder.log \\
-      "b2:${{B2_BUCKET}}/builder/{run_id}/onstart.log" --checksum 2>/dev/null || true
+    python3 /usr/local/bin/b2_helper.py put /var/log/rullur_builder.log "builder/{run_id}/onstart.log" 2>>/var/log/b2helper_sync.err || true
   done
 ) &
 LOG_SYNC_PID=$!
-trap "kill ${{LOG_SYNC_PID}} 2>/dev/null || true" EXIT
+trap 'kill ${{LOG_SYNC_PID}} 2>/dev/null || true' EXIT
 
-# --- Tools we need (slow / hang-prone — after log-sync so output is captured) ---
+# --- Tools: apt installs rclone (robust Debian mirror; drops the fragile
+#     single-host `curl rclone.org/install.sh` that flaked on builds #1/#2) ---
 apt-get update -y
 apt-get install -y --no-install-recommends \\
     curl ca-certificates git unzip build-essential pkg-config libssl-dev \\
-    python3 python3-pip python3-venv jq
-curl -LsSf https://astral.sh/uv/install.sh | sh
+    python3 python3-pip python3-venv jq rclone
+curl -LsSf --max-time 120 https://astral.sh/uv/install.sh | sh
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 if ! command -v cargo >/dev/null; then
-    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+    curl --proto '=https' --tlsv1.2 --max-time 180 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
     source "$HOME/.cargo/env"
 fi
 
-# --- Pull source ---
+# --- Pull source: pure-python first (robust), fall back to rclone ---
 cd /root
-rclone copyto b2:${{B2_BUCKET}}/{remote_src} /root/rullur-src.tar.gz --checksum
+if python3 /usr/local/bin/b2_helper.py get "{remote_src}" /root/rullur-src.tar.gz 2>>/var/log/b2helper_src.err; then
+  echo "source pulled via b2_helper"
+else
+  echo "b2_helper source pull failed; falling back to rclone:"; cat /var/log/b2helper_src.err
+  rclone copyto "b2:${{B2_BUCKET}}/{remote_src}" /root/rullur-src.tar.gz --checksum --retries 3
+fi
 mkdir -p /root/rullur && tar -xzf /root/rullur-src.tar.gz -C /root/rullur
 cd /root/rullur
 
@@ -356,10 +375,10 @@ if [[ $RC -eq 0 ]]; then
 else
   echo "FAIL rc=$RC sha={sha} host=$(hostname)" > /tmp/result.txt
 fi
-# Always ship the log too, so we can diagnose failures without re-renting blind.
-rclone copyto /var/log/rullur_builder.log "b2:${{B2_BUCKET}}/builder/{run_id}/onstart.log" --checksum || true
-rclone copyto /tmp/result.txt b2:${{B2_BUCKET}}/{marker_key} --checksum
-echo "marker uploaded to {marker_key}"
+# Ship log + marker via pure-python (bulletproof, independent of rclone).
+python3 /usr/local/bin/b2_helper.py put /var/log/rullur_builder.log "builder/{run_id}/onstart.log" || true
+python3 /usr/local/bin/b2_helper.py put /tmp/result.txt "builder/{run_id}/result.txt" || true
+echo "marker uploaded to builder/{run_id}/result.txt"
 """
 
     onstart_b64 = base64.b64encode(onstart.encode()).decode()
