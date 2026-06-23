@@ -693,3 +693,63 @@ next throughput increment toward vLLM parity — separate project. The 27
 cells $0.045 (batch1) + $0.100 (batch4 fail) + $0.042 (batch1 reverify) + $0.100
 (batch4 reverify) ≈ $0.31 total for the full find→fix→verify cycle. Within
 guardrails.
+
+## D018 — 2026-06-23 — Fused-proj QKV wired into the live LLaMA path, env-gated `RULLUR_FUSED_QKV=1` (default OFF); verified correct (FP-noise, not byte-identical); #18 closed
+
+The fused-QKV machinery (`MicroOpType::FusedQKVProj` op + `split_qkv_kernel_fp32`
+/ `FusedQkvProjection::split_qkv` CUDA kernel) existed but was **dead in the
+live path** — the LLaMA decomposer emitted 3 separate Q/K/V GEMMs. `e80c7e3`
+wires it in behind `RULLUR_FUSED_QKV=1` (default OFF, mirroring the
+`RULLUR_FORCE_CUDA_GRAPH` / `RULLUR_DISABLE_CUDA_GRAPH` env-gate precedent):
+one fused GEMM `Gemm(input, qkv_weight, trans_b=true -> [m, q_dim+k_dim+v_dim])`
++ `FusedQKVProj` split + unchanged RoPE/FlashAttention (3 GEMMs -> 1 GEMM + 1
+cheap split; ~44 fewer launches/step on TinyLlama's 22 layers). The unfused
+default path stays byte-identical (parallel `qkv_weights:
+Vec<Option<TensorId>>`; `[1]`-dummy q/k/v when fused to avoid VRAM waste). The
+loader `load_llama_fused_weights` arm row-concatenates the 3 on-disk q/k/v
+weights (Q rows, then K rows, then V rows — pure byte concat, all
+`[out_i, hidden]` row-major sharing the hidden in-dim) into the fused
+`qkv_weight [q_dim+k_dim+v_dim, hidden]`; GQA-aware (q_dim=num_heads*head_dim,
+k_dim=v_dim=num_kv_heads*head_dim). CPU `fused_qkv_split_f32` generalized from
+MHA-only (3*hidden) to GQA. F32/F16 only; BF16 errors (kernel constraint).
+Verification tooling in `bca3a2f` (`run_cell.py --enable-fused-qkv`,
+`verify_fused_qkv_ab.py`, `fused_qkv_ab_onstart.sh`, `run_fused_qkv_ab.py`);
+onstart hardened in `db270c1` (immediate log upload + `flush_log` on EXIT
+trap) after a bad-host instance wedged in vast.ai Bootstrap.
+
+**Verification (`20260622-2244-tl-fusedqkv-control` + `-on`, status pass):**
+two bench cells on `e80c7e3`, TinyLlama-1.1B, 4090, capture OFF,
+`gpu_max_batch=1`. Fused path loaded 157 weights (1 embed + 22x7 + 1 norm + 1
+lm_head, untied) vs control 201 (1 + 22x9 + 1 + 1); loader count-check passed
+(names<->tensor-ID order correct). 0 reshape errors, 0 `out of slots` in both;
+the `RequestId(N) not found` teardown lines appear identically = known P3
+`CHUNKED_COMPLETE_HITS_UNDRIVEN_BATCHER.md`, not a fused regression.
+Per-request greedy token-count A/B: 9/11 byte-identical; 2/5 synthetic diverge
+on the longest/capped generations (synth-512-128 127 vs 43; synth-4096-256 226
+vs 230). 9/11 match rules out a Q/K/V wiring permutation (would corrupt all 11).
+
+**A/B text probe (`20260623-0012-tl-fusedqkv-ab`, instance 42198695, status
+pass):** one instance, server started twice (`RULLUR_FUSED_QKV=1` then unset),
+same weights, greedy text diffed. Verdict **AMBIG_fpnoise_shared_prefix** —
+same=4/5, diverge-from-char0=0. The one divergence (synth-8192-128) shares a
+188-char common prefix then flips; both finish cleanly. 0 diverge-from-char-0
+rules out a wiring bug. The bench's larger divergence (synth-512-128 127 vs 43
+across two hosts) is **byte-identical (210/210) same-instance** — confirming
+the bench divergence was cross-host GPU-tiling FP-noise (the fused GEMM tiles
+differently than 3 separate Q/K/V GEMMs -> different FP accumulation order ->
+bit-different logits -> near-tie argmax flips), not a wiring bug.
+
+**Decision:** fused-QKV wire-up is **verified correct** (no wiring bug;
+correct but not byte-identical, due to GEMM-tiling FP-noise — acceptable for an
+env-gated experiment). Finding `FUSED_QKV_PROJ_WIREUP.md` **Closed by
+`e80c7e3`** (verified GPU run `20260623-0012-tl-fusedqkv-ab`). `RULLUR_FUSED_QKV`
+default stays OFF; flipping it is a separate operator decision (exactly like
+`gpu_max_batch`). Follow-ons (independent, candidates for worktree-isolated
+parallel subagents + cells 2-at-a-time): Phi-3 fused path (its `qkv_proj` is
+already fused on disk — stop splitting at load per `947eab1` + emit the fused
+graph; no concat needed), MLP `gate_up_proj` fuse (analogous), and full fused
+GEMM+split in one kernel (`FusedQkvProjection::forward_full`, deferred).
+
+**Cost:** cells $0.147 (control) + $0.042 (fused) + $0.0175 (A/B) ≈ $0.207
+total; the first A/B attempt (bad-host instance 42188285) never booted and was
+not billed. Within guardrails.

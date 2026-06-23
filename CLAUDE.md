@@ -174,6 +174,35 @@ hand-edit it. The frontmatter schema is defined in `_TEMPLATE.md`.
   `KV_CACHE_OUT_OF_SLOTS_LOG_FLOOD.md`.
 - **bf16 KV cache is decode-only** (`64be6ff`+`6caef29`); prefill still uses the
   F32 scratch path.
+- **Fused-proj QKV is wired into the LLaMA path, env-gated OFF by default**
+  (`RULLUR_FUSED_QKV=1` to enable; commit `e80c7e3`; mirrors the
+  `RULLUR_FORCE_CUDA_GRAPH` / `RULLUR_DISABLE_CUDA_GRAPH` precedent). When set,
+  the decomposer `decompose_attention_fused` emits one fused GEMM
+  `Gemm(input, qkv_weight, trans_b=true -> [m, q_dim+k_dim+v_dim])` + a
+  `FusedQKVProj` split (CUDA `split_qkv_kernel_fp32` / `FusedQkvProjection::split_qkv`)
+  instead of 3 separate Q/K/V GEMMs (~44 fewer launches/step on TinyLlama's 22
+  layers); RoPE/FlashAttention unchanged. The loader `load_llama_fused_weights`
+  arm row-concatenates the 3 on-disk q/k/v weights (Q rows, then K rows, then V
+  rows — pure byte concat) into the fused `qkv_weight`; GQA-aware
+  (q_dim=num_heads*head_dim, k_dim=v_dim=num_kv_heads*head_dim). The **default
+  unfused path stays byte-identical** (parallel `qkv_weights:
+  Vec<Option<TensorId>>`; `[1]`-dummy q/k/v when fused to avoid VRAM waste).
+  **Verified GPU** (run `20260623-0012-tl-fusedqkv-ab`, TinyLlama, 4090,
+  `e80c7e3`): same-instance A/B (server started twice, flag on then off, same
+  weights, greedy text diffed) verdict **AMBIG_fpnoise_shared_prefix** — 4/5
+  byte-identical, the 5th shares a 188-char common prefix, **0 diverge-from-
+  char-0** (rules out a Q/K/V wiring/GQA bug). The non-identical prompts are
+  **FP-noise**, not a bug: the fused GEMM (one launch, n=q_dim+k_dim+v_dim) tiles
+  differently than the 3 separate Q/K/V GEMMs → different FP accumulation order →
+  bit-different logits → near-tie argmax flips on some prompts. Correct but
+  not byte-identical — acceptable for an env-gated experiment. The `gpu_max_batch`
+  cap (`3beec3f`) and capture-OFF path apply unchanged. F32/F16 only; BF16 errors
+  (kernel constraint). The default stays OFF; flipping it is a separate operator
+  decision (exactly like `gpu_max_batch`). See
+  `docs/findings/FUSED_QKV_PROJ_WIREUP.md` + DECISIONS D018. Follow-ons (Open):
+  Phi-3 fused path (its `qkv_proj` is already fused on disk — stop splitting at
+  load per `947eab1` + emit the fused graph; no concat), MLP `gate_up_proj` fuse,
+  full fused GEMM+split in one kernel (`FusedQkvProjection::forward_full`).
 - `rullur-vulkan` is excluded from the Cargo workspace by design (shaderc-sys/ash
   not reconciled) — expected, not a bug.
 
