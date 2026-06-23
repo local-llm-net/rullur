@@ -299,20 +299,12 @@ set -euxo pipefail
 exec > >(tee -a /var/log/rullur_builder.log) 2>&1
 echo "=== rullur snapshot builder $(date -u +%FT%TZ) ==="
 
-# --- Tools we need ---
-apt-get update -y
-apt-get install -y --no-install-recommends \\
-    curl ca-certificates git unzip build-essential pkg-config libssl-dev \\
-    python3 python3-pip python3-venv jq
+# --- rclone FIRST (curl install is fast + reliable), then start the
+#     background log-sync BEFORE the slow/hang-prone apt-get below. A prior
+#     run wedged in apt-get on a bad vast.ai instance and never reached the
+#     log-sync, leaving zero B2 artifacts to diagnose from; starting the
+#     sync here means even a bootstrap wedge uploads the partial log.
 curl -sfL https://rclone.org/install.sh | bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
-if ! command -v cargo >/dev/null; then
-    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
-    source "$HOME/.cargo/env"
-fi
-
-# --- Rclone config (use env vars provided by vast.ai) ---
 mkdir -p ~/.config/rclone
 cat > ~/.config/rclone/rclone.conf <<EOF
 [b2]
@@ -321,9 +313,6 @@ account = ${{B2_APPLICATION_KEY_ID}}
 key = ${{B2_APPLICATION_KEY}}
 hard_delete = true
 EOF
-
-# --- Background log-sync — push the running log to B2 every 30 s so the
-#     driver can pull and read it at any time, even if the script hangs.
 (
   while true; do
     sleep 30
@@ -333,6 +322,18 @@ EOF
 ) &
 LOG_SYNC_PID=$!
 trap "kill ${{LOG_SYNC_PID}} 2>/dev/null || true" EXIT
+
+# --- Tools we need (slow / hang-prone — after log-sync so output is captured) ---
+apt-get update -y
+apt-get install -y --no-install-recommends \\
+    curl ca-certificates git unzip build-essential pkg-config libssl-dev \\
+    python3 python3-pip python3-venv jq
+curl -LsSf https://astral.sh/uv/install.sh | sh
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+if ! command -v cargo >/dev/null; then
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+    source "$HOME/.cargo/env"
+fi
 
 # --- Pull source ---
 cd /root
