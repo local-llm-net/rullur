@@ -744,11 +744,21 @@ correct but not byte-identical, due to GEMM-tiling FP-noise — acceptable for a
 env-gated experiment). Finding `FUSED_QKV_PROJ_WIREUP.md` **Closed by
 `e80c7e3`** (verified GPU run `20260623-0012-tl-fusedqkv-ab`). `RULLUR_FUSED_QKV`
 default stays OFF; flipping it is a separate operator decision (exactly like
-`gpu_max_batch`). Follow-ons (independent, candidates for worktree-isolated
-parallel subagents + cells 2-at-a-time): Phi-3 fused path (its `qkv_proj` is
-already fused on disk — stop splitting at load per `947eab1` + emit the fused
-graph; no concat needed), MLP `gate_up_proj` fuse (analogous), and full fused
-GEMM+split in one kernel (`FusedQkvProjection::forward_full`, deferred).
+`gpu_max_batch`). Follow-ons (attempted via two worktree forks in parallel): the
+**Phi-3 fused path is NOT a trivial verbatim fill** — a fork found Phi uses
+`trans_b:false` for all 7 GEMMs vs LLaMA's `trans_b:true`, so a verbatim-fill
+fused arm would diverge from char 0; it needs a load-time transpose (option 1,
+keeps Phi's convention) OR a Phi-wide `trans_b:true` switch + HF re-verify
+(option 2, the #2 effort) — see `docs/findings/PHI3_GEMM_TRANSPOSE_CONVENTION.md`
+(design-blocked, no code shipped — the fork stopped per "report blockers, don't
+ship guesses"). The **MLP `gate_up_proj` fuse is Tier 2** — no gate_up split
+op/kernel exists on the GPU path (the generic `Split` op is CPU-only with no
+CUDA dispatch; mamba/dbrx/mpt/starcoder may be silently broken on GPU too);
+needs a new 2-way `split_gate_up_kernel` mirroring `split_qkv`, env-gated
+`RULLUR_FUSED_MLP=1` (PLAN-ONLY from the second fork; no code shipped). Full
+fused GEMM+split in one kernel (`FusedQkvProjection::forward_full`, deferred).
+Both follow-ons turned out to be real lifts, not quick parallel wins — the
+forks correctly surfaced this before burning GPU cells on wrong code.
 
 **Cost:** cells $0.147 (control) + $0.042 (fused) + $0.0175 (A/B) ≈ $0.207
 total; the first A/B attempt (bad-host instance 42188285) never booted and was

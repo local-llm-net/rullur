@@ -200,9 +200,17 @@ hand-edit it. The frontmatter schema is defined in `_TEMPLATE.md`.
   (kernel constraint). The default stays OFF; flipping it is a separate operator
   decision (exactly like `gpu_max_batch`). See
   `docs/findings/FUSED_QKV_PROJ_WIREUP.md` + DECISIONS D018. Follow-ons (Open):
-  Phi-3 fused path (its `qkv_proj` is already fused on disk — stop splitting at
-  load per `947eab1` + emit the fused graph; no concat), MLP `gate_up_proj` fuse,
-  full fused GEMM+split in one kernel (`FusedQkvProjection::forward_full`).
+  Phi-3 fused path is **NOT a trivial verbatim fill** — Phi uses `trans_b:false`
+  for ALL 7 GEMMs (`phi.rs:57,77,95,150,188,206,235`) vs LLaMA's `trans_b:true`,
+  so a verbatim-fill fused arm would diverge from char 0; it needs a load-time
+  transpose of `qkv_proj` (option 1, keeps Phi's convention) OR a Phi-wide switch
+  to `trans_b:true` + HF re-verify (option 2, the #2 effort) — see
+  `docs/findings/PHI3_GEMM_TRANSPOSE_CONVENTION.md`. MLP `gate_up_proj` fuse is
+  **Tier 2** (no gate_up split op/kernel exists on the GPU path; the generic
+  `Split` op is CPU-only with no CUDA dispatch, so mamba/dbrx/mpt/starcoder
+  decomposers may be silently broken on GPU too) — needs a new 2-way
+  `split_gate_up_kernel` mirroring `split_qkv`, env-gated `RULLUR_FUSED_MLP=1`.
+  Full fused GEMM+split in one kernel (`FusedQkvProjection::forward_full`).
 - `rullur-vulkan` is excluded from the Cargo workspace by design (shaderc-sys/ash
   not reconciled) — expected, not a bug.
 

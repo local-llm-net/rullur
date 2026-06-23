@@ -174,6 +174,9 @@ Verdict scheme:
   [[CHUNKED_COMPLETE_HITS_UNDRIVEN_BATCHER]] (pre-existing, non-fatal).
 - [[DECODE_BATCH_INPUT_IDS_RESIZE.md]] — same verify-cell discipline (two
   cells, control + treatment, same sha).
+- [[PHI3_GEMM_TRANSPOSE_CONVENTION.md]] — the Phi-3 fused follow-on is NOT a
+  trivial verbatim fill (Phi uses `trans_b:false` vs LLaMA's `trans_b:true`);
+  the earlier "no concat needed" follow-on note is corrected there.
 - `docs/progress/runs/20260622-2244-tl-fusedqkv-control.md` — control cell.
 - `docs/progress/runs/20260622-2244-tl-fusedqkv-on.md` — fused cell.
 - `docs/progress/runs/20260623-0012-tl-fusedqkv-ab.md` — A/B text probe
