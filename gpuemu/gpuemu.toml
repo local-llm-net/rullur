@@ -1,0 +1,93 @@
+# gpuemu configuration for the rullur paged-KV kernels.
+#
+# Validates two CUDA kernels whose .cu source lives in the rullur repo:
+#   paged_kv_cache_scatter  -> attention_helpers.cu:183-231  (the scatter/write side)
+#   paged_attention_v2      -> paged_attention.cu:395-562    (the decode read side)
+#
+# Each kernel is validated against an independent fp64 numpy reference via the
+# script_based execution mode (the op_script compiles + runs the real CUDA
+# kernel on a GPU; the reference runs pure numpy). See:
+#   docs/findings/PAGED_KV_EXECUTION_DISCONNECT.md
+#
+# Run on a vast.ai 4090 cell (has GPU + nvcc + torch + numpy):
+#   gpuemu fuzz --iterations 200
+#
+# The GPU-less numpy differential harness (does NOT need a GPU) lives at
+# gpuemu/diff_fuzz_paged.py and reproduces the V2 kernel's missing-local_max-
+# broadcast bug in numpy; run it first:
+#   python3 diff_fuzz_paged.py --iterations 200
+
+[project]
+name = "rullur-paged-kv"
+framework = "pytorch"
+version = "0.1.0"
+
+[validation]
+dtypes = ["float32"]
+check_nan = true
+check_inf = true
+seed = 12345
+
+[validation.tolerances]
+float32 = 1e-5
+float16 = 1e-3
+bfloat16 = 1e-3
+
+# ----------------------------------------------------------------------------
+# Kernel 1: paged_kv_cache_scatter (the write side)
+# ----------------------------------------------------------------------------
+[[kernels]]
+name = "paged_kv_cache_scatter"
+source = "crates/rullur-cuda/src/attention_helpers.cu"
+reference = "gpuemu/scripts/ref_paged_kv_cache_scatter.py"
+execution_mode = "script_based"
+op_script = "gpuemu/scripts/run_paged_kv_cache_scatter.py"
+input_names = ["new_k", "new_v", "k_cache", "v_cache", "block_tables", "seq_lens"]
+
+[kernels.tolerances]
+float32 = 1e-5
+
+[kernels.artifact_checks]
+max_registers = 128
+max_spills = 0
+max_local_memory = 0
+required_patterns = []
+forbidden_patterns = []
+
+[kernels.invariants]
+no_nan = true
+no_inf = true
+
+# ----------------------------------------------------------------------------
+# Kernel 2: paged_attention_v2 (the decode read side)
+# ----------------------------------------------------------------------------
+[[kernels]]
+name = "paged_attention_v2"
+source = "crates/rullur-cuda/src/paged_attention.cu"
+reference = "gpuemu/scripts/ref_paged_attention_v2.py"
+execution_mode = "script_based"
+op_script = "gpuemu/scripts/run_paged_attention_v2.py"
+input_names = ["query", "k_cache", "v_cache", "block_tables", "seq_lens"]
+
+[kernels.tolerances]
+float32 = 1e-5
+
+[kernels.artifact_checks]
+max_registers = 255
+max_spills = 0
+max_local_memory = 0
+required_patterns = []
+forbidden_patterns = []
+
+[kernels.invariants]
+no_nan = true
+no_inf = true
+
+[ci]
+quick_dtypes = ["float32"]
+thorough_timeout = 3600
+parallel_jobs = 2
+
+[policies]
+fail_on_regression = true
+warn_threshold = 0.1
