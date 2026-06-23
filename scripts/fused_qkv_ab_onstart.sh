@@ -10,19 +10,37 @@ set -euo pipefail
 exec > >(tee -a /var/log/rullur_cell.log) 2>&1
 
 # Artifact subdirectory + the fuse flag are configurable so this same probe can
-# verify either the QKV fuse (#18) or the MLP gate_up fuse (#18 follow-on).
+# verify either the QKV fuse (#18) or the MLP gate_up fuse (#18 follow-on), and
+# (via run_paged_kv_ab.py) the paged-KV bridge (#24, FUSE_FLAG=RULLUR_PAGED_KV).
 # Defaults preserve the #18 QKV A/B path unchanged.
 FUSE_TAG="${FUSE_TAG:-fusedqkv-ab}"
 echo "=== fused-proj A/B probe $(date -u +%FT%TZ) run_id=${RUN_ID:-?} tag=${FUSE_TAG} ==="
 
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 
-# --- Tools ---
-apt-get update -y
-apt-get install -y --no-install-recommends curl ca-certificates git unzip jq lsof psmisc procps libnuma1
-curl -sfL https://rclone.org/install.sh | bash
+# --- Pure-Python B2 helper (bulletproof log/marker/small-file ops; no rclone) ---
+# Embedded as base64 by run_fused_qkv_ab.py (the __B2_HELPER_B64__ token is
+# replaced at render time). Decouples the log stream, the result marker, and the
+# small source/probe downloads from rclone, so a flaky `curl rclone.org/install
+# .sh` or rclone B2-auth failure (the failure mode that killed snapshot builds
+# #1/#2 BLIND) can never make this cell die with zero artifacts to diagnose
+# from. rclone (apt-installed below) stays for the large binary + model pulls.
+echo '__B2_HELPER_B64__' | base64 -d > /usr/local/bin/b2_helper.py
+chmod +x /usr/local/bin/b2_helper.py
 
-# --- Rclone config ---
+# --- Cred-presence check (loud + early; mirror build_snapshot.py) ---
+echo "cell env: B2_BUCKET=${B2_BUCKET:-<empty>} B2_KEY_ID_len=${#B2_APPLICATION_KEY_ID} B2_APP_KEY_len=${#B2_APPLICATION_KEY} HF_TOKEN=${HF_TOKEN:+set}"
+if [ -z "${B2_APPLICATION_KEY_ID:-}" ] || [ -z "${B2_APPLICATION_KEY:-}" ] || [ -z "${B2_BUCKET:-}" ]; then
+  echo "FATAL: B2 creds missing in cell env — cannot upload artifacts. Aborting."
+  exit 2
+fi
+
+# --- Tools: apt installs rclone (robust Debian mirror; drops the fragile
+#     single-host `curl rclone.org/install.sh` that flaked on builds #1/#2) ---
+apt-get update -y
+apt-get install -y --no-install-recommends curl ca-certificates git unzip jq lsof psmisc procps libnuma1 rclone
+
+# --- Rclone config (for the large binary + model downloads; log/marker use b2_helper) ---
 mkdir -p ~/.config/rclone
 cat > ~/.config/rclone/rclone.conf <<EOF
 [b2]
@@ -32,54 +50,61 @@ key = ${B2_APPLICATION_KEY}
 hard_delete = true
 EOF
 
-# Final log flush on any exit (so a crash still uploads what we have).
+# Final log flush on any exit via b2_helper (survives rclone being broken).
 flush_log() {
-  rclone copyto /var/log/rullur_cell.log "b2:${B2_BUCKET}/cells/${RUN_ID}/${FUSE_TAG}/onstart.log" --checksum 2>/dev/null || true
+  python3 /usr/local/bin/b2_helper.py put /var/log/rullur_cell.log "cells/${RUN_ID}/${FUSE_TAG}/onstart.log" 2>/dev/null || true
 }
-# --- Log streamer ---
+# --- Log streamer (pure-python; every 30s) ---
 (
-  while true; do
-    sleep 30
-    rclone copyto /var/log/rullur_cell.log "b2:${B2_BUCKET}/cells/${RUN_ID}/${FUSE_TAG}/onstart.log" --checksum 2>/dev/null || true
-  done
+  while true; do sleep 30; flush_log; done
 ) &
 LOG_SYNC_PID=$!
 trap 'kill ${LOG_SYNC_PID} 2>/dev/null || true; flush_log' EXIT
-# Immediate first upload so we can see progress / early crashes without waiting 30s.
-flush_log
+flush_log  # immediate first upload so early crashes are visible without 30s wait
 
 cd /root
 mkdir -p snapshots models scripts
 
-# --- Pull newest rullur binary (e80c7e3) ---
+# --- Pull newest rullur binary (rclone; large ~100 MB, retries) ---
 NEWEST_RULLUR_REMOTE=$(rclone lsf "b2:${B2_BUCKET}/snapshots/" --max-depth 1 \
     --format tp --separator "|" 2>/dev/null \
     | awk -F'|' '$2 ~ /^rullur-cuda-release-.*\.tar\.gz$/ {print $1"|"$2}' \
     | sort -r | head -1 | cut -d'|' -f2)
 echo "pull rullur binary: $NEWEST_RULLUR_REMOTE"
-rclone copyto "b2:${B2_BUCKET}/snapshots/$NEWEST_RULLUR_REMOTE" /root/rullur-bin.tar.gz --checksum
+rclone copyto "b2:${B2_BUCKET}/snapshots/$NEWEST_RULLUR_REMOTE" /root/rullur-bin.tar.gz --checksum --retries 3
 tar -xzf /root/rullur-bin.tar.gz -C /root
 test -x /root/rullur || { echo "FAIL: no /root/rullur"; exit 1; }
 
-# --- Pull source (for the probe + generate_model_config scripts) ---
+# --- Pull source (b2_helper first — robust; rclone fallback). Needed for the
+#     generate_model_config.py script. ---
 SRC_REMOTE=$(rclone lsf "b2:${B2_BUCKET}/snapshots-src/" --max-depth 1 \
     --format tp --separator "|" 2>/dev/null \
     | awk -F'|' '$2 ~ /\.tar\.gz$/ {print $1"|"$2}' | sort -r | head -1 | cut -d'|' -f2)
 echo "pull source: $SRC_REMOTE"
-rclone copyto "b2:${B2_BUCKET}/snapshots-src/$SRC_REMOTE" /root/rullur-src.tar.gz --checksum
+if python3 /usr/local/bin/b2_helper.py get "snapshots-src/$SRC_REMOTE" /root/rullur-src.tar.gz 2>>/var/log/b2helper_src.err; then
+  echo "source via b2_helper"
+else
+  echo "b2_helper source pull failed; rclone fallback:"; cat /var/log/b2helper_src.err
+  rclone copyto "b2:${B2_BUCKET}/snapshots-src/$SRC_REMOTE" /root/rullur-src.tar.gz --checksum --retries 3
+fi
 mkdir -p /root/rullur-src && tar -xzf /root/rullur-src.tar.gz -C /root/rullur-src
 cp -r /root/rullur-src/scripts/* /root/scripts/
 
-# Pull the A/B probe from B2 scripts/ — the snapshot's source tarball is built
-# from a sha that may predate this probe script, so don't rely on it being
-# present. Canonical copy lives at b2:rullur-bench/scripts/verify_fused_qkv_ab.py.
-rclone copyto "b2:${B2_BUCKET}/scripts/verify_fused_qkv_ab.py" /root/scripts/verify_fused_qkv_ab.py --checksum
+# Pull the A/B probe from B2 scripts/ (b2_helper first; rclone fallback) — the
+# snapshot's source tarball is built from a sha that may predate this probe, so
+# don't rely on it being present. Canonical copy: b2:rullur-bench/scripts/.
+if python3 /usr/local/bin/b2_helper.py get "scripts/verify_fused_qkv_ab.py" /root/scripts/verify_fused_qkv_ab.py 2>>/var/log/b2helper_probe.err; then
+  echo "probe via b2_helper"
+else
+  echo "b2_helper probe pull failed; rclone fallback:"; cat /var/log/b2helper_probe.err
+  rclone copyto "b2:${B2_BUCKET}/scripts/verify_fused_qkv_ab.py" /root/scripts/verify_fused_qkv_ab.py --checksum
+fi
 test -f /root/scripts/verify_fused_qkv_ab.py || { echo "FAIL: probe script not found"; exit 1; }
 
-# --- Pull + extract model ---
+# --- Pull + extract model (rclone; large ~GBs, retries) ---
 SAFE_MODEL="${HF_MODEL//\//--}"
 echo "pull model: ${SAFE_MODEL}.tar.gz"
-rclone copyto "b2:${B2_BUCKET}/models/${SAFE_MODEL}.tar.gz" /root/model.tar.gz --checksum
+rclone copyto "b2:${B2_BUCKET}/models/${SAFE_MODEL}.tar.gz" /root/model.tar.gz --checksum --retries 3
 mkdir -p /root/models
 tar -xzf /root/model.tar.gz -C /root/models
 MODEL_DIR="/root/models/${HF_MODEL}"
@@ -178,10 +203,12 @@ else
   echo "SUCCESS ${FUSE_TAG} verdict=$VERDICT host=$(hostname)" > /tmp/result.txt
 fi
 
-# --- Upload artifacts ---
-rclone copy /tmp/ab "b2:${B2_BUCKET}/cells/${RUN_ID}/${FUSE_TAG}/" --checksum
-rclone copyto /var/log/rullur_cell.log "b2:${B2_BUCKET}/cells/${RUN_ID}/${FUSE_TAG}/onstart.log" --checksum || true
-rclone copyto /tmp/result.txt "b2:${B2_BUCKET}/cells/${RUN_ID}/${FUSE_TAG}/result.txt" --checksum
+# --- Upload artifacts: ab/ dir via rclone (directory copy); marker + log via
+#     b2_helper (bulletproof — the driver polls the marker, so it MUST land even
+#     if rclone is broken) ---
+rclone copy /tmp/ab "b2:${B2_BUCKET}/cells/${RUN_ID}/${FUSE_TAG}/" --checksum || true
 rclone copyto /tmp/rullur_1.log "b2:${B2_BUCKET}/cells/${RUN_ID}/${FUSE_TAG}/rullur_fused.log" --checksum || true
 rclone copyto /tmp/rullur_0.log "b2:${B2_BUCKET}/cells/${RUN_ID}/${FUSE_TAG}/rullur_control.log" --checksum || true
-echo "marker uploaded"
+python3 /usr/local/bin/b2_helper.py put /var/log/rullur_cell.log "cells/${RUN_ID}/${FUSE_TAG}/onstart.log" || true
+python3 /usr/local/bin/b2_helper.py put /tmp/result.txt "cells/${RUN_ID}/${FUSE_TAG}/result.txt" || true
+echo "marker uploaded to cells/${RUN_ID}/${FUSE_TAG}/result.txt"
