@@ -158,7 +158,8 @@ def find_gpu_offer(tier: str, max_dph: float,
 def create_instance(offer: dict, label: str, onstart_b64: str,
                     enable_cuda_graph: bool = False,
                     gpu_max_batch: int = 0,
-                    enable_fused_qkv: bool = False) -> int | None:
+                    enable_fused_qkv: bool = False,
+                    enable_paged_kv: bool = False) -> int | None:
     # CUDA graph capture default: OFF. The runtime classifier in rullur-cuda
     # defaults to "cuda-ada" (sm_version=89) when RULLUR_CUDA_ARCH/CUDA_ARCH
     # are unset, which turns capture on even on Ampere where the captured
@@ -188,6 +189,12 @@ def create_instance(offer: dict, label: str, onstart_b64: str,
     # inherits it regardless of vast.ai env propagation into nested shells.
     if enable_fused_qkv:
         env["RULLUR_FUSED_QKV"] = "1"
+    # Paged-KV experiment (#24): route CUDA attention through the 4D paged KV
+    # cache + PagedAttentionV2 + block tables + scatter kernel. Default off —
+    # the verified FlashAttention over the flat CudaKVCache path stays
+    # byte-identical. Gated behind the paged-KV A/B token-identity cell first.
+    if enable_paged_kv:
+        env["RULLUR_PAGED_KV"] = "1"
     payload = {
         "client_id": "me",
         "image": "pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel",
@@ -258,7 +265,8 @@ def build_onstart(*, run_id: str, cell_id: str, hf_name: str, gpu_tier: str,
                   engines: str, marker_key: str,
                   enable_cuda_graph: bool = False,
                   gpu_max_batch: int = 0,
-                  enable_fused_qkv: bool = False) -> str:
+                  enable_fused_qkv: bool = False,
+                  enable_paged_kv: bool = False) -> str:
     cuda_graph_env = (
         'RULLUR_FORCE_CUDA_GRAPH="1"'
         if enable_cuda_graph
@@ -271,6 +279,14 @@ def build_onstart(*, run_id: str, cell_id: str, hf_name: str, gpu_tier: str,
         'RULLUR_FUSED_QKV="1"'
         if enable_fused_qkv
         else 'RULLUR_FUSED_QKV=""'
+    )
+    # Paged-KV (#24): same empty-when-off pattern so the export line is a
+    # harmless no-op; `RULLUR_PAGED_KV="1"` when on. Read at graph-build time in
+    # LlamaModel::new (paged_kv_enabled). Default off keeps the FlashAttention path.
+    paged_kv_env = (
+        'RULLUR_PAGED_KV="1"'
+        if enable_paged_kv
+        else 'RULLUR_PAGED_KV=""'
     )
     # Exported into the payload env so vast_test_payload.sh threads it into
     # generate_model_config.py (D011 step 3 batched-decode override). 0 = the
@@ -447,6 +463,9 @@ export {cuda_graph_env}
 # Fused-proj QKV experiment (#18): default off (empty) keeps the verified
 # 3-Gemm LLaMA path; on wires FusedQKVProj + split_qkv into the live path.
 export {fused_qkv_env}
+# Paged-KV experiment (#24): default off (empty) keeps the verified
+# FlashAttention path; on routes attention through the 4D paged KV cache.
+export {paged_kv_env}
 # vast_test_payload.sh runs all 4 engines unconditionally unless SKIP_ENGINES
 # names them. Derive SKIP_ENGINES from --engines so a "--engines vllm" cell
 # actually runs only vllm (otherwise rullur runs first for 10 minutes and
@@ -494,6 +513,9 @@ def main() -> int:
     ap.add_argument("--enable-fused-qkv", action="store_true",
                     help="Set RULLUR_FUSED_QKV=1 — wire FusedQKVProj + split_qkv into the "
                          "live LLaMA path (1 GEMM + 1 split vs 3 Q/K/V GEMMs). Default off.")
+    ap.add_argument("--enable-paged-kv", action="store_true",
+                    help="Set RULLUR_PAGED_KV=1 — route CUDA attention through the 4D paged "
+                         "KV cache + PagedAttentionV2 + block tables (#24). Default off.")
     args = ap.parse_args()
 
     _check_env()
@@ -512,6 +534,7 @@ def main() -> int:
         enable_cuda_graph=args.enable_cuda_graph,
         gpu_max_batch=args.gpu_max_batch,
         enable_fused_qkv=args.enable_fused_qkv,
+        enable_paged_kv=args.enable_paged_kv,
     )
     onstart_b64 = base64.b64encode(onstart.encode()).decode()
 
@@ -533,7 +556,8 @@ def main() -> int:
     iid = create_instance(offer, label, onstart_b64,
                           enable_cuda_graph=args.enable_cuda_graph,
                           gpu_max_batch=args.gpu_max_batch,
-                          enable_fused_qkv=args.enable_fused_qkv)
+                          enable_fused_qkv=args.enable_fused_qkv,
+                          enable_paged_kv=args.enable_paged_kv)
     if iid is None:
         return 1
 
