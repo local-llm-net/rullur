@@ -63,9 +63,10 @@ def find_4090_offer(max_dph, skip_ids):
     return offers[0] if offers else None
 
 
-def create_instance(offer, label, onstart_b64, run_id, hf_model):
+def create_instance(offer, label, onstart_b64, run_id, hf_model, fuse_flag, fuse_tag):
     env = {"B2_APPLICATION_KEY_ID": KEY_ID, "B2_APPLICATION_KEY": APP_KEY,
-           "B2_BUCKET": BUCKET, "RUN_ID": run_id, "HF_MODEL": hf_model}
+           "B2_BUCKET": BUCKET, "RUN_ID": run_id, "HF_MODEL": hf_model,
+           "FUSE_FLAG": fuse_flag, "FUSE_TAG": fuse_tag}
     payload = {"client_id": "me", "image": "pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel",
                "disk": 200, "label": label, "env": env,
                "onstart": f"echo '{onstart_b64}' | base64 -d > /onstart.sh && bash /onstart.sh",
@@ -108,20 +109,25 @@ def main():
     ap.add_argument("--max-dph", type=float, default=0.60)
     ap.add_argument("--poll-min", type=int, default=60)
     ap.add_argument("--skip-offers", default="")
+    ap.add_argument("--fuse-flag", default="RULLUR_FUSED_QKV",
+                    help="env flag to toggle on/off (RULLUR_FUSED_QKV or RULLUR_FUSED_MLP)")
+    ap.add_argument("--tag", default="fusedqkv-ab",
+                    help="artifact subdirectory under cells/$RUN_ID/ (fusedqkv-ab or fusedmlp-ab)")
     args = ap.parse_args()
     _check_env()
     skip = {int(x) for x in args.skip_offers.split(",") if x.strip()}
     offer = find_4090_offer(args.max_dph, skip)
     if not offer:
         print("[ab] no 4090 offer", file=sys.stderr); return 1
-    print(f"[ab] offer_selected id={offer['id']} dph={offer.get('dph_total')}")
+    print(f"[ab] offer_selected id={offer['id']} dph={offer.get('dph_total')} fuse_flag={args.fuse_flag} tag={args.tag}")
     onstart = ONSTART_SCRIPT.read_text()
     onstart_b64 = base64.b64encode(onstart.encode()).decode()
-    iid = create_instance(offer, f"rullur:{args.run_id}", onstart_b64, args.run_id, args.hf_name)
+    iid = create_instance(offer, f"rullur:{args.run_id}", onstart_b64, args.run_id, args.hf_name,
+                          args.fuse_flag, args.tag)
     if iid is None:
         return 1
     start = time.time()
-    marker_remote = f"b2:{BUCKET}/cells/{args.run_id}/fusedqkv-ab/result.txt"
+    marker_remote = f"b2:{BUCKET}/cells/{args.run_id}/{args.tag}/result.txt"
     try:
         result = poll_marker(marker_remote, args.poll_min)
         if result is None:

@@ -8,7 +8,12 @@
 # result marker + uploads ab/{fused,control,diff}.json + onstart.log to B2.
 set -euo pipefail
 exec > >(tee -a /var/log/rullur_cell.log) 2>&1
-echo "=== fused-qkv A/B probe $(date -u +%FT%TZ) run_id=${RUN_ID:-?} ==="
+
+# Artifact subdirectory + the fuse flag are configurable so this same probe can
+# verify either the QKV fuse (#18) or the MLP gate_up fuse (#18 follow-on).
+# Defaults preserve the #18 QKV A/B path unchanged.
+FUSE_TAG="${FUSE_TAG:-fusedqkv-ab}"
+echo "=== fused-proj A/B probe $(date -u +%FT%TZ) run_id=${RUN_ID:-?} tag=${FUSE_TAG} ==="
 
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 
@@ -29,13 +34,13 @@ EOF
 
 # Final log flush on any exit (so a crash still uploads what we have).
 flush_log() {
-  rclone copyto /var/log/rullur_cell.log "b2:${B2_BUCKET}/cells/${RUN_ID}/fusedqkv-ab/onstart.log" --checksum 2>/dev/null || true
+  rclone copyto /var/log/rullur_cell.log "b2:${B2_BUCKET}/cells/${RUN_ID}/${FUSE_TAG}/onstart.log" --checksum 2>/dev/null || true
 }
 # --- Log streamer ---
 (
   while true; do
     sleep 30
-    rclone copyto /var/log/rullur_cell.log "b2:${B2_BUCKET}/cells/${RUN_ID}/fusedqkv-ab/onstart.log" --checksum 2>/dev/null || true
+    rclone copyto /var/log/rullur_cell.log "b2:${B2_BUCKET}/cells/${RUN_ID}/${FUSE_TAG}/onstart.log" --checksum 2>/dev/null || true
   done
 ) &
 LOG_SYNC_PID=$!
@@ -87,24 +92,28 @@ python3 /root/scripts/generate_model_config.py \
 echo "=== rullur_config ==="; cat "$RULLUR_CONFIG"
 
 # --- start_server <fused_value> : "1" = fused, "0" = control (unset) ---
+# The flag name is configurable via the FUSE_FLAG env var (set by the launcher)
+# so the same probe can verify either RULLUR_FUSED_QKV or RULLUR_FUSED_MLP. Defaults
+# to RULLUR_FUSED_QKV (the #18 QKV A/B path is unchanged).
+FUSE_FLAG="${FUSE_FLAG:-RULLUR_FUSED_QKV}"
 start_server() {
   local fused="$1"
   pkill -f "rullur serve" 2>/dev/null || true
   sleep 2
   local extra_env
   if [[ "$fused" == "1" ]]; then
-    extra_env='RULLUR_FUSED_QKV=1'
+    extra_env="${FUSE_FLAG}=1"
   else
-    extra_env='RULLUR_FUSED_QKV=0'
+    extra_env="${FUSE_FLAG}=0"
   fi
-  echo "=== starting rullur (RULLUR_FUSED_QKV=$fused, RULLUR_DISABLE_CUDA_GRAPH=1) ==="
+  echo "=== starting rullur (${FUSE_FLAG}=$fused, RULLUR_DISABLE_CUDA_GRAPH=1) ==="
   env $extra_env RULLUR_DISABLE_CUDA_GRAPH=1 RULLUR_LOG=info \
       /root/rullur serve --config "$RULLUR_CONFIG" > /tmp/rullur_${fused}.log 2>&1 &
   local pid=$!
   # Wait for readiness (up to 90s).
   for i in $(seq 1 90); do
     if curl -s --max-time 3 http://127.0.0.1:8000/health/ready >/dev/null 2>&1; then
-      echo "ready after ${i}s (RULLUR_FUSED_QKV=$fused)"
+      echo "ready after ${i}s (${FUSE_FLAG}=$fused)"
       return 0
     fi
     if ! kill -0 "$pid" 2>/dev/null; then
@@ -162,17 +171,17 @@ open("/tmp/ab/verdict.txt","w").write(verdict)
 PYDIFF
 
 VERDICT=$(cat /tmp/ab/verdict.txt)
-echo "fused-qkv A/B verdict: $VERDICT"
+echo "fused-proj A/B verdict: $VERDICT (tag=${FUSE_TAG})"
 if [[ "$VERDICT" == "FAIL_wiring_suspected" ]]; then
-  echo "FAIL fusedqkv-ab verdict=$VERDICT host=$(hostname)" > /tmp/result.txt
+  echo "FAIL ${FUSE_TAG} verdict=$VERDICT host=$(hostname)" > /tmp/result.txt
 else
-  echo "SUCCESS fusedqkv-ab verdict=$VERDICT host=$(hostname)" > /tmp/result.txt
+  echo "SUCCESS ${FUSE_TAG} verdict=$VERDICT host=$(hostname)" > /tmp/result.txt
 fi
 
 # --- Upload artifacts ---
-rclone copy /tmp/ab "b2:${B2_BUCKET}/cells/${RUN_ID}/fusedqkv-ab/" --checksum
-rclone copyto /var/log/rullur_cell.log "b2:${B2_BUCKET}/cells/${RUN_ID}/fusedqkv-ab/onstart.log" --checksum || true
-rclone copyto /tmp/result.txt "b2:${B2_BUCKET}/cells/${RUN_ID}/fusedqkv-ab/result.txt" --checksum
-rclone copyto /tmp/rullur_1.log "b2:${B2_BUCKET}/cells/${RUN_ID}/fusedqkv-ab/rullur_fused.log" --checksum || true
-rclone copyto /tmp/rullur_0.log "b2:${B2_BUCKET}/cells/${RUN_ID}/fusedqkv-ab/rullur_control.log" --checksum || true
+rclone copy /tmp/ab "b2:${B2_BUCKET}/cells/${RUN_ID}/${FUSE_TAG}/" --checksum
+rclone copyto /var/log/rullur_cell.log "b2:${B2_BUCKET}/cells/${RUN_ID}/${FUSE_TAG}/onstart.log" --checksum || true
+rclone copyto /tmp/result.txt "b2:${B2_BUCKET}/cells/${RUN_ID}/${FUSE_TAG}/result.txt" --checksum
+rclone copyto /tmp/rullur_1.log "b2:${B2_BUCKET}/cells/${RUN_ID}/${FUSE_TAG}/rullur_fused.log" --checksum || true
+rclone copyto /tmp/rullur_0.log "b2:${B2_BUCKET}/cells/${RUN_ID}/${FUSE_TAG}/rullur_control.log" --checksum || true
 echo "marker uploaded"
