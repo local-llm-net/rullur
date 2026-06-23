@@ -78,6 +78,7 @@ impl PagedAttention {
                 batch_size as c_int,
                 layer_idx as c_int,
                 self.num_heads as c_int,
+                self.num_heads as c_int, // num_kv_heads (MHA wrapper: == num_heads)
                 self.head_dim as c_int,
                 self.num_blocks as c_int,
                 max_num_blocks_per_seq as c_int,
@@ -139,6 +140,7 @@ impl PagedAttention {
                 batch_size as c_int,
                 layer_idx as c_int,
                 self.num_heads as c_int,
+                self.num_heads as c_int, // num_kv_heads (MHA wrapper: == num_heads)
                 self.head_dim as c_int,
                 self.num_blocks as c_int,
                 max_num_blocks_per_seq as c_int,
@@ -229,6 +231,7 @@ impl PagedAttentionV2 {
                     batch_size as c_int,
                     layer_idx as c_int,
                     self.num_heads as c_int,
+                    self.num_heads as c_int, // num_kv_heads (MHA wrapper: == num_heads)
                     self.head_dim as c_int,
                     self.num_blocks as c_int,
                     max_num_blocks_per_seq as c_int,
@@ -248,6 +251,7 @@ impl PagedAttentionV2 {
                     batch_size as c_int,
                     layer_idx as c_int,
                     self.num_heads as c_int,
+                    self.num_heads as c_int, // num_kv_heads (MHA wrapper: == num_heads)
                     self.head_dim as c_int,
                     self.num_blocks as c_int,
                     max_num_blocks_per_seq as c_int,
@@ -292,6 +296,7 @@ impl PagedAttentionV2 {
                     batch_size as c_int,
                     layer_idx as c_int,
                     self.num_heads as c_int,
+                    self.num_heads as c_int, // num_kv_heads (MHA wrapper: == num_heads)
                     self.head_dim as c_int,
                     self.num_blocks as c_int,
                     max_num_blocks_per_seq as c_int,
@@ -311,6 +316,7 @@ impl PagedAttentionV2 {
                     batch_size as c_int,
                     layer_idx as c_int,
                     self.num_heads as c_int,
+                    self.num_heads as c_int, // num_kv_heads (MHA wrapper: == num_heads)
                     self.head_dim as c_int,
                     self.num_blocks as c_int,
                     max_num_blocks_per_seq as c_int,
@@ -352,6 +358,7 @@ impl PagedAttentionV2 {
                     batch_size as c_int,
                     layer_idx as c_int,
                     self.num_heads as c_int,
+                    self.num_heads as c_int, // num_kv_heads (MHA wrapper: == num_heads)
                     self.head_dim as c_int,
                     self.num_blocks as c_int,
                     max_num_blocks_per_seq as c_int,
@@ -371,6 +378,7 @@ impl PagedAttentionV2 {
                     batch_size as c_int,
                     layer_idx as c_int,
                     self.num_heads as c_int,
+                    self.num_heads as c_int, // num_kv_heads (MHA wrapper: == num_heads)
                     self.head_dim as c_int,
                     self.num_blocks as c_int,
                     max_num_blocks_per_seq as c_int,
