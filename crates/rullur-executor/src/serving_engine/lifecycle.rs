@@ -98,11 +98,20 @@ impl<M: ServableModel> ServingEngine<M> {
         );
         request.prefix_len = prefix_len;
 
-        self.batcher.add_request(request.clone())?;
-
-        // Also add to chunked scheduler if enabled
+        // Enqueue into exactly one scheduler: the chunked scheduler when
+        // enabled (the default, chunk_size > 0), otherwise the continuous
+        // batcher. `step()` dispatches chunked XOR continuous, so exactly one
+        // is ever driven. Enqueueing into both (the old behavior) left a stale
+        // entry in the never-driven `ContinuousBatcher.waiting` on the chunked
+        // path, whose `complete_request`/`abort_request` then returned
+        // `Request not found` and propagated to a `tracing::error!` per request
+        // at teardown (P3 log-hygiene; no correctness impact — see
+        // CHUNKED_COMPLETE_HITS_UNDRIVEN_BATCHER.md). The old `request.clone()`
+        // is no longer needed since only one scheduler receives the request.
         if let Some(ref scheduler) = self.chunked_scheduler {
             scheduler.add_request(request)?;
+        } else {
+            self.batcher.add_request(request)?;
         }
 
         // Set KV cache metadata for prefix-hit requests so append starts at the right offset
@@ -127,8 +136,9 @@ impl<M: ServableModel> ServingEngine<M> {
     pub fn cancel_request(&self, request_id: RequestId) -> Result<()> {
         if let Some(ref scheduler) = self.chunked_scheduler {
             let _ = scheduler.abort_request(request_id);
+        } else {
+            self.batcher.abort_request(request_id)?;
         }
-        self.batcher.abort_request(request_id)?;
         self.generated_tokens.lock().remove(&request_id);
 
         // Mark as cancelled
@@ -194,8 +204,9 @@ impl<M: ServableModel> ServingEngine<M> {
 
         if let Some(ref scheduler) = self.chunked_scheduler {
             let _ = scheduler.complete_request(request_id);
+        } else {
+            self.batcher.complete_request(request_id)?;
         }
-        self.batcher.complete_request(request_id)?;
         self.generated_tokens.lock().remove(&request_id);
 
         // Remove from radix cache (decrement ref count, enable eviction)
