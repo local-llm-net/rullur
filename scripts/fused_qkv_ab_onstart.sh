@@ -19,14 +19,14 @@ echo "=== fused-proj A/B probe $(date -u +%FT%TZ) run_id=${RUN_ID:-?} tag=${FUSE
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 
 # --- Pure-Python B2 helper (bulletproof log/marker/small-file ops; no rclone) ---
-# Embedded as base64 by run_fused_qkv_ab.py (the __B2_HELPER_B64__ token is
-# replaced at render time). Decouples the log stream, the result marker, and the
-# small source/probe downloads from rclone, so a flaky `curl rclone.org/install
-# .sh` or rclone B2-auth failure (the failure mode that killed snapshot builds
-# #1/#2 BLIND) can never make this cell die with zero artifacts to diagnose
-# from. rclone (apt-installed below) stays for the large binary + model pulls.
-echo '__B2_HELPER_B64__' | base64 -d > /usr/local/bin/b2_helper.py
-chmod +x /usr/local/bin/b2_helper.py
+# NOT inlined here. Inlining its ~6.3 KB base64 blob pushed the rendered onstart
+# over vast.ai's 16384-char `onstart` field limit → cell creation 400
+# invalid_args (len(args) > 16384). b2_helper.py is committed in the source tree,
+# so the source tarball the cell pulls + extracts below already contains it —
+# it is copied to /usr/local/bin right after extraction. The only step exposed
+# to rclone-only is the initial 2.6 MB source pull (--retries 3); every
+# log/marker/probe upload after that uses b2_helper from disk, so a flaky rclone
+# can never make this cell die blind the way snapshot builds #1/#2 did.
 
 # --- Cred-presence check (loud + early; mirror build_snapshot.py) ---
 echo "cell env: B2_BUCKET=${B2_BUCKET:-<empty>} B2_KEY_ID_len=${#B2_APPLICATION_KEY_ID} B2_APP_KEY_len=${#B2_APPLICATION_KEY} HF_TOKEN=${HF_TOKEN:+set}"
@@ -75,20 +75,22 @@ rclone copyto "b2:${B2_BUCKET}/snapshots/$NEWEST_RULLUR_REMOTE" /root/rullur-bin
 tar -xzf /root/rullur-bin.tar.gz -C /root
 test -x /root/rullur || { echo "FAIL: no /root/rullur"; exit 1; }
 
-# --- Pull source (b2_helper first — robust; rclone fallback). Needed for the
-#     generate_model_config.py script. ---
+# --- Pull source (rclone; 2.6 MB, retries). b2_helper is NOT available yet —
+#     it lives inside this source tarball and is copied to /usr/local/bin right
+#     after extraction below — so this is the one pull that uses rclone. Needed
+#     for generate_model_config.py + b2_helper.py itself. ---
 SRC_REMOTE=$(rclone lsf "b2:${B2_BUCKET}/snapshots-src/" --max-depth 1 \
     --format tp --separator "|" 2>/dev/null \
     | awk -F'|' '$2 ~ /\.tar\.gz$/ {print $1"|"$2}' | sort -r | head -1 | cut -d'|' -f2)
 echo "pull source: $SRC_REMOTE"
-if python3 /usr/local/bin/b2_helper.py get "snapshots-src/$SRC_REMOTE" /root/rullur-src.tar.gz 2>>/var/log/b2helper_src.err; then
-  echo "source via b2_helper"
-else
-  echo "b2_helper source pull failed; rclone fallback:"; cat /var/log/b2helper_src.err
-  rclone copyto "b2:${B2_BUCKET}/snapshots-src/$SRC_REMOTE" /root/rullur-src.tar.gz --checksum --retries 3
-fi
+rclone copyto "b2:${B2_BUCKET}/snapshots-src/$SRC_REMOTE" /root/rullur-src.tar.gz --checksum --retries 3
 mkdir -p /root/rullur-src && tar -xzf /root/rullur-src.tar.gz -C /root/rullur-src
 cp -r /root/rullur-src/scripts/* /root/scripts/
+# b2_helper.py is part of the committed source tree → the extracted tarball has
+# it. Install it now so the probe pull + all log/marker uploads below use it
+# (bulletproof, independent of rclone).
+cp /root/rullur-src/scripts/b2_helper.py /usr/local/bin/b2_helper.py && chmod +x /usr/local/bin/b2_helper.py \
+  || echo "WARN: b2_helper.py missing from source tarball; log/marker uploads fall back to rclone"
 
 # Pull the A/B probe from B2 scripts/ (b2_helper first; rclone fallback) — the
 # snapshot's source tarball is built from a sha that may predate this probe, so

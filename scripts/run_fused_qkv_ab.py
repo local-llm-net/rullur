@@ -121,12 +121,11 @@ def main():
         print("[ab] no 4090 offer", file=sys.stderr); return 1
     print(f"[ab] offer_selected id={offer['id']} dph={offer.get('dph_total')} fuse_flag={args.fuse_flag} tag={args.tag}")
     onstart = ONSTART_SCRIPT.read_text()
-    # Inject the pure-Python B2 helper (scripts/b2_helper.py) as base64 so the
-    # cell can ship its log + marker + pull small files even if rclone is broken
-    # (the failure mode that killed snapshot builds #1/#2 blind). Single source
-    # of truth: read the helper at render time, not a stale hardcoded blob.
-    helper_b64 = base64.b64encode((ONSTART_SCRIPT.parent / "b2_helper.py").read_bytes()).decode()
-    onstart = onstart.replace("__B2_HELPER_B64__", helper_b64)
+    # b2_helper.py is NOT inlined into the onstart anymore — its ~6.3 KB base64
+    # blob pushed the rendered onstart over vast.ai's 16384-char `onstart` field
+    # limit (cell creation 400 invalid_args). The onstart instead copies it from
+    # the extracted source tarball (scripts/b2_helper.py is committed) right
+    # after the source pull. No token replacement needed here.
     onstart_b64 = base64.b64encode(onstart.encode()).decode()
     iid = create_instance(offer, f"rullur:{args.run_id}", onstart_b64, args.run_id, args.hf_name,
                           args.fuse_flag, args.tag)
