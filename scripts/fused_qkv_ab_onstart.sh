@@ -19,10 +19,15 @@ echo "=== fused-proj A/B probe $(date -u +%FT%TZ) run_id=${RUN_ID:-?} tag=${FUSE
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 
 # b2_helper.py: pure-Python B2 REST (urllib); bypasses rclone B2-auth flakiness
-# (the failure that killed builds #1/#2 + the 1948 paged-KV cell blind). Pulled
-# EARLY below (tiny ~4.7 KB) so binary + source pulls use it PRIMARY (rclone
-# fallback). NOT inlined (its ~6.3 KB base64 blob exceeds vast.ai's 16384-char
-# onstart limit). Source tarball also has it (backup cp after extraction).
+# (the failure that killed builds #1/#2 + cells 1948/2046 blind). Installed from
+# the B2_HELPER_B64 env var NOW — decoded here with ZERO rclone dependency, so it
+# is on disk before apt + every pull. The log streamer + binary/source pulls use
+# it PRIMARY (rclone fallback). Lives in env (not the onstart) because its
+# ~6.3 KB base64 blob would exceed vast.ai's 16384-char onstart field limit.
+echo "${B2_HELPER_B64:-}" | base64 -d > /usr/local/bin/b2_helper.py 2>/dev/null \
+  && chmod +x /usr/local/bin/b2_helper.py \
+  || echo "WARN: B2_HELPER_B64 unset/undecodable — pulls fall back to rclone"
+test -x /usr/local/bin/b2_helper.py && echo "b2_helper.py installed from env ($(wc -c </usr/local/bin/b2_helper.py) bytes)"
 
 # --- Cred-presence check (loud + early; mirror build_snapshot.py) ---
 echo "cell env: B2_BUCKET=${B2_BUCKET:-<empty>} B2_KEY_ID_len=${#B2_APPLICATION_KEY_ID} B2_APP_KEY_len=${#B2_APPLICATION_KEY} HF_TOKEN=${HF_TOKEN:+set}"
@@ -45,16 +50,6 @@ account = ${B2_APPLICATION_KEY_ID}
 key = ${B2_APPLICATION_KEY}
 hard_delete = true
 EOF
-
-# Pull b2_helper.py EARLY (tiny) so binary+source pulls below use it PRIMARY.
-# Best-effort: if this tiny rclone pull fails, the cp from the extracted source
-# (after the source pull) still installs it before the probe/log uploads.
-if rclone copyto "b2:${B2_BUCKET}/scripts/b2_helper.py" /usr/local/bin/b2_helper.py --retries 3 2>/dev/null; then
-  chmod +x /usr/local/bin/b2_helper.py
-  echo "b2_helper.py installed early via rclone ($(wc -c </usr/local/bin/b2_helper.py 2>/dev/null) bytes)"
-else
-  echo "WARN: early b2_helper.py rclone pull failed; will cp from extracted source after the source pull"
-fi
 
 # Final log flush on any exit via b2_helper (survives rclone being broken).
 flush_log() {

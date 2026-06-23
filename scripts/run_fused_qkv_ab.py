@@ -24,6 +24,12 @@ KEY_ID = os.environ.get("B2_APPLICATION_KEY_ID", "")
 APP_KEY = os.environ.get("B2_APPLICATION_KEY", "")
 VAST_KEY = os.environ.get("VAST_AI_API_KEY", "")
 ONSTART_SCRIPT = Path(__file__).resolve().parent / "fused_qkv_ab_onstart.sh"
+# b2_helper.py shipped as an env var (B2_HELPER_B64) so the onstart can decode
+# it at the very top with ZERO rclone dependency (rclone B2 auth is flaky on
+# some vast.ai hosts — the failure that killed cells 1948/2046 blind). Lives in
+# env, not the onstart: its ~6.3 KB base64 blob would exceed vast.ai's 16384-char
+# onstart field limit.
+_B2_HELPER_B64 = base64.b64encode((Path(__file__).resolve().parent / "b2_helper.py").read_bytes()).decode()
 RC = "/tmp/rc/rclone.conf"
 
 
@@ -66,7 +72,7 @@ def find_4090_offer(max_dph, skip_ids):
 def create_instance(offer, label, onstart_b64, run_id, hf_model, fuse_flag, fuse_tag):
     env = {"B2_APPLICATION_KEY_ID": KEY_ID, "B2_APPLICATION_KEY": APP_KEY,
            "B2_BUCKET": BUCKET, "RUN_ID": run_id, "HF_MODEL": hf_model,
-           "FUSE_FLAG": fuse_flag, "FUSE_TAG": fuse_tag}
+           "FUSE_FLAG": fuse_flag, "FUSE_TAG": fuse_tag, "B2_HELPER_B64": _B2_HELPER_B64}
     payload = {"client_id": "me", "image": "pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel",
                "disk": 200, "label": label, "env": env,
                "onstart": f"echo '{onstart_b64}' | base64 -d > /onstart.sh && bash /onstart.sh",
