@@ -27,6 +27,10 @@ key = ${B2_APPLICATION_KEY}
 hard_delete = true
 EOF
 
+# Final log flush on any exit (so a crash still uploads what we have).
+flush_log() {
+  rclone copyto /var/log/rullur_cell.log "b2:${B2_BUCKET}/cells/${RUN_ID}/fusedqkv-ab/onstart.log" --checksum 2>/dev/null || true
+}
 # --- Log streamer ---
 (
   while true; do
@@ -35,7 +39,9 @@ EOF
   done
 ) &
 LOG_SYNC_PID=$!
-trap "kill ${LOG_SYNC_PID} 2>/dev/null || true" EXIT
+trap 'kill ${LOG_SYNC_PID} 2>/dev/null || true; flush_log' EXIT
+# Immediate first upload so we can see progress / early crashes without waiting 30s.
+flush_log
 
 cd /root
 mkdir -p snapshots models scripts
@@ -58,6 +64,12 @@ echo "pull source: $SRC_REMOTE"
 rclone copyto "b2:${B2_BUCKET}/snapshots-src/$SRC_REMOTE" /root/rullur-src.tar.gz --checksum
 mkdir -p /root/rullur-src && tar -xzf /root/rullur-src.tar.gz -C /root/rullur-src
 cp -r /root/rullur-src/scripts/* /root/scripts/
+
+# Pull the A/B probe from B2 scripts/ — the snapshot's source tarball is built
+# from a sha that may predate this probe script, so don't rely on it being
+# present. Canonical copy lives at b2:rullur-bench/scripts/verify_fused_qkv_ab.py.
+rclone copyto "b2:${B2_BUCKET}/scripts/verify_fused_qkv_ab.py" /root/scripts/verify_fused_qkv_ab.py --checksum
+test -f /root/scripts/verify_fused_qkv_ab.py || { echo "FAIL: probe script not found"; exit 1; }
 
 # --- Pull + extract model ---
 SAFE_MODEL="${HF_MODEL//\//--}"
