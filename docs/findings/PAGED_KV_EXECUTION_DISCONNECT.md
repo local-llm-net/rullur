@@ -39,7 +39,51 @@ unlocks three things:** continuous batching with variable-length sequences
 (no padding), zero-copy prefix caching, and the latent decode-corruption
 landmine below.
 
-## What exists (built and mostly wired)
+## HEAD re-verification (2026-06-23, post MEDIUM + fuse work)
+
+Re-mapped against HEAD `87d92ea` (after the MEDIUM decode-batching increment
+`9942210`/`de4868c`, the `RULLUR_FUSED_QKV`/`RULLUR_FUSED_MLP` fuses, and the
+P3 teardown fix `3d611b5`). The LARGE section below is **confirmed current** —
+the gap is unchanged. Three clarifications from a fresh trace of the live
+attention launch calls (`execute_flash_attention_native`,
+`rullur-cuda/src/lib.rs:1812`):
+
+1. **The live serving attention path is head_dim-agnostic + GQA-aware.** Both
+   prefill (`launch_flattened_attention_gqa_fp32`, `lib.rs:386,405`) and decode
+   (`launch_flattened_attention_decode_gqa_fp32`/`_bf16_cache`,
+   `lib.rs:208,343,360`) use the `flattened_attention_gqa` family
+   (`attention_helpers.cu`), which loops `for (int d = 0; d < head_dim; d++)` at
+   runtime and is GQA-grouped. So head_dim=96 (Phi-3) IS handled correctly on
+   the live path — confirming the `#14` conclusion ("kernels head_dim-agnostic;
+   correctness ANSWERED"). The 64/128-only `flash_attention_v2_forward`
+   (`flash_attention_v2.cu:445-455`, `else { fprintf("unsupported
+   head_dim=%d") }` that launches nothing) is a **separate, non-live-path**
+   kernel (the `#14` P2 dead-code-cleanup target) — NOT a live-path bug. Do
+   NOT file a "head_dim=96 broken" finding for the live path; it was verified
+   false on `2026-06-23` by tracing the actual launch calls.
+2. **The real bridge-specific kernel risk is GQA in the *paged* kernel, not
+   head_dim.** `paged_attention.cu` indexes K/V with `num_heads` only (no
+   `num_kv_heads` grouping) — correct only for MHA. The bridge's
+   `PagedAttentionV2` emission for Llama-3/Phi-3/Qwen-2.5 (all GQA) requires a
+   kernel-side GQA fix. head_dim=96 in the paged kernel is fine (it already
+   loops `d < head_dim` at runtime). This is step (4) in the "Minimal wiring"
+   list below.
+3. **`PagedKVCache` layout note.** The docstring claims 5D
+   `[num_layers, num_blocks, block_size, num_heads, head_dim]` but the actual
+   allocation is per-layer `Array3::zeros((num_blocks, block_size, num_heads *
+   head_dim))` (`cache.rs:139-148`) — i.e. `Vec<Array3<f32>>` of shape
+   `[blocks, block_size, kv_hidden]` per layer, **host-side ndarray**. The
+   bridge must back this with a 4D GPU buffer `[layers, blocks, block_size,
+   kv_hidden]` (the layout `execute_paged_attention_v2_native` already
+   validates, `lib.rs:2314-2319`). Also: `CacheConfig.num_heads` is populated
+   from `ServingConfig.num_kv_heads` (`serving_engine/mod.rs:367`) — it carries
+   the KV-head count for GQA models, despite the field name.
+
+The SMALL increment below (gate the prefix-hit prefill-skip behind a
+backend-capability flag) is still open and is the recommended next step before
+the LARGE bridge — it defuses the latent `step_continuous` + prefix-hit →
+wrong-output landmine and makes radix/block state consistent.
+
 
 - **`RadixCache`** — complete SGLang-style block-aware prefix tree
   (`crates/rullur-executor/src/paged_attention/radix_cache.rs`, 3 passing
