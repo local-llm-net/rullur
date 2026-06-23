@@ -461,6 +461,23 @@ __global__ void paged_attention_v2_kernel(
     for (int offset = WARP_SIZE / 2; offset > 0; offset /= 2) {
         local_max = fmaxf(local_max, __shfl_down_sync(0xffffffff, local_max, offset));
     }
+    // Broadcast the warp max back to ALL lanes. __shfl_down_sync leaves only
+    // lane 0 holding the true full-warp max; lanes 1..31 hold partial maxes
+    // (lane k = max of lanes [k, 31]). Phase 2 below computes
+    // `expf(qk - local_max)` on EVERY lane, so without this broadcast the
+    // non-lane-0 lanes use a too-small max → exp_qk is too large → local_sum
+    // and local_out are corrupted. The cross-warp correction at the end only
+    // normalizes ACROSS warps (it assumes each warp's sum/out was computed with
+    // the warp's true max) — it cannot fix an intra-warp corruption. This was
+    // the root cause of the paged-KV degenerate-output bug (run
+    // 20260623-2144-tl-pagedkv-ab): context <= NUM_WARPS_V2 (=8) had
+    // tokens_per_warp=1 (only lane 0 active) so the kernel was accidentally
+    // correct; once context crossed ~8 tokens the non-lane-0 lanes over-counted
+    // and the decode output degenerated ("IN IN IN..."). Found by gpuemu-style
+    // differential fuzz (gpuemu/diff_fuzz_paged.py) of a faithful numpy port of
+    // this kernel vs an fp64 reference. The V1 kernel does not have this bug
+    // (it broadcasts the global max via __shared__ qk_max[] + __syncthreads).
+    local_max = __shfl_sync(0xffffffff, local_max, 0);
 
     // Phase 2: local sum and weighted V accumulation
     float local_sum = 0.0f;
@@ -635,6 +652,12 @@ __global__ void paged_attention_v2_split_kv_kernel(
     for (int offset = WARP_SIZE / 2; offset > 0; offset /= 2) {
         local_max = fmaxf(local_max, __shfl_down_sync(0xffffffff, local_max, offset));
     }
+    // Broadcast the warp max back to all lanes (same fix as the v2 sibling
+    // kernel above): __shfl_down_sync leaves only lane 0 with the true warp
+    // max, but Phase 2 uses `local_max` on every lane for `expf(qk - local_max)`
+    // — without the broadcast, non-lane-0 lanes over-count exp_qk and corrupt
+    // local_sum/local_out. See the v2 kernel for the full bug writeup.
+    local_max = __shfl_sync(0xffffffff, local_max, 0);
 
     // Phase 2: local sum and weighted V
     float local_sum = 0.0f;
