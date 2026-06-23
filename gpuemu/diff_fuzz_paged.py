@@ -31,11 +31,22 @@ over-count. The V1 kernel avoids this by broadcasting the global max through
 shared memory. See docs/findings/PAGED_KV_EXECUTION_DISCONNECT.md.
 """
 import argparse
+import os
 import sys
 import numpy as np
 
 NUM_WARPS_V2 = 8
 WARP_SIZE = 32
+
+# Whether the paged-attention `kut` (kernel-under-test port) includes the
+# warp-max broadcast fix (commit 6e44f4e): after the __shfl_down reduce, lane 0
+# holds the true warp max; the fix broadcasts it to all lanes via
+# `__shfl_sync(0xffffffff, local_max, 0)`. Default ON (1) so the harness
+# validates the CURRENT (fixed) .cu and stays a valid regression tool. Set
+# PAGED_KUT_FIXED=0 to reproduce the ORIGINAL missing-broadcast bug (the kut
+# then uses each lane's partial max, matching the pre-6e44f4e .cu) — useful to
+# demonstrate the bug the harness was built to catch.
+KUT_FIXED = os.environ.get("PAGED_KUT_FIXED", "1") not in ("0", "false", "False")
 
 
 # ---------------------------------------------------------------------------
@@ -252,11 +263,15 @@ def kut_paged_attention_fp32(query, k_cache, v_cache, block_tables, seq_lens,
                     lane_local_max[lane_id] = lm
                 # Warp-reduce max via __shfl_down: lane 0 correct, others partial.
                 reduced_max = warp_reduce_max_shfl_down(lane_local_max)
-                # Phase 2: each lane uses ITS OWN reduced_max (the bug).
+                # Phase 2: each lane uses the warp max. With KUT_FIXED (default,
+                # matching the fixed .cu 6e44f4e) the true warp max (lane 0) is
+                # broadcast to all lanes. With KUT_FIXED off (the original bug),
+                # each lane uses its OWN partial reduced_max -> over-counts exp_qk.
                 local_sum = np.zeros(WARP_SIZE, dtype=np.float32)
                 local_out = np.zeros((WARP_SIZE, head_dim), dtype=np.float32)
+                warp_max_lane0 = reduced_max[0]
                 for lane_id in range(WARP_SIZE):
-                    lm = reduced_max[lane_id]
+                    lm = warp_max_lane0 if KUT_FIXED else reduced_max[lane_id]
                     for tok in lane_tokens[lane_id]:
                         block_idx = tok // block_size
                         block_offset = tok % block_size

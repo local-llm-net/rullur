@@ -73,6 +73,16 @@ def create_instance(offer, label, onstart_b64, run_id, hf_model, fuse_flag, fuse
     env = {"B2_APPLICATION_KEY_ID": KEY_ID, "B2_APPLICATION_KEY": APP_KEY,
            "B2_BUCKET": BUCKET, "RUN_ID": run_id, "HF_MODEL": hf_model,
            "FUSE_FLAG": fuse_flag, "FUSE_TAG": fuse_tag, "B2_HELPER_B64": _B2_HELPER_B64}
+    # Pin the binary sha the onstart falls back to when `rclone lsf` (the
+    # newest-binary listing) flakes. The onstart pulls the NEWEST snapshot via
+    # rclone lsf first; EXPECTED_BIN_SHA is only the flaky-listing fallback.
+    # Without it the fallback is the stale onstart default, so a flaky-listing
+    # cell would pull an OLD binary and the A/B would test the wrong sha. Pass
+    # via the launcher env (export EXPECTED_BIN_SHA=<sha>) so each run pins the
+    # exact binary it intends to validate. Empty/unset → onstart default.
+    expected_bin = os.environ.get("EXPECTED_BIN_SHA", "")
+    if expected_bin:
+        env["EXPECTED_BIN_SHA"] = expected_bin
     payload = {"client_id": "me", "image": "pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel",
                "disk": 200, "label": label, "env": env,
                "onstart": f"echo '{onstart_b64}' | base64 -d > /onstart.sh && bash /onstart.sh",
