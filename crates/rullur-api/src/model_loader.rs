@@ -1117,8 +1117,17 @@ impl ModelLoader {
                     .decompose_model(&mut builder, input_token, position_ids, &weight_ids, 1, 1)
                     .map_err(|e| ApiError::Internal(format!("Failed to build graph: {}", e)))?;
 
-                // Mark both token_ids and position_ids as graph inputs
-                builder.mark_inputs(vec![input_token, position_ids]);
+                // Mark graph inputs: [input_token, position_ids, <paged state>].
+                // When `RULLUR_PAGED_KV=1`, the paged state (block_tables,
+                // seq_lens, k_cache_4d, v_cache_4d) is appended at indices 2..6
+                // — fixing the `set_input` indices consumed by
+                // `SessionBackedModel::forward`. The paged tensors are graph
+                // inputs but NOT weights (`get_weight_tensor_ids` excludes
+                // them); `allocate_buffers` allocates persistent device buffers
+                // for them and the scatter kernel writes K/V in place.
+                let mut graph_inputs = vec![input_token, position_ids];
+                graph_inputs.extend(llama_model.paged_state_inputs(&weight_ids));
+                builder.mark_inputs(graph_inputs);
                 builder.mark_outputs(vec![logits]);
 
                 let weight_tensor_ids = llama_model.get_weight_tensor_ids(&weight_ids);

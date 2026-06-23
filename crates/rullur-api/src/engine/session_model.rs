@@ -45,6 +45,19 @@ pub struct SessionBackedModel {
         std::sync::Mutex<Option<Arc<std::sync::RwLock<rullur_executor::LoRAManager>>>>,
     /// Currently active LoRA adapter name
     pub(super) current_adapter: std::sync::Mutex<Option<String>>,
+    /// Whether this session runs the paged-KV path (`RULLUR_PAGED_KV=1`).
+    /// When true, `forward()` uploads `block_tables`/`seq_lens` to graph inputs
+    /// 2/3 and the graph's `PagedAttentionV2` ops scatter/read the 4D paged KV
+    /// cache in-device (no flat `CudaKVCache` round-trip). Default false.
+    pub(super) paged_kv: bool,
+}
+
+/// Read the `RULLUR_PAGED_KV` env gate (mirrors
+/// `rullur_decomposer::llama_model::paged_kv_enabled`).
+pub(super) fn paged_kv_enabled() -> bool {
+    std::env::var("RULLUR_PAGED_KV")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
 }
 
 #[allow(dead_code)]
@@ -595,7 +608,7 @@ impl ServableModel for SessionBackedModel {
         input_ids: &Array2<u32>,
         positions: &Array2<u32>,
         _kv_cache: &PagedKVCache,
-        _block_tables: &[Vec<usize>],
+        block_tables: &[Vec<usize>],
         seq_lens: &[usize],
         request_ids: &[rullur_executor::paged_attention::block_manager::RequestId],
     ) -> rullur_core::Result<Array2<f32>> {
@@ -674,6 +687,55 @@ impl ServableModel for SessionBackedModel {
             self.session.set_input(1, &pos_bytes).map_err(|e| {
                 rullur_core::RullurError::Backend(format!("Failed to set positions: {}", e))
             })?;
+        }
+
+        // Paged-KV path: upload block_tables (graph input 2) + seq_lens
+        // (graph input 3). `block_tables: &[Vec<usize>]` is the host-side
+        // per-request block table from `BlockAllocator::get_block_table`; we
+        // flatten to `[batch, max_num_blocks_per_seq]` u32 (padding short
+        // tables with 0). `seq_lens` is the POST-step total (vLLM-style) —
+        // `total_seq_len` above is exactly that for both prefill (=seq_len)
+        // and decode (=seq_lens.first()). `k_cache_4d`/`v_cache_4d` at inputs
+        // 4/5 are NOT set here — `allocate_buffers` allocates them once and
+        // the scatter kernel writes K/V in place.
+        if self.paged_kv {
+            let graph = self.session.graph();
+            let max_num_blocks_per_seq = graph
+                .tensor_shapes
+                .get(&self.session.input_ids()[2])
+                .and_then(|s| s.dims.get(1).copied())
+                .ok_or_else(|| {
+                    rullur_core::RullurError::Backend(
+                        "Paged path: block_tables graph input missing shape".to_string(),
+                    )
+                })?;
+            let batch = input_ids.shape()[0];
+
+            // Flatten [batch, max_num_blocks_per_seq] u32, padding short
+            // per-request tables with 0. Block ids are small positives → u32
+            // is bit-identical to the i32 the kernel reads.
+            let mut bt_flat = Vec::<u32>::with_capacity(batch * max_num_blocks_per_seq);
+            for b in 0..batch {
+                let table = block_tables.get(b).map(|v| v.as_slice()).unwrap_or(&[]);
+                for slot in 0..max_num_blocks_per_seq {
+                    bt_flat.push(table.get(slot).copied().map(|id| id as u32).unwrap_or(0));
+                }
+            }
+            let bt_bytes: Vec<u8> = bt_flat.iter().flat_map(|&id| id.to_le_bytes()).collect();
+            self.session.set_input(2, &bt_bytes).map_err(|e| {
+                rullur_core::RullurError::Backend(format!("Failed to set block_tables: {}", e))
+            })?;
+
+            // seq_lens: post-step total per request. For the batch=1 slice
+            // every request advances by the same `seq_len` tokens this step,
+            // so each entry is `total_seq_len` (prefill=prompt_len,
+            // decode=running total). Decode already counts the new token.
+            let sl_flat: Vec<u32> = (0..batch).map(|_| total_seq_len as u32).collect();
+            let sl_bytes: Vec<u8> = sl_flat.iter().flat_map(|&v| v.to_le_bytes()).collect();
+            self.session.set_input(3, &sl_bytes).map_err(|e| {
+                rullur_core::RullurError::Backend(format!("Failed to set seq_lens: {}", e))
+            })?;
+            drop(graph);
         }
 
         if is_prefill {

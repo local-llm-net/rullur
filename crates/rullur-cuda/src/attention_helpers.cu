@@ -165,6 +165,72 @@ __global__ void kv_cache_append_fp32(
 }
 
 // ============================================================================
+// Paged KV cache scatter (F32)
+//
+// Scatters transient K/V for this step into the 4D paged KV cache via
+// block_tables. This is the paged analog of kv_cache_append_fp32: instead of
+// writing into a contiguous [batch, max_seq_len, kv_hidden] slot, it writes
+// into the 4D [num_layers, num_blocks, block_size, kv_hidden] cache at the
+// physical block selected by block_tables[b][logical_block_idx].
+//
+// seq_lens semantics (vLLM-style): seq_lens[b] is the POST-step total
+// (includes the tokens being written this step). The scatter writes the last
+// `seq_len` tokens at [seq_lens[b]-seq_len, seq_lens[b]).
+//   prefill: seq_lens[b] = prompt_len -> scatter at [0, prompt_len)
+//   decode:  seq_lens[b] = total       -> scatter at [total-1, total)
+// ============================================================================
+
+__global__ void paged_kv_cache_scatter_fp32(
+    const float* __restrict__ new_k,
+    const float* __restrict__ new_v,
+    float* __restrict__ key_cache,
+    float* __restrict__ value_cache,
+    const int* __restrict__ block_tables,
+    const int* __restrict__ seq_lens,
+    const int batch_size,
+    const int seq_len,
+    const int layer_idx,
+    const int kv_hidden,
+    const int block_size,
+    const int num_blocks,
+    const int max_num_blocks_per_seq
+) {
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    const int total = batch_size * seq_len * kv_hidden;
+
+    for (int idx = tid; idx < total; idx += blockDim.x * gridDim.x) {
+        const int d = idx % kv_hidden;
+        const int t = (idx / kv_hidden) % seq_len;
+        const int b = idx / (seq_len * kv_hidden);
+
+        // POST-step total -> the last `seq_len` tokens land here.
+        const int cache_start = seq_lens[b] - seq_len;
+        const int token_pos = cache_start + t;
+
+        // Defensive guard: a malformed (short) block table or an over-long
+        // token_pos would read an invalid block id and write OOB. Skip rather
+        // than corrupt the cache. (For the batch=1 slice the caller-populated
+        // table + correct seq_lens make this a no-op.)
+        if (token_pos < 0) continue;
+        const int block_idx = token_pos / block_size;
+        if (block_idx >= max_num_blocks_per_seq) continue;
+        const int block_offset = token_pos % block_size;
+        const int physical_block = block_tables[b * max_num_blocks_per_seq + block_idx];
+        if (physical_block < 0 || physical_block >= num_blocks) continue;
+
+        const int layer_base = layer_idx * num_blocks * block_size * kv_hidden;
+        const int dst = layer_base
+            + physical_block * block_size * kv_hidden
+            + block_offset * kv_hidden
+            + d;
+        const int src = b * seq_len * kv_hidden + t * kv_hidden + d;
+
+        key_cache[dst] = new_k[src];
+        value_cache[dst] = new_v[src];
+    }
+}
+
+// ============================================================================
 // KV cache append (BF16)
 //
 // Same indexing as the fp32 sibling above; the bf16 source comes from the
@@ -483,6 +549,36 @@ void launch_kv_cache_append_fp32(
     kv_cache_append_fp32<<<blocks, threads, 0, stream>>>(
         new_k, new_v, key_cache, value_cache,
         batch_size, seq_len, cache_seq_len, kv_hidden, max_seq_len
+    );
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void launch_paged_kv_cache_scatter_fp32(
+    const float* new_k,
+    const float* new_v,
+    float* key_cache,
+    float* value_cache,
+    const int* block_tables,
+    const int* seq_lens,
+    int batch_size,
+    int seq_len,
+    int layer_idx,
+    int num_kv_heads,
+    int head_dim,
+    int block_size,
+    int num_blocks,
+    int max_num_blocks_per_seq,
+    cudaStream_t stream
+) {
+    const int kv_hidden = num_kv_heads * head_dim;
+    const int total = batch_size * seq_len * kv_hidden;
+    const int threads = 256;
+    const int blocks = (total + threads - 1) / threads;
+    paged_kv_cache_scatter_fp32<<<blocks, threads, 0, stream>>>(
+        new_k, new_v, key_cache, value_cache,
+        block_tables, seq_lens,
+        batch_size, seq_len, layer_idx, kv_hidden, block_size,
+        num_blocks, max_num_blocks_per_seq
     );
     CUDA_CHECK(cudaGetLastError());
 }

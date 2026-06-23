@@ -748,6 +748,8 @@ impl CudaBackend {
                 causal,
                 use_split_kv,
                 num_splits,
+                layer_idx,
+                seq_len,
             } => self
                 .execute_paged_attention_v2_native(
                     op,
@@ -761,6 +763,8 @@ impl CudaBackend {
                     causal,
                     use_split_kv,
                     num_splits,
+                    layer_idx,
+                    seq_len,
                 )
                 .map(|_| true),
             MicroOpType::AwqGemm {
@@ -2247,12 +2251,35 @@ impl CudaBackend {
         _causal: bool,
         use_split_kv: bool,
         num_splits: Option<usize>,
+        layer_idx: usize,
+        seq_len: usize,
     ) -> RullurResult<()> {
+        // GQA guard — mirrors execute_flash_attention_native (lib.rs:1826).
+        // Required: the paged kernel indexes K/V with num_kv_heads (fixed
+        // from the prior num_heads-only stride bug), and the kv_head_idx
+        // mapping `head_idx * num_kv_heads / num_heads` is integer-exact
+        // only when num_heads is a multiple of num_kv_heads.
+        if num_heads == 0 || num_kv_heads == 0 || num_heads % num_kv_heads != 0 {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA PagedAttentionV2 requires num_heads divisible by num_kv_heads: {} vs {}",
+                num_heads, num_kv_heads
+            )));
+        }
+
+        if op.inputs.len() < 7 {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA PagedAttentionV2 expects 7 inputs [q, k_cache, v_cache, block_tables, seq_lens, k_new, v_new], got {}",
+                op.inputs.len()
+            )));
+        }
+
         let q_buffer = buffers[&op.inputs[0]];
         let k_cache_buffer = buffers[&op.inputs[1]];
         let v_cache_buffer = buffers[&op.inputs[2]];
         let block_tables_buffer = buffers[&op.inputs[3]];
         let seq_lens_buffer = buffers[&op.inputs[4]];
+        let k_new_buffer = buffers[&op.inputs[5]];
+        let v_new_buffer = buffers[&op.inputs[6]];
         let out_buffer = buffers[&op.outputs[0]];
 
         let q_shape = self.buffer_shape(q_buffer)?;
@@ -2260,11 +2287,15 @@ impl CudaBackend {
         let v_shape = self.buffer_shape(v_cache_buffer)?;
         let block_tables_shape = self.buffer_shape(block_tables_buffer)?;
         let seq_lens_shape = self.buffer_shape(seq_lens_buffer)?;
+        let k_new_shape = self.buffer_shape(k_new_buffer)?;
+        let v_new_shape = self.buffer_shape(v_new_buffer)?;
         let out_shape = self.buffer_shape(out_buffer)?;
 
         if q_shape.dtype != DataType::F32
             || k_shape.dtype != DataType::F32
             || v_shape.dtype != DataType::F32
+            || k_new_shape.dtype != DataType::F32
+            || v_new_shape.dtype != DataType::F32
             || out_shape.dtype != DataType::F32
         {
             return Err(RullurError::UnsupportedOp(
@@ -2278,19 +2309,59 @@ impl CudaBackend {
             ));
         }
 
+        // Q shape is branch-dependent:
+        //   prefill (seq_len > 1): [batch, seq_len, num_heads*head_dim]
+        //   decode  (seq_len == 1): [batch, num_heads, head_dim]
         let q_dims = &q_shape.dims;
-        if q_dims.len() != 3 || q_dims[1] != num_heads || q_dims[2] != head_dim {
+        if q_dims.len() != 3 {
             return Err(RullurError::UnsupportedOp(format!(
-                "CUDA PagedAttentionV2 Q shape mismatch: expected [batch, {}, {}], got {:?}",
-                num_heads, head_dim, q_dims
+                "CUDA PagedAttentionV2 Q must be 3D, got {:?}",
+                q_dims
             )));
         }
-        let batch_size = q_dims[0];
+        let (batch_size, q_seq_len) = if seq_len > 1 {
+            // Prefill: [batch, seq_len, num_heads*head_dim]
+            if q_dims[1] != seq_len || q_dims[2] != num_heads * head_dim {
+                return Err(RullurError::UnsupportedOp(format!(
+                    "CUDA PagedAttentionV2 prefill Q shape mismatch: expected [{}, {}, {}], got {:?}",
+                    q_dims[0], seq_len, num_heads * head_dim, q_dims
+                )));
+            }
+            (q_dims[0], q_dims[1])
+        } else {
+            // Decode: the Q buffer is the decode shape [batch, 1,
+            // num_heads*head_dim] (same flat element count as
+            // [batch, num_heads, head_dim] — the paged kernel reads it as the
+            // latter via `query_offset = (batch_idx*num_heads + head_idx)*HEAD_DIM`).
+            if q_dims[1] != 1 || q_dims[2] != num_heads * head_dim {
+                return Err(RullurError::UnsupportedOp(format!(
+                    "CUDA PagedAttentionV2 decode Q shape mismatch: expected [{}, 1, {}], got {:?}",
+                    q_dims[0], num_heads * head_dim, q_dims
+                )));
+            }
+            (q_dims[0], 1)
+        };
 
         if out_shape.dims != q_shape.dims {
             return Err(RullurError::UnsupportedOp(format!(
                 "CUDA PagedAttentionV2 output shape mismatch: expected {:?}, got {:?}",
                 q_shape.dims, out_shape.dims
+            )));
+        }
+
+        // Transient K/V (k_new/v_new): [batch, seq_len, num_kv_heads*head_dim]
+        let kv_hidden = num_kv_heads * head_dim;
+        let expected_kv_dims = vec![batch_size, seq_len, kv_hidden];
+        if k_new_shape.dims != expected_kv_dims {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA PagedAttentionV2 k_new shape mismatch: expected {:?}, got {:?}",
+                expected_kv_dims, k_new_shape.dims
+            )));
+        }
+        if v_new_shape.dims != expected_kv_dims {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA PagedAttentionV2 v_new shape mismatch: expected {:?}, got {:?}",
+                expected_kv_dims, v_new_shape.dims
             )));
         }
 
@@ -2318,6 +2389,13 @@ impl CudaBackend {
             )));
         }
 
+        if k_shape.dims[0] <= layer_idx || v_shape.dims[0] <= layer_idx {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA PagedAttentionV2 layer_idx {} out of range for k layers={} v layers={}",
+                layer_idx, k_shape.dims[0], v_shape.dims[0]
+            )));
+        }
+
         if k_shape.dims[1] != num_blocks || k_shape.dims[2] != block_size {
             return Err(RullurError::UnsupportedOp(format!(
                 "CUDA PagedAttentionV2 K cache block dims mismatch: expected [_, {}, {}, _], got {:?}",
@@ -2332,7 +2410,6 @@ impl CudaBackend {
             )));
         }
 
-        let kv_hidden = num_kv_heads * head_dim;
         if k_shape.dims[3] != kv_hidden || v_shape.dims[3] != kv_hidden {
             return Err(RullurError::UnsupportedOp(format!(
                 "CUDA PagedAttentionV2 KV hidden mismatch: expected {}, got k={} v={}",
@@ -2345,49 +2422,97 @@ impl CudaBackend {
         let v_ptr = self.buffer_ptr(v_cache_buffer)? as *const f32;
         let block_tables_ptr = self.buffer_ptr(block_tables_buffer)? as *const i32;
         let seq_lens_ptr = self.buffer_ptr(seq_lens_buffer)? as *const i32;
+        let k_new_ptr = self.buffer_ptr(k_new_buffer)? as *const f32;
+        let v_new_ptr = self.buffer_ptr(v_new_buffer)? as *const f32;
         let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
 
         let scale = 1.0f32 / (head_dim as f32).sqrt();
 
+        // Hybrid prefill/decode (vLLM architecture):
+        //   prefill (seq_len > 1): scatter K/V into the 4D cache (side effect
+        //     that hydrates it for future decode), then run causal flash
+        //     attention over the transient K/V — reuses the proven
+        //     launch_flattened_attention_gqa_fp32 (lib.rs:2200-2215).
+        //   decode  (seq_len == 1): scatter the single new token's K/V, then
+        //     run the paged kernel reading the full 4D cache.
         unsafe {
-            if use_split_kv {
-                let splits = num_splits.unwrap_or(4) as i32;
-                ffi::launch_paged_attention_v2_split_kv_fp32(
-                    out_ptr,
+            ffi::launch_paged_kv_cache_scatter_fp32(
+                k_new_ptr,
+                v_new_ptr,
+                k_ptr as *mut f32,
+                v_ptr as *mut f32,
+                block_tables_ptr,
+                seq_lens_ptr,
+                batch_size as i32,
+                seq_len as i32,
+                layer_idx as i32,
+                num_kv_heads as i32,
+                head_dim as i32,
+                block_size as i32,
+                num_blocks as i32,
+                max_num_blocks_per_seq as i32,
+                self.stream,
+            );
+
+            if seq_len > 1 {
+                // Prefill: causal attention over the transient K/V.
+                ffi::launch_flattened_attention_gqa_fp32(
                     q_ptr,
-                    k_ptr,
-                    v_ptr,
-                    block_tables_ptr,
-                    seq_lens_ptr,
+                    k_new_ptr,
+                    v_new_ptr,
+                    out_ptr,
                     batch_size as i32,
-                    0,
+                    q_seq_len as i32,
+                    seq_len as i32,
                     num_heads as i32,
+                    num_kv_heads as i32,
                     head_dim as i32,
-                    num_blocks as i32,
-                    max_num_blocks_per_seq as i32,
-                    scale,
-                    block_size as i32,
-                    splits,
+                    true, // causal — prefill is always causal
                     self.stream,
                 );
             } else {
-                ffi::launch_paged_attention_v2_fp32(
-                    out_ptr,
-                    q_ptr,
-                    k_ptr,
-                    v_ptr,
-                    block_tables_ptr,
-                    seq_lens_ptr,
-                    batch_size as i32,
-                    0,
-                    num_heads as i32,
-                    head_dim as i32,
-                    num_blocks as i32,
-                    max_num_blocks_per_seq as i32,
-                    scale,
-                    block_size as i32,
-                    self.stream,
-                );
+                // Decode: paged attention over the full 4D cache.
+                if use_split_kv {
+                    let splits = num_splits.unwrap_or(4) as i32;
+                    ffi::launch_paged_attention_v2_split_kv_fp32(
+                        out_ptr,
+                        q_ptr,
+                        k_ptr,
+                        v_ptr,
+                        block_tables_ptr,
+                        seq_lens_ptr,
+                        batch_size as i32,
+                        layer_idx as i32,
+                        num_heads as i32,
+                        num_kv_heads as i32,
+                        head_dim as i32,
+                        num_blocks as i32,
+                        max_num_blocks_per_seq as i32,
+                        scale,
+                        block_size as i32,
+                        splits,
+                        self.stream,
+                    );
+                } else {
+                    ffi::launch_paged_attention_v2_fp32(
+                        out_ptr,
+                        q_ptr,
+                        k_ptr,
+                        v_ptr,
+                        block_tables_ptr,
+                        seq_lens_ptr,
+                        batch_size as i32,
+                        layer_idx as i32,
+                        num_heads as i32,
+                        num_kv_heads as i32,
+                        head_dim as i32,
+                        num_blocks as i32,
+                        max_num_blocks_per_seq as i32,
+                        scale,
+                        block_size as i32,
+                        self.stream,
+                    );
+                }
             }
         }
 

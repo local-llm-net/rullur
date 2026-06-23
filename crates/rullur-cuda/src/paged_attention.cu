@@ -33,6 +33,7 @@ __global__ void paged_attention_fp32_kernel(
     const int* __restrict__ seq_lens,
     const int layer_idx,
     const int num_heads,
+    const int num_kv_heads,
     const int head_dim,
     const int num_blocks,
     const int max_num_blocks_per_seq,
@@ -43,6 +44,10 @@ __global__ void paged_attention_fp32_kernel(
     const int seq_len = seq_lens[batch_idx];
 
     if (seq_len == 0) return;
+
+    // GQA: each query head group shares one KV head. Integer-exact because
+    // num_heads is a multiple of num_kv_heads (enforced on the Rust side).
+    const int kv_head_idx = head_idx * num_kv_heads / num_heads;
 
     // Shared memory for reduction
     __shared__ float qk_max[NUM_WARPS];
@@ -56,8 +61,9 @@ __global__ void paged_attention_fp32_kernel(
     const int query_offset = (batch_idx * num_heads + head_idx) * head_dim;
     const float* q_ptr = query + query_offset;
 
-    // Key/Value cache layout
-    const int layer_offset = layer_idx * num_blocks * BLOCK_SIZE * num_heads * head_dim;
+    // Key/Value cache layout — K/V are stored at num_kv_heads stride (not
+    // num_heads); the per-head offset selects the shared KV head.
+    const int layer_offset = layer_idx * num_blocks * BLOCK_SIZE * num_kv_heads * head_dim;
 
     // Phase 1: Find max score for numerical stability
     float thread_max = -INFINITY;
@@ -68,9 +74,9 @@ __global__ void paged_attention_fp32_kernel(
         const int physical_block = block_tables[batch_idx * max_num_blocks_per_seq + block_idx];
 
         const int key_offset = layer_offset
-            + physical_block * BLOCK_SIZE * num_heads * head_dim
-            + block_offset * num_heads * head_dim
-            + head_idx * head_dim;
+            + physical_block * BLOCK_SIZE * num_kv_heads * head_dim
+            + block_offset * num_kv_heads * head_dim
+            + kv_head_idx * head_dim;
 
         const float* k_ptr = key_cache + key_offset;
 
@@ -119,9 +125,9 @@ __global__ void paged_attention_fp32_kernel(
         const int physical_block = block_tables[batch_idx * max_num_blocks_per_seq + block_idx];
 
         const int key_offset = layer_offset
-            + physical_block * BLOCK_SIZE * num_heads * head_dim
-            + block_offset * num_heads * head_dim
-            + head_idx * head_dim;
+            + physical_block * BLOCK_SIZE * num_kv_heads * head_dim
+            + block_offset * num_kv_heads * head_dim
+            + kv_head_idx * head_dim;
 
         const float* k_ptr = key_cache + key_offset;
 
@@ -170,9 +176,9 @@ __global__ void paged_attention_fp32_kernel(
             const float attn_weight = out_shared[threadIdx.x] / exp_sum_val;
 
             const int value_offset = layer_offset
-                + physical_block * BLOCK_SIZE * num_heads * head_dim
-                + block_offset * num_heads * head_dim
-                + head_idx * head_dim;
+                + physical_block * BLOCK_SIZE * num_kv_heads * head_dim
+                + block_offset * num_kv_heads * head_dim
+                + kv_head_idx * head_dim;
 
             const float* v_ptr = value_cache + value_offset;
 
@@ -201,6 +207,7 @@ __global__ void paged_attention_fp16_kernel(
     const int* __restrict__ seq_lens,
     const int layer_idx,
     const int num_heads,
+    const int num_kv_heads,
     const int head_dim,
     const int num_blocks,
     const int max_num_blocks_per_seq,
@@ -212,6 +219,9 @@ __global__ void paged_attention_fp16_kernel(
 
     if (seq_len == 0) return;
 
+    // GQA: each query head group shares one KV head (see fp32 sibling).
+    const int kv_head_idx = head_idx * num_kv_heads / num_heads;
+
     __shared__ float qk_max[NUM_WARPS];
     __shared__ float exp_sum[NUM_WARPS];
     __shared__ float out_shared[BLOCK_THREADS];
@@ -221,7 +231,7 @@ __global__ void paged_attention_fp16_kernel(
 
     const int query_offset = (batch_idx * num_heads + head_idx) * head_dim;
 
-    const int layer_offset = layer_idx * num_blocks * BLOCK_SIZE * num_heads * head_dim;
+    const int layer_offset = layer_idx * num_blocks * BLOCK_SIZE * num_kv_heads * head_dim;
 
     float thread_max = -INFINITY;
 
@@ -231,9 +241,9 @@ __global__ void paged_attention_fp16_kernel(
         const int physical_block = block_tables[batch_idx * max_num_blocks_per_seq + block_idx];
 
         const int key_offset = layer_offset
-            + physical_block * BLOCK_SIZE * num_heads * head_dim
-            + block_offset * num_heads * head_dim
-            + head_idx * head_dim;
+            + physical_block * BLOCK_SIZE * num_kv_heads * head_dim
+            + block_offset * num_kv_heads * head_dim
+            + kv_head_idx * head_dim;
 
         const half* k_ptr = key_cache + key_offset;
 
@@ -279,9 +289,9 @@ __global__ void paged_attention_fp16_kernel(
         const int physical_block = block_tables[batch_idx * max_num_blocks_per_seq + block_idx];
 
         const int key_offset = layer_offset
-            + physical_block * BLOCK_SIZE * num_heads * head_dim
-            + block_offset * num_heads * head_dim
-            + head_idx * head_dim;
+            + physical_block * BLOCK_SIZE * num_kv_heads * head_dim
+            + block_offset * num_kv_heads * head_dim
+            + kv_head_idx * head_dim;
 
         const half* k_ptr = key_cache + key_offset;
 
@@ -328,9 +338,9 @@ __global__ void paged_attention_fp16_kernel(
             const float attn_weight = out_shared[threadIdx.x] / exp_sum_val;
 
             const int value_offset = layer_offset
-                + physical_block * BLOCK_SIZE * num_heads * head_dim
-                + block_offset * num_heads * head_dim
-                + head_idx * head_dim;
+                + physical_block * BLOCK_SIZE * num_kv_heads * head_dim
+                + block_offset * num_kv_heads * head_dim
+                + kv_head_idx * head_dim;
 
             const half* v_ptr = value_cache + value_offset;
 
@@ -392,6 +402,7 @@ __global__ void paged_attention_v2_kernel(
     const int* __restrict__ seq_lens,
     int layer_idx,
     int num_heads,
+    int num_kv_heads,
     int num_blocks,
     int max_num_blocks_per_seq,
     float scale
@@ -400,6 +411,10 @@ __global__ void paged_attention_v2_kernel(
     const int head_idx = blockIdx.y;
     const int seq_len = seq_lens[batch_idx];
     if (seq_len == 0) return;
+
+    // GQA: each query head group shares one KV head (integer-exact; the
+    // Rust side enforces num_heads % num_kv_heads == 0).
+    const int kv_head_idx = head_idx * num_kv_heads / num_heads;
 
     const int warp_id = threadIdx.x / WARP_SIZE;
     const int lane_id = threadIdx.x % WARP_SIZE;
@@ -413,7 +428,7 @@ __global__ void paged_attention_v2_kernel(
     }
     __syncthreads();
 
-    const int layer_offset = layer_idx * num_blocks * KV_BLOCK_SIZE * num_heads * HEAD_DIM;
+    const int layer_offset = layer_idx * num_blocks * KV_BLOCK_SIZE * num_kv_heads * HEAD_DIM;
 
     // Split KV tokens across warps
     const int tokens_per_warp = (seq_len + NUM_WARPS_V2 - 1) / NUM_WARPS_V2;
@@ -428,9 +443,9 @@ __global__ void paged_attention_v2_kernel(
         const int physical_block = block_tables[batch_idx * max_num_blocks_per_seq + block_idx];
 
         const int key_offset = layer_offset
-            + physical_block * KV_BLOCK_SIZE * num_heads * HEAD_DIM
-            + block_offset * num_heads * HEAD_DIM
-            + head_idx * HEAD_DIM;
+            + physical_block * KV_BLOCK_SIZE * num_kv_heads * HEAD_DIM
+            + block_offset * num_kv_heads * HEAD_DIM
+            + kv_head_idx * HEAD_DIM;
 
         const T* k_ptr = key_cache + key_offset;
         float qk = 0.0f;
@@ -461,9 +476,9 @@ __global__ void paged_attention_v2_kernel(
         const int physical_block = block_tables[batch_idx * max_num_blocks_per_seq + block_idx];
 
         const int key_offset = layer_offset
-            + physical_block * KV_BLOCK_SIZE * num_heads * HEAD_DIM
-            + block_offset * num_heads * HEAD_DIM
-            + head_idx * HEAD_DIM;
+            + physical_block * KV_BLOCK_SIZE * num_kv_heads * HEAD_DIM
+            + block_offset * num_kv_heads * HEAD_DIM
+            + kv_head_idx * HEAD_DIM;
 
         const T* k_ptr = key_cache + key_offset;
         float qk = 0.0f;
@@ -476,9 +491,9 @@ __global__ void paged_attention_v2_kernel(
         local_sum += exp_qk;
 
         const int value_offset = layer_offset
-            + physical_block * KV_BLOCK_SIZE * num_heads * HEAD_DIM
-            + block_offset * num_heads * HEAD_DIM
-            + head_idx * HEAD_DIM;
+            + physical_block * KV_BLOCK_SIZE * num_kv_heads * HEAD_DIM
+            + block_offset * num_kv_heads * HEAD_DIM
+            + kv_head_idx * HEAD_DIM;
 
         const T* v_ptr = value_cache + value_offset;
         #pragma unroll
@@ -559,6 +574,7 @@ __global__ void paged_attention_v2_split_kv_kernel(
     const int* __restrict__ seq_lens,
     int layer_idx,
     int num_heads,
+    int num_kv_heads,
     int num_blocks,
     int max_num_blocks_per_seq,
     float scale,
@@ -573,6 +589,9 @@ __global__ void paged_attention_v2_split_kv_kernel(
     const int seq_len = seq_lens[batch_idx];
     if (seq_len == 0) return;
 
+    // GQA: each query head group shares one KV head (see v2 sibling).
+    const int kv_head_idx = head_idx * num_kv_heads / num_heads;
+
     const int warp_id = threadIdx.x / WARP_SIZE;
     const int lane_id = threadIdx.x % WARP_SIZE;
 
@@ -585,7 +604,7 @@ __global__ void paged_attention_v2_split_kv_kernel(
     }
     __syncthreads();
 
-    const int layer_offset = layer_idx * num_blocks * KV_BLOCK_SIZE * num_heads * HEAD_DIM;
+    const int layer_offset = layer_idx * num_blocks * KV_BLOCK_SIZE * num_kv_heads * HEAD_DIM;
 
     const int split_size = (seq_len + num_splits - 1) / num_splits;
     const int start_token = split_idx * split_size;
@@ -599,9 +618,9 @@ __global__ void paged_attention_v2_split_kv_kernel(
         const int physical_block = block_tables[batch_idx * max_num_blocks_per_seq + block_idx];
 
         const int key_offset = layer_offset
-            + physical_block * KV_BLOCK_SIZE * num_heads * HEAD_DIM
-            + block_offset * num_heads * HEAD_DIM
-            + head_idx * HEAD_DIM;
+            + physical_block * KV_BLOCK_SIZE * num_kv_heads * HEAD_DIM
+            + block_offset * num_kv_heads * HEAD_DIM
+            + kv_head_idx * HEAD_DIM;
 
         const T* k_ptr = key_cache + key_offset;
         float qk = 0.0f;
@@ -629,9 +648,9 @@ __global__ void paged_attention_v2_split_kv_kernel(
         const int physical_block = block_tables[batch_idx * max_num_blocks_per_seq + block_idx];
 
         const int key_offset = layer_offset
-            + physical_block * KV_BLOCK_SIZE * num_heads * HEAD_DIM
-            + block_offset * num_heads * HEAD_DIM
-            + head_idx * HEAD_DIM;
+            + physical_block * KV_BLOCK_SIZE * num_kv_heads * HEAD_DIM
+            + block_offset * num_kv_heads * HEAD_DIM
+            + kv_head_idx * HEAD_DIM;
 
         const T* k_ptr = key_cache + key_offset;
         float qk = 0.0f;
@@ -644,9 +663,9 @@ __global__ void paged_attention_v2_split_kv_kernel(
         local_sum += exp_qk;
 
         const int value_offset = layer_offset
-            + physical_block * KV_BLOCK_SIZE * num_heads * HEAD_DIM
-            + block_offset * num_heads * HEAD_DIM
-            + head_idx * HEAD_DIM;
+            + physical_block * KV_BLOCK_SIZE * num_kv_heads * HEAD_DIM
+            + block_offset * num_kv_heads * HEAD_DIM
+            + kv_head_idx * HEAD_DIM;
 
         const T* v_ptr = value_cache + value_offset;
         #pragma unroll
@@ -771,6 +790,7 @@ void dispatch_paged_attention_v2(
     int batch_size,
     int layer_idx,
     int num_heads,
+    int num_kv_heads,
     int num_blocks,
     int max_num_blocks_per_seq,
     float scale,
@@ -782,7 +802,7 @@ void dispatch_paged_attention_v2(
         <<<grid, block, 0, stream>>>(
             output, query, key_cache, value_cache,
             block_tables, seq_lens,
-            layer_idx, num_heads, num_blocks, max_num_blocks_per_seq, scale
+            layer_idx, num_heads, num_kv_heads, num_blocks, max_num_blocks_per_seq, scale
         );
 }
 
@@ -797,6 +817,7 @@ void dispatch_paged_attention_v2_split_kv(
     int batch_size,
     int layer_idx,
     int num_heads,
+    int num_kv_heads,
     int num_blocks,
     int max_num_blocks_per_seq,
     float scale,
@@ -820,7 +841,7 @@ void dispatch_paged_attention_v2_split_kv(
     paged_attention_v2_split_kv_kernel<T, HEAD_DIM, KV_BLOCK_SIZE, V2_NUM_WARPS>
         <<<grid, block, 0, stream>>>(
             query, key_cache, value_cache, block_tables, seq_lens,
-            layer_idx, num_heads, num_blocks, max_num_blocks_per_seq,
+            layer_idx, num_heads, num_kv_heads, num_blocks, max_num_blocks_per_seq,
             scale, num_splits,
             partial_max, partial_sum, partial_out
         );
@@ -855,6 +876,7 @@ void launch_paged_attention_fp32(
     int batch_size,
     int layer_idx,
     int num_heads,
+    int num_kv_heads,
     int head_dim,
     int num_blocks,
     int max_num_blocks_per_seq,
@@ -866,7 +888,7 @@ void launch_paged_attention_fp32(
     paged_attention_fp32_kernel<<<grid, block, 0, stream>>>(
         output, query, key_cache, value_cache,
         block_tables, seq_lens,
-        layer_idx, num_heads, head_dim, num_blocks, max_num_blocks_per_seq, scale
+        layer_idx, num_heads, num_kv_heads, head_dim, num_blocks, max_num_blocks_per_seq, scale
     );
 }
 
@@ -880,6 +902,7 @@ void launch_paged_attention_v2_fp32(
     int batch_size,
     int layer_idx,
     int num_heads,
+    int num_kv_heads,
     int head_dim,
     int num_blocks,
     int max_num_blocks_per_seq,
@@ -890,32 +913,32 @@ void launch_paged_attention_v2_fp32(
     if (head_dim == 64 && block_size == 16) {
         dispatch_paged_attention_v2<float, 64, 16>(
             output, query, key_cache, value_cache, block_tables, seq_lens,
-            batch_size, layer_idx, num_heads, num_blocks, max_num_blocks_per_seq,
+            batch_size, layer_idx, num_heads, num_kv_heads, num_blocks, max_num_blocks_per_seq,
             scale, stream
         );
     } else if (head_dim == 64 && block_size == 32) {
         dispatch_paged_attention_v2<float, 64, 32>(
             output, query, key_cache, value_cache, block_tables, seq_lens,
-            batch_size, layer_idx, num_heads, num_blocks, max_num_blocks_per_seq,
+            batch_size, layer_idx, num_heads, num_kv_heads, num_blocks, max_num_blocks_per_seq,
             scale, stream
         );
     } else if (head_dim == 128 && block_size == 16) {
         dispatch_paged_attention_v2<float, 128, 16>(
             output, query, key_cache, value_cache, block_tables, seq_lens,
-            batch_size, layer_idx, num_heads, num_blocks, max_num_blocks_per_seq,
+            batch_size, layer_idx, num_heads, num_kv_heads, num_blocks, max_num_blocks_per_seq,
             scale, stream
         );
     } else if (head_dim == 128 && block_size == 32) {
         dispatch_paged_attention_v2<float, 128, 32>(
             output, query, key_cache, value_cache, block_tables, seq_lens,
-            batch_size, layer_idx, num_heads, num_blocks, max_num_blocks_per_seq,
+            batch_size, layer_idx, num_heads, num_kv_heads, num_blocks, max_num_blocks_per_seq,
             scale, stream
         );
     } else {
         // Fallback to v1 for unsupported configs
         launch_paged_attention_fp32(
             output, query, key_cache, value_cache, block_tables, seq_lens,
-            batch_size, layer_idx, num_heads, head_dim, num_blocks,
+            batch_size, layer_idx, num_heads, num_kv_heads, head_dim, num_blocks,
             max_num_blocks_per_seq, scale, stream
         );
     }
@@ -931,6 +954,7 @@ void launch_paged_attention_v2_fp16(
     int batch_size,
     int layer_idx,
     int num_heads,
+    int num_kv_heads,
     int head_dim,
     int num_blocks,
     int max_num_blocks_per_seq,
@@ -941,25 +965,25 @@ void launch_paged_attention_v2_fp16(
     if (head_dim == 64 && block_size == 16) {
         dispatch_paged_attention_v2<half, 64, 16>(
             output, query, key_cache, value_cache, block_tables, seq_lens,
-            batch_size, layer_idx, num_heads, num_blocks, max_num_blocks_per_seq,
+            batch_size, layer_idx, num_heads, num_kv_heads, num_blocks, max_num_blocks_per_seq,
             scale, stream
         );
     } else if (head_dim == 64 && block_size == 32) {
         dispatch_paged_attention_v2<half, 64, 32>(
             output, query, key_cache, value_cache, block_tables, seq_lens,
-            batch_size, layer_idx, num_heads, num_blocks, max_num_blocks_per_seq,
+            batch_size, layer_idx, num_heads, num_kv_heads, num_blocks, max_num_blocks_per_seq,
             scale, stream
         );
     } else if (head_dim == 128 && block_size == 16) {
         dispatch_paged_attention_v2<half, 128, 16>(
             output, query, key_cache, value_cache, block_tables, seq_lens,
-            batch_size, layer_idx, num_heads, num_blocks, max_num_blocks_per_seq,
+            batch_size, layer_idx, num_heads, num_kv_heads, num_blocks, max_num_blocks_per_seq,
             scale, stream
         );
     } else if (head_dim == 128 && block_size == 32) {
         dispatch_paged_attention_v2<half, 128, 32>(
             output, query, key_cache, value_cache, block_tables, seq_lens,
-            batch_size, layer_idx, num_heads, num_blocks, max_num_blocks_per_seq,
+            batch_size, layer_idx, num_heads, num_kv_heads, num_blocks, max_num_blocks_per_seq,
             scale, stream
         );
     } else {
@@ -977,6 +1001,7 @@ void launch_paged_attention_v2_bf16(
     int batch_size,
     int layer_idx,
     int num_heads,
+    int num_kv_heads,
     int head_dim,
     int num_blocks,
     int max_num_blocks_per_seq,
@@ -987,25 +1012,25 @@ void launch_paged_attention_v2_bf16(
     if (head_dim == 64 && block_size == 16) {
         dispatch_paged_attention_v2<__nv_bfloat16, 64, 16>(
             output, query, key_cache, value_cache, block_tables, seq_lens,
-            batch_size, layer_idx, num_heads, num_blocks, max_num_blocks_per_seq,
+            batch_size, layer_idx, num_heads, num_kv_heads, num_blocks, max_num_blocks_per_seq,
             scale, stream
         );
     } else if (head_dim == 64 && block_size == 32) {
         dispatch_paged_attention_v2<__nv_bfloat16, 64, 32>(
             output, query, key_cache, value_cache, block_tables, seq_lens,
-            batch_size, layer_idx, num_heads, num_blocks, max_num_blocks_per_seq,
+            batch_size, layer_idx, num_heads, num_kv_heads, num_blocks, max_num_blocks_per_seq,
             scale, stream
         );
     } else if (head_dim == 128 && block_size == 16) {
         dispatch_paged_attention_v2<__nv_bfloat16, 128, 16>(
             output, query, key_cache, value_cache, block_tables, seq_lens,
-            batch_size, layer_idx, num_heads, num_blocks, max_num_blocks_per_seq,
+            batch_size, layer_idx, num_heads, num_kv_heads, num_blocks, max_num_blocks_per_seq,
             scale, stream
         );
     } else if (head_dim == 128 && block_size == 32) {
         dispatch_paged_attention_v2<__nv_bfloat16, 128, 32>(
             output, query, key_cache, value_cache, block_tables, seq_lens,
-            batch_size, layer_idx, num_heads, num_blocks, max_num_blocks_per_seq,
+            batch_size, layer_idx, num_heads, num_kv_heads, num_blocks, max_num_blocks_per_seq,
             scale, stream
         );
     } else {
@@ -1023,6 +1048,7 @@ void launch_paged_attention_v2_split_kv_fp32(
     int batch_size,
     int layer_idx,
     int num_heads,
+    int num_kv_heads,
     int head_dim,
     int num_blocks,
     int max_num_blocks_per_seq,
@@ -1034,32 +1060,32 @@ void launch_paged_attention_v2_split_kv_fp32(
     if (head_dim == 64 && block_size == 16) {
         dispatch_paged_attention_v2_split_kv<float, 64, 16>(
             output, query, key_cache, value_cache, block_tables, seq_lens,
-            batch_size, layer_idx, num_heads, num_blocks, max_num_blocks_per_seq,
+            batch_size, layer_idx, num_heads, num_kv_heads, num_blocks, max_num_blocks_per_seq,
             scale, num_splits, stream
         );
     } else if (head_dim == 64 && block_size == 32) {
         dispatch_paged_attention_v2_split_kv<float, 64, 32>(
             output, query, key_cache, value_cache, block_tables, seq_lens,
-            batch_size, layer_idx, num_heads, num_blocks, max_num_blocks_per_seq,
+            batch_size, layer_idx, num_heads, num_kv_heads, num_blocks, max_num_blocks_per_seq,
             scale, num_splits, stream
         );
     } else if (head_dim == 128 && block_size == 16) {
         dispatch_paged_attention_v2_split_kv<float, 128, 16>(
             output, query, key_cache, value_cache, block_tables, seq_lens,
-            batch_size, layer_idx, num_heads, num_blocks, max_num_blocks_per_seq,
+            batch_size, layer_idx, num_heads, num_kv_heads, num_blocks, max_num_blocks_per_seq,
             scale, num_splits, stream
         );
     } else if (head_dim == 128 && block_size == 32) {
         dispatch_paged_attention_v2_split_kv<float, 128, 32>(
             output, query, key_cache, value_cache, block_tables, seq_lens,
-            batch_size, layer_idx, num_heads, num_blocks, max_num_blocks_per_seq,
+            batch_size, layer_idx, num_heads, num_kv_heads, num_blocks, max_num_blocks_per_seq,
             scale, num_splits, stream
         );
     } else {
         // Fallback to v1
         launch_paged_attention_fp32(
             output, query, key_cache, value_cache, block_tables, seq_lens,
-            batch_size, layer_idx, num_heads, head_dim, num_blocks,
+            batch_size, layer_idx, num_heads, num_kv_heads, head_dim, num_blocks,
             max_num_blocks_per_seq, scale, stream
         );
     }
@@ -1075,6 +1101,7 @@ void launch_paged_attention_v2_split_kv_fp16(
     int batch_size,
     int layer_idx,
     int num_heads,
+    int num_kv_heads,
     int head_dim,
     int num_blocks,
     int max_num_blocks_per_seq,
@@ -1086,25 +1113,25 @@ void launch_paged_attention_v2_split_kv_fp16(
     if (head_dim == 64 && block_size == 16) {
         dispatch_paged_attention_v2_split_kv<half, 64, 16>(
             output, query, key_cache, value_cache, block_tables, seq_lens,
-            batch_size, layer_idx, num_heads, num_blocks, max_num_blocks_per_seq,
+            batch_size, layer_idx, num_heads, num_kv_heads, num_blocks, max_num_blocks_per_seq,
             scale, num_splits, stream
         );
     } else if (head_dim == 64 && block_size == 32) {
         dispatch_paged_attention_v2_split_kv<half, 64, 32>(
             output, query, key_cache, value_cache, block_tables, seq_lens,
-            batch_size, layer_idx, num_heads, num_blocks, max_num_blocks_per_seq,
+            batch_size, layer_idx, num_heads, num_kv_heads, num_blocks, max_num_blocks_per_seq,
             scale, num_splits, stream
         );
     } else if (head_dim == 128 && block_size == 16) {
         dispatch_paged_attention_v2_split_kv<half, 128, 16>(
             output, query, key_cache, value_cache, block_tables, seq_lens,
-            batch_size, layer_idx, num_heads, num_blocks, max_num_blocks_per_seq,
+            batch_size, layer_idx, num_heads, num_kv_heads, num_blocks, max_num_blocks_per_seq,
             scale, num_splits, stream
         );
     } else if (head_dim == 128 && block_size == 32) {
         dispatch_paged_attention_v2_split_kv<half, 128, 32>(
             output, query, key_cache, value_cache, block_tables, seq_lens,
-            batch_size, layer_idx, num_heads, num_blocks, max_num_blocks_per_seq,
+            batch_size, layer_idx, num_heads, num_kv_heads, num_blocks, max_num_blocks_per_seq,
             scale, num_splits, stream
         );
     }
@@ -1120,6 +1147,7 @@ void launch_paged_attention_v2_split_kv_bf16(
     int batch_size,
     int layer_idx,
     int num_heads,
+    int num_kv_heads,
     int head_dim,
     int num_blocks,
     int max_num_blocks_per_seq,
@@ -1131,25 +1159,25 @@ void launch_paged_attention_v2_split_kv_bf16(
     if (head_dim == 64 && block_size == 16) {
         dispatch_paged_attention_v2_split_kv<__nv_bfloat16, 64, 16>(
             output, query, key_cache, value_cache, block_tables, seq_lens,
-            batch_size, layer_idx, num_heads, num_blocks, max_num_blocks_per_seq,
+            batch_size, layer_idx, num_heads, num_kv_heads, num_blocks, max_num_blocks_per_seq,
             scale, num_splits, stream
         );
     } else if (head_dim == 64 && block_size == 32) {
         dispatch_paged_attention_v2_split_kv<__nv_bfloat16, 64, 32>(
             output, query, key_cache, value_cache, block_tables, seq_lens,
-            batch_size, layer_idx, num_heads, num_blocks, max_num_blocks_per_seq,
+            batch_size, layer_idx, num_heads, num_kv_heads, num_blocks, max_num_blocks_per_seq,
             scale, num_splits, stream
         );
     } else if (head_dim == 128 && block_size == 16) {
         dispatch_paged_attention_v2_split_kv<__nv_bfloat16, 128, 16>(
             output, query, key_cache, value_cache, block_tables, seq_lens,
-            batch_size, layer_idx, num_heads, num_blocks, max_num_blocks_per_seq,
+            batch_size, layer_idx, num_heads, num_kv_heads, num_blocks, max_num_blocks_per_seq,
             scale, num_splits, stream
         );
     } else if (head_dim == 128 && block_size == 32) {
         dispatch_paged_attention_v2_split_kv<__nv_bfloat16, 128, 32>(
             output, query, key_cache, value_cache, block_tables, seq_lens,
-            batch_size, layer_idx, num_heads, num_blocks, max_num_blocks_per_seq,
+            batch_size, layer_idx, num_heads, num_kv_heads, num_blocks, max_num_blocks_per_seq,
             scale, num_splits, stream
         );
     }

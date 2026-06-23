@@ -36,6 +36,12 @@ pub struct LlamaModelWeights {
 
     /// Whether lm_head is tied to token_embeddings
     pub tied_weights: bool,
+
+    /// Paged-KV bridge state tensors (graph inputs, NOT weights). `Some` only
+    /// when `RULLUR_PAGED_KV=1` — the decomposer then emits `PagedAttentionV2`
+    /// per layer instead of `FlashAttention`. `get_weight_tensor_ids` excludes
+    /// these; see [`PagedState`].
+    pub paged_state: Option<PagedState>,
 }
 
 /// Read the `RULLUR_FUSED_QKV` env gate.
@@ -67,6 +73,53 @@ pub fn fused_mlp_enabled() -> bool {
         .unwrap_or(false)
 }
 
+/// Read the `RULLUR_PAGED_KV` env gate (LARGE paged-KV bridge).
+///
+/// Off by default — the verified LLaMA attention path (`FlashAttention` over
+/// the flat `CudaKVCache`) is byte-identical to HEAD. `RULLUR_PAGED_KV=1` opts
+/// into routing attention through the 4D paged KV cache
+/// (`PagedAttentionV2`, block tables, and a new scatter kernel), mirroring the
+/// `RULLUR_FUSED_QKV`/`RULLUR_FUSED_MLP` precedent. The flag is read once at
+/// model construction (graph-build time); it branches ONLY the attention-op
+/// emission, NOT `allocate_weights`/`get_weight_tensor_ids` (paged KV is a
+/// cache-layout change, not a weight change — no loader branch needed). The
+/// first slice is correctness-only on TinyLlama (head_dim=64, GQA 32→4) at
+/// `gpu_max_batch=1`; variable-length multi-request batching, prefix-cache
+/// hits, and FP16/BF16 are follow-ons.
+pub fn paged_kv_enabled() -> bool {
+    std::env::var("RULLUR_PAGED_KV")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+}
+
+/// Paged-KV bridge state tensors — graph inputs that are NOT weights.
+///
+/// Allocated once at graph-build time when `RULLUR_PAGED_KV=1` and registered
+/// as graph inputs (after `input_ids`/`position_ids`). The executor's
+/// `allocate_buffers` allocates a persistent device buffer for each; the
+/// scatter kernel writes K/V into `k_cache_4d`/`v_cache_4d` in place, and
+/// `block_tables`/`seq_lens` are re-uploaded each step via `set_input`.
+/// `get_weight_tensor_ids` deliberately EXCLUDES these (they are not loaded
+/// from safetensors).
+#[derive(Clone, Copy)]
+pub struct PagedState {
+    /// 4D K cache `[num_layers, num_blocks, block_size, num_kv_heads*head_dim]` (F32).
+    pub k_cache_4d: TensorId,
+    /// 4D V cache, same shape as `k_cache_4d` (F32).
+    pub v_cache_4d: TensorId,
+    /// Per-sequence block table `[batch, max_num_blocks_per_seq]` (U32).
+    pub block_tables: TensorId,
+    /// Per-sequence post-step total length `[batch]` (U32).
+    pub seq_lens: TensorId,
+    /// Block size in tokens (16, system-wide default).
+    pub block_size: usize,
+    /// Total blocks in the cache pool (`ceil(max_seq_len / block_size)` for
+    /// the batch=1 slice).
+    pub num_blocks: usize,
+    /// Max blocks a single sequence may use (`ceil(max_seq_len / block_size)`).
+    pub max_num_blocks_per_seq: usize,
+}
+
 /// Full Llama model decomposer
 pub struct LlamaModel {
     metadata: ModelMetadata,
@@ -74,6 +127,7 @@ pub struct LlamaModel {
     tied_weights: bool,
     fused_qkv: bool,
     fused_mlp: bool,
+    paged_kv: bool,
 }
 
 impl LlamaModel {
@@ -81,22 +135,36 @@ impl LlamaModel {
     ///
     /// `fused_qkv` follows the `RULLUR_FUSED_QKV` env gate (see
     /// [`fused_qkv_enabled`]); `fused_mlp` follows the `RULLUR_FUSED_MLP` env
-    /// gate (see [`fused_mlp_enabled`]); `tied_weights` follows `metadata`.
+    /// gate (see [`fused_mlp_enabled`]); `paged_kv` follows the
+    /// `RULLUR_PAGED_KV` env gate (see [`paged_kv_enabled`]); `tied_weights`
+    /// follows `metadata`.
     pub fn new(metadata: ModelMetadata) -> Self {
         let tied = metadata.tie_word_embeddings;
-        Self::construct(metadata, tied, fused_qkv_enabled(), fused_mlp_enabled())
+        Self::construct(
+            metadata,
+            tied,
+            fused_qkv_enabled(),
+            fused_mlp_enabled(),
+            paged_kv_enabled(),
+        )
     }
 
     /// Create with explicit tie_word_embeddings override.
     pub fn with_tied_weights(metadata: ModelMetadata, tied_weights: bool) -> Self {
-        Self::construct(metadata, tied_weights, fused_qkv_enabled(), fused_mlp_enabled())
+        Self::construct(
+            metadata,
+            tied_weights,
+            fused_qkv_enabled(),
+            fused_mlp_enabled(),
+            paged_kv_enabled(),
+        )
     }
 
     /// Create with an explicit `fused_qkv` override (test-friendly — avoids
     /// mutating the process-global `RULLUR_FUSED_QKV` env var from tests).
     pub fn with_fused_qkv(metadata: ModelMetadata, fused_qkv: bool) -> Self {
         let tied = metadata.tie_word_embeddings;
-        Self::construct(metadata, tied, fused_qkv, fused_mlp_enabled())
+        Self::construct(metadata, tied, fused_qkv, fused_mlp_enabled(), paged_kv_enabled())
     }
 
     /// Create with an explicit `fused_mlp` override (test-friendly — avoids
@@ -104,14 +172,23 @@ impl LlamaModel {
     /// `fused_qkv` follows the `RULLUR_FUSED_QKV` env gate.
     pub fn with_fused_mlp(metadata: ModelMetadata, fused_mlp: bool) -> Self {
         let tied = metadata.tie_word_embeddings;
-        Self::construct(metadata, tied, fused_qkv_enabled(), fused_mlp)
+        Self::construct(metadata, tied, fused_qkv_enabled(), fused_mlp, paged_kv_enabled())
     }
 
     /// Create with explicit `fused_qkv` AND `fused_mlp` overrides (test-friendly
     /// — drives all four flag combinations without touching process env).
     pub fn with_fuses(metadata: ModelMetadata, fused_qkv: bool, fused_mlp: bool) -> Self {
         let tied = metadata.tie_word_embeddings;
-        Self::construct(metadata, tied, fused_qkv, fused_mlp)
+        Self::construct(metadata, tied, fused_qkv, fused_mlp, paged_kv_enabled())
+    }
+
+    /// Create with an explicit `paged_kv` override (test-friendly — avoids
+    /// mutating the process-global `RULLUR_PAGED_KV` env var from tests). The
+    /// fuse flags follow their env gates. `paged_kv=true` emits
+    /// `PagedAttentionV2` per layer + allocates the 4D paged state tensors.
+    pub fn with_paged_kv(metadata: ModelMetadata, paged_kv: bool) -> Self {
+        let tied = metadata.tie_word_embeddings;
+        Self::construct(metadata, tied, fused_qkv_enabled(), fused_mlp_enabled(), paged_kv)
     }
 
     fn construct(
@@ -119,6 +196,7 @@ impl LlamaModel {
         tied_weights: bool,
         fused_qkv: bool,
         fused_mlp: bool,
+        paged_kv: bool,
     ) -> Self {
         let decomposer = LlamaDecomposer::new(metadata.clone());
         Self {
@@ -127,6 +205,7 @@ impl LlamaModel {
             tied_weights,
             fused_qkv,
             fused_mlp,
+            paged_kv,
         }
     }
 
@@ -138,6 +217,12 @@ impl LlamaModel {
     /// Whether this model builds the fused-MLP (gate+up) graph (env-gated).
     pub fn fused_mlp(&self) -> bool {
         self.fused_mlp
+    }
+
+    /// Whether this model builds the paged-KV (4D `PagedAttentionV2`) graph
+    /// (env-gated, `RULLUR_PAGED_KV`).
+    pub fn paged_kv(&self) -> bool {
+        self.paged_kv
     }
 
     /// Decompose the full Llama model
@@ -175,11 +260,13 @@ impl LlamaModel {
 
         // 2. Pass through all transformer layers
         let mut x = embeddings;
-        for ((layer_weights, qkv_weight), gate_up_weight) in weights
+        let paged = weights.paged_state.as_ref();
+        for (layer_idx, ((layer_weights, qkv_weight), gate_up_weight)) in weights
             .layers
             .iter()
             .zip(weights.qkv_weights.iter())
             .zip(weights.gate_up_weights.iter())
+            .enumerate()
         {
             let qkv = if self.fused_qkv {
                 Some(qkv_weight.expect(
@@ -203,6 +290,8 @@ impl LlamaModel {
                 gate_up,
                 batch_size,
                 seq_len,
+                layer_idx,
+                paged,
             )?;
         }
 
@@ -310,6 +399,18 @@ impl LlamaModel {
             Some(builder.alloc_tensor(lm_head_shape))
         };
 
+        // Paged-KV state tensors (graph inputs, NOT weights). Sized from
+        // metadata for the batch=1 slice: num_blocks = max_num_blocks_per_seq
+        // = ceil(max_seq_len / block_size), block_size = 16 (system default).
+        // `get_weight_tensor_ids` excludes these; they are registered as graph
+        // inputs via `paged_state_inputs` and allocated as persistent device
+        // buffers by the executor.
+        let paged_state = if self.paged_kv {
+            Some(self.allocate_paged_state(builder))
+        } else {
+            None
+        };
+
         LlamaModelWeights {
             token_embeddings,
             layers,
@@ -318,6 +419,60 @@ impl LlamaModel {
             final_norm,
             lm_head,
             tied_weights: self.tied_weights,
+            paged_state,
+        }
+    }
+
+    /// Allocate the 4D paged-KV state tensors (graph inputs, not weights).
+    ///
+    /// `batch = 1` (first slice), `block_size = 16`, `num_blocks =
+    /// max_num_blocks_per_seq = ceil(max_seq_len / 16)`. The 4D K/V cache
+    /// shape is `[num_layers, num_blocks, block_size, num_kv_heads*head_dim]`.
+    fn allocate_paged_state(&self, builder: &mut GraphBuilder) -> PagedState {
+        let block_size = 16usize;
+        let head_dim = self.metadata.hidden_size / self.metadata.num_heads;
+        let kv_hidden = self.metadata.num_kv_heads * head_dim;
+        let num_blocks = self.metadata.max_seq_len.div_ceil(block_size);
+        let max_num_blocks_per_seq = num_blocks;
+        let batch = 1usize;
+
+        let kv_cache_shape = TensorShape::new(
+            vec![
+                self.metadata.num_layers,
+                num_blocks,
+                block_size,
+                kv_hidden,
+            ],
+            DataType::F32,
+        );
+        let block_tables_shape =
+            TensorShape::new(vec![batch, max_num_blocks_per_seq], DataType::U32);
+        let seq_lens_shape = TensorShape::new(vec![batch], DataType::U32);
+
+        PagedState {
+            k_cache_4d: builder.alloc_tensor(kv_cache_shape.clone()),
+            v_cache_4d: builder.alloc_tensor(kv_cache_shape),
+            block_tables: builder.alloc_tensor(block_tables_shape),
+            seq_lens: builder.alloc_tensor(seq_lens_shape),
+            block_size,
+            num_blocks,
+            max_num_blocks_per_seq,
+        }
+    }
+
+    /// The paged-KV graph-input TensorIds in `mark_inputs` order, appended
+    /// AFTER `[input_token, position_ids]`: `[block_tables, seq_lens,
+    /// k_cache_4d, v_cache_4d]`. Empty when paged-KV is off (default).
+    ///
+    /// The order fixes the `set_input` indices consumed by
+    /// `SessionBackedModel::forward` (`set_input(2, block_tables)`,
+    /// `set_input(3, seq_lens)`); `k_cache_4d`/`v_cache_4d` at indices 4/5 are
+    /// never `set_input`'d — `allocate_buffers` allocates them once and the
+    /// scatter kernel writes in place.
+    pub fn paged_state_inputs(&self, weights: &LlamaModelWeights) -> Vec<TensorId> {
+        match weights.paged_state.as_ref() {
+            Some(ps) => vec![ps.block_tables, ps.seq_lens, ps.k_cache_4d, ps.v_cache_4d],
+            None => Vec::new(),
         }
     }
 
@@ -773,5 +928,168 @@ mod tests {
             .count();
         assert_eq!(n_gu3, 0, "both off: no FusedGateUpProj (byte-identical to HEAD)");
         assert_eq!(n_qkv3, 0, "both off: no FusedQKVProj");
+    }
+
+    /// Default path (`paged_kv=false`) must emit `FlashAttention` per layer and
+    /// NO `PagedAttentionV2` — byte-identical to HEAD. This pins the env-gate:
+    /// the default-OFF path is unchanged.
+    #[test]
+    fn test_default_path_emits_flashattention() {
+        let model = LlamaModel::with_paged_kv(gqa_metadata(false), false);
+        let mut builder = GraphBuilder::new();
+        let weights = model.allocate_weights(&mut builder);
+        let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
+        let input_token = builder.alloc_tensor(input_shape.clone());
+        let position_ids = builder.alloc_tensor(input_shape);
+        let _ = model
+            .decompose_model(&mut builder, input_token, position_ids, &weights, 1, 1)
+            .unwrap();
+        let graph = builder.build().unwrap();
+
+        let n_flash = graph
+            .ops
+            .iter()
+            .filter(|op| matches!(op.op_type, MicroOpType::FlashAttention { .. }))
+            .count();
+        assert_eq!(n_flash, 2, "default path: one FlashAttention per layer");
+
+        let n_paged = graph
+            .ops
+            .iter()
+            .filter(|op| matches!(op.op_type, MicroOpType::PagedAttentionV2 { .. }))
+            .count();
+        assert_eq!(n_paged, 0, "default path: no PagedAttentionV2");
+
+        // No paged state tensors allocated when paged is off.
+        assert!(weights.paged_state.is_none());
+        assert!(model.paged_state_inputs(&weights).is_empty());
+    }
+
+    /// Paged path (`paged_kv=true`) must emit one `PagedAttentionV2` per layer
+    /// with the correct shape/config fields, allocate exactly 4 paged-state
+    /// graph tensors with the right shapes/dtypes, and expose them via
+    /// `paged_state_inputs` in `[block_tables, seq_lens, k_cache_4d,
+    /// v_cache_4d]` order (the `set_input` index order consumed by `forward`).
+    /// Fixture: GQA hidden=64, num_layers=2, num_heads=4, num_kv_heads=2,
+    /// max_seq_len=128 → head_dim=16, kv_hidden=32, num_blocks=8, 4D cache
+    /// `[2, 8, 16, 32]`.
+    #[test]
+    fn test_paged_path_emits_pagedattentionv2() {
+        let metadata = gqa_metadata(false);
+        let model = LlamaModel::with_paged_kv(metadata.clone(), true);
+        let mut builder = GraphBuilder::new();
+        let weights = model.allocate_weights(&mut builder);
+        assert!(model.paged_kv(), "with_paged_kv(true) sets the flag");
+
+        let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
+        let input_token = builder.alloc_tensor(input_shape.clone());
+        let position_ids = builder.alloc_tensor(input_shape);
+        let seq_len = 1usize;
+        let _ = model
+            .decompose_model(&mut builder, input_token, position_ids, &weights, 1, seq_len)
+            .unwrap();
+        let graph = builder.build().unwrap();
+
+        // No FlashAttention on the paged path; exactly 2 PagedAttentionV2.
+        let n_flash = graph
+            .ops
+            .iter()
+            .filter(|op| matches!(op.op_type, MicroOpType::FlashAttention { .. }))
+            .count();
+        assert_eq!(n_flash, 0, "paged path: no FlashAttention");
+        let paged_ops: Vec<&MicroOpType> = graph
+            .ops
+            .iter()
+            .map(|op| &op.op_type)
+            .filter(|op| matches!(op, MicroOpType::PagedAttentionV2 { .. }))
+            .collect();
+        assert_eq!(paged_ops.len(), 2, "one PagedAttentionV2 per layer");
+
+        // Field-by-field on the first paged op.
+        match paged_ops[0] {
+            MicroOpType::PagedAttentionV2 {
+                num_heads,
+                num_kv_heads,
+                head_dim,
+                block_size,
+                num_blocks,
+                max_num_blocks_per_seq,
+                causal,
+                use_split_kv,
+                num_splits,
+                layer_idx: _,
+                seq_len: op_seq_len,
+            } => {
+                assert_eq!(*num_heads, 4);
+                assert_eq!(*num_kv_heads, 2);
+                assert_eq!(*head_dim, 16);
+                assert_eq!(*block_size, 16, "system default block_size");
+                assert_eq!(*num_blocks, 8, "ceil(128/16)=8");
+                assert_eq!(*max_num_blocks_per_seq, 8);
+                assert!(*causal, "prefill/decode both causal");
+                assert!(!*use_split_kv, "first slice: no split-kv");
+                assert_eq!(*num_splits, None);
+                assert_eq!(*op_seq_len, seq_len, "op carries the decompose seq_len");
+            }
+            _ => panic!("expected PagedAttentionV2"),
+        }
+
+        // Exactly 4 paged-state tensors with correct shapes/dtypes.
+        let ps = weights.paged_state.as_ref().expect("paged_state allocated");
+        let head_dim = metadata.hidden_size / metadata.num_heads;
+        let kv_hidden = metadata.num_kv_heads * head_dim;
+        let num_blocks = (metadata.max_seq_len + 16 - 1) / 16;
+
+        let k_shape = graph.tensor_shapes.get(&ps.k_cache_4d).unwrap();
+        assert_eq!(k_shape.dims, vec![metadata.num_layers, num_blocks, 16, kv_hidden]);
+        assert_eq!(k_shape.dtype, DataType::F32, "4D K cache is F32");
+        let v_shape = graph.tensor_shapes.get(&ps.v_cache_4d).unwrap();
+        assert_eq!(v_shape.dims, k_shape.dims, "V cache shape == K cache shape");
+        assert_eq!(v_shape.dtype, DataType::F32);
+
+        let bt_shape = graph.tensor_shapes.get(&ps.block_tables).unwrap();
+        assert_eq!(bt_shape.dims, vec![1, num_blocks], "block_tables [batch, max_blocks]");
+        assert_eq!(bt_shape.dtype, DataType::U32, "block_tables is U32");
+
+        let sl_shape = graph.tensor_shapes.get(&ps.seq_lens).unwrap();
+        assert_eq!(sl_shape.dims, vec![1], "seq_lens [batch]");
+        assert_eq!(sl_shape.dtype, DataType::U32, "seq_lens is U32");
+
+        // paged_state_inputs order = [block_tables, seq_lens, k_cache_4d,
+        // v_cache_4d] (the set_input index order consumed by forward).
+        let inputs = model.paged_state_inputs(&weights);
+        assert_eq!(
+            inputs,
+            vec![ps.block_tables, ps.seq_lens, ps.k_cache_4d, ps.v_cache_4d],
+            "paged_state_inputs order must match forward's set_input indices"
+        );
+    }
+
+    /// `layer_idx` must increment 0..num_layers across the per-layer
+    // `PagedAttentionV2` ops (the prior dispatch hardcoded 0 → multi-layer
+    // models read only layer 0 of the 4D cache).
+    #[test]
+    fn test_paged_op_has_layer_idx_per_layer() {
+        let metadata = gqa_metadata(false);
+        let model = LlamaModel::with_paged_kv(metadata.clone(), true);
+        let mut builder = GraphBuilder::new();
+        let weights = model.allocate_weights(&mut builder);
+        let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
+        let input_token = builder.alloc_tensor(input_shape.clone());
+        let position_ids = builder.alloc_tensor(input_shape);
+        let _ = model
+            .decompose_model(&mut builder, input_token, position_ids, &weights, 1, 1)
+            .unwrap();
+        let graph = builder.build().unwrap();
+
+        let layer_idxs: Vec<usize> = graph
+            .ops
+            .iter()
+            .filter_map(|op| match op.op_type {
+                MicroOpType::PagedAttentionV2 { layer_idx, .. } => Some(layer_idx),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(layer_idxs, vec![0, 1], "layer_idx increments per layer");
     }
 }

@@ -364,6 +364,7 @@ impl InferenceEngine {
             tp_group,
             lora_manager: std::sync::Mutex::new(None),
             current_adapter: std::sync::Mutex::new(None),
+            paged_kv: super::session_model::paged_kv_enabled(),
         };
 
         // Wrap draft session as a ServableModel if available
@@ -390,6 +391,7 @@ impl InferenceEngine {
                 tp_group,
                 lora_manager: std::sync::Mutex::new(None),
                 current_adapter: std::sync::Mutex::new(None),
+                paged_kv: super::session_model::paged_kv_enabled(),
             }) as Arc<dyn ServableModel>
         });
 

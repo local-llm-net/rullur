@@ -787,6 +787,16 @@ pub enum MicroOpType {
         causal: bool,
         use_split_kv: bool,
         num_splits: Option<usize>,
+        /// Index into the 4D KV cache's layer dim. The native dispatch forwards
+        /// this to the paged kernel / scatter kernel so multi-layer models read
+        /// and write the correct layer (the prior dispatch hardcoded `0`).
+        layer_idx: usize,
+        /// Number of Q rows for this step. `> 1` selects the prefill branch
+        /// (scatter K/V into the 4D cache + causal flash attention over the
+        /// transient K/V); `== 1` selects the decode branch (scatter the single
+        /// new token's K/V + paged attention reading the full 4D cache). Also
+        /// drives the prefill/decode shape morph in `prepare_for_prefill`.
+        seq_len: usize,
     },
 
     // ==========================================

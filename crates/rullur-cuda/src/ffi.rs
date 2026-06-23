@@ -151,6 +151,39 @@ extern "C" {
         stream: CudaStreamT,
     );
 
+    /// Scatter transient K/V into a 4D paged KV cache (F32).
+    ///
+    /// `new_k` / `new_v`: `[batch, seq_len, kv_hidden]` (the post-RoPE K /
+    /// post-proj V for this step — transient, not persistent).
+    /// `key_cache` / `value_cache`: `[num_layers, num_blocks, block_size,
+    /// kv_hidden]` (the persistent 4D paged cache, layer selected by
+    /// `layer_idx`).
+    /// `block_tables`: `[batch, max_num_blocks_per_seq]` (block id per logical
+    /// block; 0 = unused/padding).
+    /// `seq_lens`: `[batch]` — the **post-step total** sequence length
+    /// (vLLM-style, includes the tokens being written this step). The
+    /// scatter writes the last `seq_len` tokens at
+    /// `[seq_lens[b]-seq_len, seq_lens[b])`. Prefill: `seq_lens[b]=prompt_len`,
+    /// scatter at `[0, prompt_len)`. Decode: `seq_lens[b]=total`, scatter at
+    /// `[total-1, total)`.
+    pub fn launch_paged_kv_cache_scatter_fp32(
+        new_k: *const c_float,
+        new_v: *const c_float,
+        key_cache: *mut c_float,
+        value_cache: *mut c_float,
+        block_tables: *const c_int,
+        seq_lens: *const c_int,
+        batch_size: c_int,
+        seq_len: c_int,
+        layer_idx: c_int,
+        num_kv_heads: c_int,
+        head_dim: c_int,
+        block_size: c_int,
+        num_blocks: c_int,
+        max_num_blocks_per_seq: c_int,
+        stream: CudaStreamT,
+    );
+
     /// Decode-mode flattened attention with BF16 KV cache (F32 Q in,
     /// F32 O out). The cache walk reads 2 bytes/elem instead of 4,
     /// which is the bandwidth win this kernel exists for.
@@ -960,6 +993,7 @@ extern "C" {
         batch_size: c_int,
         layer_idx: c_int,
         num_heads: c_int,
+        num_kv_heads: c_int,
         head_dim: c_int,
         num_blocks: c_int,
         max_num_blocks_per_seq: c_int,
@@ -980,6 +1014,7 @@ extern "C" {
         batch_size: c_int,
         layer_idx: c_int,
         num_heads: c_int,
+        num_kv_heads: c_int,
         head_dim: c_int,
         num_blocks: c_int,
         max_num_blocks_per_seq: c_int,
@@ -998,6 +1033,7 @@ extern "C" {
         batch_size: c_int,
         layer_idx: c_int,
         num_heads: c_int,
+        num_kv_heads: c_int,
         head_dim: c_int,
         num_blocks: c_int,
         max_num_blocks_per_seq: c_int,
@@ -1016,6 +1052,7 @@ extern "C" {
         batch_size: c_int,
         layer_idx: c_int,
         num_heads: c_int,
+        num_kv_heads: c_int,
         head_dim: c_int,
         num_blocks: c_int,
         max_num_blocks_per_seq: c_int,
@@ -1034,6 +1071,7 @@ extern "C" {
         batch_size: c_int,
         layer_idx: c_int,
         num_heads: c_int,
+        num_kv_heads: c_int,
         head_dim: c_int,
         num_blocks: c_int,
         max_num_blocks_per_seq: c_int,
@@ -1053,6 +1091,7 @@ extern "C" {
         batch_size: c_int,
         layer_idx: c_int,
         num_heads: c_int,
+        num_kv_heads: c_int,
         head_dim: c_int,
         num_blocks: c_int,
         max_num_blocks_per_seq: c_int,
@@ -1072,6 +1111,7 @@ extern "C" {
         batch_size: c_int,
         layer_idx: c_int,
         num_heads: c_int,
+        num_kv_heads: c_int,
         head_dim: c_int,
         num_blocks: c_int,
         max_num_blocks_per_seq: c_int,

@@ -5,6 +5,7 @@ use rullur_micro_ops::MicroOpType;
 use rullur_model_loader::ModelMetadata;
 
 use crate::graph::GraphBuilder;
+use crate::llama_model::PagedState;
 
 /// Llama decomposer
 pub struct LlamaDecomposer {
@@ -155,9 +156,162 @@ impl LlamaDecomposer {
         Ok(output)
     }
 
-    /// Decompose a single attention layer with a **fused QKV projection**.
+    /// Decompose a single attention layer on the **paged-KV path** (unfused QKV).
     ///
-    /// Instead of 3 separate Q/K/V GEMMs (`decompose_attention`), this emits
+    /// Identical to [`decompose_attention`] through RoPE (Q/K/V GEMMs + RoPE
+    /// produce `q_rope`, `k_rope`, `v_proj`), then emits `PagedAttentionV2`
+    /// instead of `FlashAttention`. The op takes 7 inputs —
+    /// `[q_rope, k_cache_4d, v_cache_4d, block_tables, seq_lens, k_rope, v_proj]`
+    /// — where `k_rope`/`v_proj` are the transient K/V this step (scattered
+    /// into the 4D cache by the dispatch), and `k_cache_4d`/`v_cache_4d`/
+    /// `block_tables`/`seq_lens` are the persistent paged state. The o_proj is
+    /// identical. `layer_idx` selects this layer's slice of the 4D cache.
+    pub fn decompose_attention_paged(
+        &self,
+        builder: &mut GraphBuilder,
+        input: TensorId,
+        q_weight: TensorId,
+        k_weight: TensorId,
+        v_weight: TensorId,
+        o_weight: TensorId,
+        batch_size: usize,
+        seq_len: usize,
+        layer_idx: usize,
+        paged: &PagedState,
+    ) -> Result<TensorId> {
+        let hidden = self.metadata.hidden_size;
+        let num_heads = self.metadata.num_heads;
+        let num_kv_heads = self.metadata.num_kv_heads;
+        let head_dim = hidden / num_heads;
+
+        // Q projection (identical to the unfused path).
+        let q_proj_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
+        let q_proj = builder.alloc_tensor(q_proj_shape.clone());
+
+        builder.add_op(
+            MicroOpType::Gemm {
+                trans_a: false,
+                trans_b: true,
+                m: batch_size * seq_len,
+                n: hidden,
+                k: hidden,
+                alpha: 1.0,
+                beta: 0.0,
+            },
+            vec![input, q_weight],
+            vec![q_proj],
+            (2 * batch_size * seq_len * hidden * hidden) as u64,
+        )?;
+
+        // K/V projections (identical to the unfused path).
+        let kv_hidden = num_kv_heads * head_dim;
+        let k_proj_shape = TensorShape::new(vec![batch_size, seq_len, kv_hidden], DataType::F32);
+        let k_proj = builder.alloc_tensor(k_proj_shape.clone());
+        let v_proj = builder.alloc_tensor(k_proj_shape.clone());
+
+        builder.add_op(
+            MicroOpType::Gemm {
+                trans_a: false,
+                trans_b: true,
+                m: batch_size * seq_len,
+                n: kv_hidden,
+                k: hidden,
+                alpha: 1.0,
+                beta: 0.0,
+            },
+            vec![input, k_weight],
+            vec![k_proj],
+            (2 * (batch_size * seq_len * hidden * kv_hidden)) as u64,
+        )?;
+        builder.add_op(
+            MicroOpType::Gemm {
+                trans_a: false,
+                trans_b: true,
+                m: batch_size * seq_len,
+                n: kv_hidden,
+                k: hidden,
+                alpha: 1.0,
+                beta: 0.0,
+            },
+            vec![input, v_weight],
+            vec![v_proj],
+            (2 * (batch_size * seq_len * hidden * kv_hidden)) as u64,
+        )?;
+
+        // RoPE on Q and K (identical to the unfused path).
+        let q_rope = builder.alloc_tensor(q_proj_shape.clone());
+        let k_rope = builder.alloc_tensor(k_proj_shape.clone());
+
+        builder.add_op(
+            MicroOpType::RoPE {
+                theta: self.metadata.rope_theta,
+                max_seq_len: self.metadata.max_seq_len,
+                rotary_dim: head_dim,
+                num_q_heads: num_heads,
+                num_kv_heads,
+                head_dim,
+                start_pos: 0,
+            },
+            vec![q_proj, k_proj],
+            vec![q_rope, k_rope],
+            (batch_size * seq_len * hidden) as u64,
+        )?;
+
+        // PagedAttentionV2: scatter k_rope/v_proj into the 4D cache, then
+        //   prefill (seq_len>1): causal flash attention over the transient K/V
+        //   decode  (seq_len==1): paged attention over the full 4D cache.
+        // The internal branch is in `execute_paged_attention_v2_native`.
+        let attn_output_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
+        let attn_output = builder.alloc_tensor(attn_output_shape);
+
+        builder.add_op(
+            MicroOpType::PagedAttentionV2 {
+                num_heads,
+                num_kv_heads,
+                head_dim,
+                block_size: paged.block_size,
+                num_blocks: paged.num_blocks,
+                max_num_blocks_per_seq: paged.max_num_blocks_per_seq,
+                causal: true,
+                use_split_kv: false,
+                num_splits: None,
+                layer_idx,
+                seq_len,
+            },
+            vec![
+                q_rope,
+                paged.k_cache_4d,
+                paged.v_cache_4d,
+                paged.block_tables,
+                paged.seq_lens,
+                k_rope,
+                v_proj,
+            ],
+            vec![attn_output],
+            (4 * batch_size * num_heads * seq_len * seq_len * head_dim) as u64,
+        )?;
+
+        // Output projection (identical to the unfused path).
+        let output_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
+        let output = builder.alloc_tensor(output_shape);
+
+        builder.add_op(
+            MicroOpType::Gemm {
+                trans_a: false,
+                trans_b: true,
+                m: batch_size * seq_len,
+                n: hidden,
+                k: hidden,
+                alpha: 1.0,
+                beta: 0.0,
+            },
+            vec![attn_output, o_weight],
+            vec![output],
+            (2 * (batch_size * seq_len * hidden * hidden)) as u64,
+        )?;
+
+        Ok(output)
+    }
     /// ONE GEMM into a fused `qkv_weight` `[q_dim+k_dim+v_dim, hidden]` (a
     /// row-stack of the q/k/v weights, `[out, in]` convention) producing
     /// `fused_qkv [batch, seq, q_dim+k_dim+v_dim]`, then a `FusedQKVProj` op
@@ -267,6 +421,144 @@ impl LlamaDecomposer {
         )?;
 
         // Output projection (identical to the unfused path).
+        let output_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
+        let output = builder.alloc_tensor(output_shape);
+
+        builder.add_op(
+            MicroOpType::Gemm {
+                trans_a: false,
+                trans_b: true,
+                m: batch_size * seq_len,
+                n: hidden,
+                k: hidden,
+                alpha: 1.0,
+                beta: 0.0,
+            },
+            vec![attn_output, o_weight],
+            vec![output],
+            (2 * (batch_size * seq_len * hidden * hidden)) as u64,
+        )?;
+
+        Ok(output)
+    }
+
+    /// Decompose a single attention layer on the **paged-KV path** (fused QKV).
+    ///
+    /// Identical to [`decompose_attention_fused`] through RoPE (the fused QKV
+    /// GEMM, `FusedQKVProj` split, and RoPE produce `q_rope`, `k_rope`,
+    /// `v_proj`), then emits `PagedAttentionV2` instead of `FlashAttention`
+    /// (see [`decompose_attention_paged`] for the op contract). `layer_idx`
+    /// selects this layer's slice of the 4D cache.
+    pub fn decompose_attention_fused_paged(
+        &self,
+        builder: &mut GraphBuilder,
+        input: TensorId,
+        qkv_weight: TensorId,
+        o_weight: TensorId,
+        batch_size: usize,
+        seq_len: usize,
+        layer_idx: usize,
+        paged: &PagedState,
+    ) -> Result<TensorId> {
+        let hidden = self.metadata.hidden_size;
+        let num_heads = self.metadata.num_heads;
+        let num_kv_heads = self.metadata.num_kv_heads;
+        let head_dim = hidden / num_heads;
+        let q_dim = num_heads * head_dim;
+        let k_dim = num_kv_heads * head_dim;
+        let v_dim = k_dim;
+        let fused_dim = q_dim + k_dim + v_dim;
+
+        // Fused QKV projection + split (identical to the fused path).
+        let fused_qkv_shape =
+            TensorShape::new(vec![batch_size, seq_len, fused_dim], DataType::F32);
+        let fused_qkv = builder.alloc_tensor(fused_qkv_shape);
+
+        builder.add_op(
+            MicroOpType::Gemm {
+                trans_a: false,
+                trans_b: true,
+                m: batch_size * seq_len,
+                n: fused_dim,
+                k: hidden,
+                alpha: 1.0,
+                beta: 0.0,
+            },
+            vec![input, qkv_weight],
+            vec![fused_qkv],
+            (2 * (batch_size * seq_len * hidden * fused_dim)) as u64,
+        )?;
+
+        let q_proj_shape = TensorShape::new(vec![batch_size, seq_len, q_dim], DataType::F32);
+        let k_proj_shape = TensorShape::new(vec![batch_size, seq_len, k_dim], DataType::F32);
+        let v_proj_shape = TensorShape::new(vec![batch_size, seq_len, v_dim], DataType::F32);
+        let q_proj = builder.alloc_tensor(q_proj_shape.clone());
+        let k_proj = builder.alloc_tensor(k_proj_shape.clone());
+        let v_proj = builder.alloc_tensor(v_proj_shape);
+
+        builder.add_op(
+            MicroOpType::FusedQKVProj {
+                hidden_size: hidden,
+                num_heads,
+                num_kv_heads,
+                head_dim,
+            },
+            vec![fused_qkv],
+            vec![q_proj, k_proj, v_proj],
+            (batch_size * seq_len * fused_dim) as u64,
+        )?;
+
+        // RoPE on Q and K (identical to the fused path).
+        let q_rope = builder.alloc_tensor(q_proj_shape.clone());
+        let k_rope = builder.alloc_tensor(k_proj_shape.clone());
+
+        builder.add_op(
+            MicroOpType::RoPE {
+                theta: self.metadata.rope_theta,
+                max_seq_len: self.metadata.max_seq_len,
+                rotary_dim: head_dim,
+                num_q_heads: num_heads,
+                num_kv_heads,
+                head_dim,
+                start_pos: 0,
+            },
+            vec![q_proj, k_proj],
+            vec![q_rope, k_rope],
+            (batch_size * seq_len * hidden) as u64,
+        )?;
+
+        // PagedAttentionV2 (see `decompose_attention_paged`).
+        let attn_output_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
+        let attn_output = builder.alloc_tensor(attn_output_shape);
+
+        builder.add_op(
+            MicroOpType::PagedAttentionV2 {
+                num_heads,
+                num_kv_heads,
+                head_dim,
+                block_size: paged.block_size,
+                num_blocks: paged.num_blocks,
+                max_num_blocks_per_seq: paged.max_num_blocks_per_seq,
+                causal: true,
+                use_split_kv: false,
+                num_splits: None,
+                layer_idx,
+                seq_len,
+            },
+            vec![
+                q_rope,
+                paged.k_cache_4d,
+                paged.v_cache_4d,
+                paged.block_tables,
+                paged.seq_lens,
+                k_rope,
+                v_proj,
+            ],
+            vec![attn_output],
+            (4 * batch_size * num_heads * seq_len * seq_len * head_dim) as u64,
+        )?;
+
+        // Output projection (identical to the fused path).
         let output_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
         let output = builder.alloc_tensor(output_shape);
 
@@ -611,6 +903,8 @@ impl LlamaDecomposer {
         gate_up_weight: Option<TensorId>,
         batch_size: usize,
         seq_len: usize,
+        layer_idx: usize,
+        paged: Option<&PagedState>,
     ) -> Result<TensorId> {
         // Pre-attention norm
         let norm1_output = self.decompose_rms_norm(
@@ -622,8 +916,21 @@ impl LlamaDecomposer {
         )?;
 
         // Attention: fused QKV when qkv_weight is Some, else separate q/k/v.
-        let attn_output = match qkv_weight {
-            Some(qkv) => self.decompose_attention_fused(
+        // When `paged` is Some, emit `PagedAttentionV2` (4D paged KV cache +
+        // block tables + scatter) instead of `FlashAttention`; the QKV
+        // projection + RoPE are identical, only the attention op swaps.
+        let attn_output = match (qkv_weight, paged) {
+            (Some(qkv), Some(ps)) => self.decompose_attention_fused_paged(
+                builder,
+                norm1_output,
+                qkv,
+                weights.o_weight,
+                batch_size,
+                seq_len,
+                layer_idx,
+                ps,
+            )?,
+            (Some(qkv), None) => self.decompose_attention_fused(
                 builder,
                 norm1_output,
                 qkv,
@@ -631,7 +938,19 @@ impl LlamaDecomposer {
                 batch_size,
                 seq_len,
             )?,
-            None => self.decompose_attention(
+            (None, Some(ps)) => self.decompose_attention_paged(
+                builder,
+                norm1_output,
+                weights.q_weight,
+                weights.k_weight,
+                weights.v_weight,
+                weights.o_weight,
+                batch_size,
+                seq_len,
+                layer_idx,
+                ps,
+            )?,
+            (None, None) => self.decompose_attention(
                 builder,
                 norm1_output,
                 weights.q_weight,

@@ -262,6 +262,12 @@ impl InferenceSession {
                 } => {
                     *sl = seq_len;
                 }
+                MicroOpType::PagedAttentionV2 {
+                    seq_len: ref mut sl,
+                    ..
+                } => {
+                    *sl = seq_len;
+                }
                 _ => {}
             }
         }
@@ -320,13 +326,20 @@ impl InferenceSession {
             }
         }
 
-        // Collect FlashAttention and Attention seq_len values
+        // Collect FlashAttention, Attention, and PagedAttentionV2 seq_len
+        // values. PagedAttentionV2 carries the same `seq_len` morph axis as
+        // FlashAttention (prefill 1→prompt_len, decode stays 1) — the internal
+        // prefill/decode branch in `execute_paged_attention_v2_native` keys on
+        // it, so it MUST be snapshotted + morphed + restored identically.
         for op in &graph.ops {
             match &op.op_type {
                 MicroOpType::FlashAttention { seq_len, .. } => {
                     snapshot.attention_seq_len_values.push(*seq_len);
                 }
                 MicroOpType::Attention { seq_len, .. } => {
+                    snapshot.attention_seq_len_values.push(*seq_len);
+                }
+                MicroOpType::PagedAttentionV2 { seq_len, .. } => {
                     snapshot.attention_seq_len_values.push(*seq_len);
                 }
                 _ => {}
@@ -400,7 +413,8 @@ impl InferenceSession {
             }
         }
 
-        // Update FlashAttention and Attention seq_len parameters
+        // Update FlashAttention, Attention, and PagedAttentionV2 seq_len
+        // parameters (PagedAttentionV2 morphs identically — see collection).
         {
             let mut graph = self.graph.write();
             let mut attn_idx = 0;
@@ -417,6 +431,16 @@ impl InferenceSession {
                         attn_idx += 1;
                     }
                     MicroOpType::Attention {
+                        seq_len: ref mut sl,
+                        ..
+                    } => {
+                        let original = snapshot.attention_seq_len_values[attn_idx];
+                        if original == 1 {
+                            *sl = seq_len;
+                        }
+                        attn_idx += 1;
+                    }
+                    MicroOpType::PagedAttentionV2 {
                         seq_len: ref mut sl,
                         ..
                     } => {
@@ -473,6 +497,9 @@ impl InferenceSession {
                     MicroOpType::Attention { seq_len, .. } => {
                         attention_seq_len_values.push(seq_len);
                     }
+                    MicroOpType::PagedAttentionV2 { seq_len, .. } => {
+                        attention_seq_len_values.push(seq_len);
+                    }
                     _ => {}
                 }
             }
@@ -498,6 +525,9 @@ impl InferenceSession {
                     snapshot.attention_seq_len_values.push(seq_len);
                 }
                 MicroOpType::Attention { seq_len, .. } => {
+                    snapshot.attention_seq_len_values.push(seq_len);
+                }
+                MicroOpType::PagedAttentionV2 { seq_len, .. } => {
                     snapshot.attention_seq_len_values.push(seq_len);
                 }
                 _ => {}
@@ -605,7 +635,8 @@ impl InferenceSession {
             }
         }
 
-        // Restore FlashAttention and Attention seq_len parameters
+        // Restore FlashAttention, Attention, and PagedAttentionV2 seq_len
+        // parameters (PagedAttentionV2 restores identically — see collection).
         {
             let mut graph = self.graph.write();
             let mut attn_idx = 0;
@@ -619,6 +650,13 @@ impl InferenceSession {
                         attn_idx += 1;
                     }
                     MicroOpType::Attention {
+                        seq_len: ref mut sl,
+                        ..
+                    } => {
+                        *sl = snapshot.attention_seq_len_values[attn_idx];
+                        attn_idx += 1;
+                    }
+                    MicroOpType::PagedAttentionV2 {
                         seq_len: ref mut sl,
                         ..
                     } => {
