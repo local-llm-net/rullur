@@ -18,15 +18,11 @@ echo "=== fused-proj A/B probe $(date -u +%FT%TZ) run_id=${RUN_ID:-?} tag=${FUSE
 
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 
-# --- Pure-Python B2 helper (bulletproof log/marker/small-file ops; no rclone) ---
-# NOT inlined here. Inlining its ~6.3 KB base64 blob pushed the rendered onstart
-# over vast.ai's 16384-char `onstart` field limit → cell creation 400
-# invalid_args (len(args) > 16384). b2_helper.py is committed in the source tree,
-# so the source tarball the cell pulls + extracts below already contains it —
-# it is copied to /usr/local/bin right after extraction. The only step exposed
-# to rclone-only is the initial 2.6 MB source pull (--retries 3); every
-# log/marker/probe upload after that uses b2_helper from disk, so a flaky rclone
-# can never make this cell die blind the way snapshot builds #1/#2 did.
+# b2_helper.py: pure-Python B2 REST (urllib); bypasses rclone B2-auth flakiness
+# (the failure that killed builds #1/#2 + the 1948 paged-KV cell blind). Pulled
+# EARLY below (tiny ~4.7 KB) so binary + source pulls use it PRIMARY (rclone
+# fallback). NOT inlined (its ~6.3 KB base64 blob exceeds vast.ai's 16384-char
+# onstart limit). Source tarball also has it (backup cp after extraction).
 
 # --- Cred-presence check (loud + early; mirror build_snapshot.py) ---
 echo "cell env: B2_BUCKET=${B2_BUCKET:-<empty>} B2_KEY_ID_len=${#B2_APPLICATION_KEY_ID} B2_APP_KEY_len=${#B2_APPLICATION_KEY} HF_TOKEN=${HF_TOKEN:+set}"
@@ -50,6 +46,16 @@ key = ${B2_APPLICATION_KEY}
 hard_delete = true
 EOF
 
+# Pull b2_helper.py EARLY (tiny) so binary+source pulls below use it PRIMARY.
+# Best-effort: if this tiny rclone pull fails, the cp from the extracted source
+# (after the source pull) still installs it before the probe/log uploads.
+if rclone copyto "b2:${B2_BUCKET}/scripts/b2_helper.py" /usr/local/bin/b2_helper.py --retries 3 2>/dev/null; then
+  chmod +x /usr/local/bin/b2_helper.py
+  echo "b2_helper.py installed early via rclone ($(wc -c </usr/local/bin/b2_helper.py 2>/dev/null) bytes)"
+else
+  echo "WARN: early b2_helper.py rclone pull failed; will cp from extracted source after the source pull"
+fi
+
 # Final log flush on any exit via b2_helper (survives rclone being broken).
 flush_log() {
   python3 /usr/local/bin/b2_helper.py put /var/log/rullur_cell.log "cells/${RUN_ID}/${FUSE_TAG}/onstart.log" 2>/dev/null || true
@@ -65,32 +71,42 @@ flush_log  # immediate first upload so early crashes are visible without 30s wai
 cd /root
 mkdir -p snapshots models scripts
 
-# --- Pull newest rullur binary (rclone; large ~100 MB, retries) ---
+# Pull newest rullur binary (~100 MB). b2_helper PRIMARY (bypasses rclone B2
+# auth); rclone fallback. rclone lsf listing is quick; if it flakes, fall back
+# to EXPECTED_BIN_SHA (default build-#4 sha) to construct the filename.
 NEWEST_RULLUR_REMOTE=$(rclone lsf "b2:${B2_BUCKET}/snapshots/" --max-depth 1 \
     --format tp --separator "|" 2>/dev/null \
     | awk -F'|' '$2 ~ /^rullur-cuda-release-.*\.tar\.gz$/ {print $1"|"$2}' \
     | sort -r | head -1 | cut -d'|' -f2)
+NEWEST_RULLUR_REMOTE="${NEWEST_RULLUR_REMOTE:-rullur-cuda-release-${EXPECTED_BIN_SHA:-124bcaa}.tar.gz}"
 echo "pull rullur binary: $NEWEST_RULLUR_REMOTE"
-rclone copyto "b2:${B2_BUCKET}/snapshots/$NEWEST_RULLUR_REMOTE" /root/rullur-bin.tar.gz --checksum --retries 3
+if python3 /usr/local/bin/b2_helper.py get "snapshots/$NEWEST_RULLUR_REMOTE" /root/rullur-bin.tar.gz 2>/var/log/b2helper_bin.err; then
+  echo "binary via b2_helper"
+else
+  echo "b2_helper binary pull failed; rclone fallback:"; tail -3 /var/log/b2helper_bin.err 2>/dev/null
+  rclone copyto "b2:${B2_BUCKET}/snapshots/$NEWEST_RULLUR_REMOTE" /root/rullur-bin.tar.gz --checksum --retries 3
+fi
 tar -xzf /root/rullur-bin.tar.gz -C /root
-test -x /root/rullur || { echo "FAIL: no /root/rullur"; exit 1; }
+test -x /root/rullur || { echo "FAIL: no /root/rullur"; flush_log; exit 1; }
 
-# --- Pull source (rclone; 2.6 MB, retries). b2_helper is NOT available yet —
-#     it lives inside this source tarball and is copied to /usr/local/bin right
-#     after extraction below — so this is the one pull that uses rclone. Needed
-#     for generate_model_config.py + b2_helper.py itself. ---
+# Pull source (~2.6 MB; for generate_model_config.py). b2_helper PRIMARY;
+# rclone fallback. EXPECTED_SRC_SHA fallback if the rclone lsf listing flakes.
 SRC_REMOTE=$(rclone lsf "b2:${B2_BUCKET}/snapshots-src/" --max-depth 1 \
     --format tp --separator "|" 2>/dev/null \
     | awk -F'|' '$2 ~ /\.tar\.gz$/ {print $1"|"$2}' | sort -r | head -1 | cut -d'|' -f2)
+SRC_REMOTE="${SRC_REMOTE:-rullur-src-${EXPECTED_SRC_SHA:-124bcaa}.tar.gz}"
 echo "pull source: $SRC_REMOTE"
-rclone copyto "b2:${B2_BUCKET}/snapshots-src/$SRC_REMOTE" /root/rullur-src.tar.gz --checksum --retries 3
+if python3 /usr/local/bin/b2_helper.py get "snapshots-src/$SRC_REMOTE" /root/rullur-src.tar.gz 2>>/var/log/b2helper_src.err; then
+  echo "source via b2_helper"
+else
+  echo "b2_helper source pull failed; rclone fallback:"; tail -3 /var/log/b2helper_src.err 2>/dev/null
+  rclone copyto "b2:${B2_BUCKET}/snapshots-src/$SRC_REMOTE" /root/rullur-src.tar.gz --checksum --retries 3
+fi
 mkdir -p /root/rullur-src && tar -xzf /root/rullur-src.tar.gz -C /root/rullur-src
 cp -r /root/rullur-src/scripts/* /root/scripts/
-# b2_helper.py is part of the committed source tree → the extracted tarball has
-# it. Install it now so the probe pull + all log/marker uploads below use it
-# (bulletproof, independent of rclone).
-cp /root/rullur-src/scripts/b2_helper.py /usr/local/bin/b2_helper.py && chmod +x /usr/local/bin/b2_helper.py \
-  || echo "WARN: b2_helper.py missing from source tarball; log/marker uploads fall back to rclone"
+# Belt-and-suspenders: ensure b2_helper.py is on disk from the extracted source
+# (in case the early rclone pull above failed or pulled a stale copy).
+cp /root/rullur-src/scripts/b2_helper.py /usr/local/bin/b2_helper.py && chmod +x /usr/local/bin/b2_helper.py 2>/dev/null || true
 
 # Pull the A/B probe from B2 scripts/ (b2_helper first; rclone fallback) — the
 # snapshot's source tarball is built from a sha that may predate this probe, so
