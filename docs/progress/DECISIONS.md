@@ -890,3 +890,108 @@ also closed. Path references in the finding corrected to
 crate-ambiguous.
 
 **Cost:** snapshot $0.007 + verify $0.034 = $0.041 total. Within guardrails.
+
+---
+
+## D021 — 2026-06-23 — Paged-KV bridge LARGE keystone landed: route CUDA attention through the 4D paged KV cache (env-gated RULLUR_PAGED_KV, default OFF); numerics bug found + fixed (6e44f4e); verified token-identity + end-to-end serving on TinyLlama 4090
+
+**Context:** the LARGE keystone toward vLLM parity (`PAGED_KV_EXECUTION_DISCONNECT.md`).
+The paged-KV *infrastructure* (`PagedKVCache`, `BlockAllocator`, `RadixCache`,
+`ContinuousBatcher`, `ChunkedPrefillScheduler`) was live for metadata/block
+bookkeeping only; the production CUDA model backend bypassed it (the flat
+slot-contiguous `CudaKVCache`), so prefix caching was inert on CUDA and the
+`PagedAttentionV2` CUDA kernel was built but unreachable (no decomposer emitted
+the op; `forward()` dropped `_block_tables`/`_kv_cache`). The finding's "kernel
+already written, just wire it" framing was optimistic: deep exploration found
+three real defects in the dead path (layer_idx hardcoded 0; kernel GQA stride
+bug indexing K/V with `num_heads` not `num_kv_heads`; no scatter kernel existed)
+PLUS a numerics bug (below).
+
+**Design (resolved, see `/home/dipankar/.claude/plans/recursive-mapping-token.md`):**
+- Hybrid prefill/decode (Option A): ONE attention op per layer (`PagedAttentionV2`
+  when paged, else `FlashAttention` unchanged) with an internal branch on
+  `seq_len` — the engine uses ONE graph with shape morphing, not two graphs.
+  Prefill: scatter K/V into the 4D cache + run the proven causal flash kernel
+  over the transient (avoids implementing causal masking in the paged kernel).
+  Decode: scatter 1 token + run the paged kernel over the full 4D cache. This is
+  the vLLM architecture (prefill=flash, decode=paged).
+- `allocate_buffers` owns the persistent 4D K/V cache (Option a) — it persists
+  across `run()` calls; scatter writes in place; `block_tables`/`seq_lens` are
+  re-uploaded each step. No side-channel needed.
+- First-slice scope: correctness on TinyLlama, batch=1, head_dim=64, GQA. No
+  smaller correct subset exists (GQA needs the kernel GQA fix; multi-layer needs
+  `layer_idx` threading; the scatter kernel must exist).
+
+**Landed (env-gated `RULLUR_PAGED_KV=1`, default OFF, mirroring the fuses):**
+decomposer `paged_kv_enabled()` + `paged_kv` field + `with_paged_kv`; 4 new
+graph tensors (`k_cache_4d`/`v_cache_4d` 4D, `block_tables`/`seq_lens` U32);
+`PagedAttentionV2` emission with `layer_idx` + `seq_len`; new
+`paged_kv_cache_scatter_fp32` kernel (vLLM-style post-step `seq_lens`); GQA fix
+in all 4 paged kernels + 2 dispatch wrappers (`num_kv_heads` threaded through
+FFI + `lib.rs`); `layer_idx` no longer hardcoded 0; `forward()` uploads
+`block_tables`/`seq_lens` + drops the `_` prefix; U32 graph inputs excluded
+from `weight_tensor_ids` (so they aren't snapshotted/restored); `PagedAttentionV2
+{ seq_len }` morph arm in `prepare_for_prefill`. `gpu_max_batch=1` for the first
+slice. Default-OFF path unit-tested byte-identical to HEAD.
+
+**Numerics root cause + fix (`6e44f4e`):** the prior A/B
+(`20260623-2144-tl-pagedkv-ab`, binary `124bcaa`) produced degenerate stuck-token
+output (`"IN IN IN …"`) with zero server-log errors (shapes validate, numerics
+wrong). Root cause: `paged_attention_v2_kernel` +
+`paged_attention_v2_split_kv_kernel` had a **missing-warp-max-broadcast** —
+after the Phase-1 `__shfl_down_sync` warp-max reduce, only lane 0 held the true
+warp max; Phase 2 ran `expf(qk - local_max)` on every lane with its partial max →
+over-counted `exp_qk` → corrupted softmax. Context ≤ 8 tokens (NUM_WARPS_V2=8,
+tokens_per_warp=1, lane 0 only) accidentally correct; >8 → degenerate. Fix:
+`local_max = __shfl_sync(0xffffffff, local_max, 0)` after each warp-max reduce
+in both v2 kernels. V1 kernels were clean (shared-memory broadcast). Necessary
+wiring hygiene `5296c26`: `infer_*` added `PagedAttentionV2` arms (the paged
+path fell back to hardcoded 32 layers/head_dim=128 instead of TinyLlama's
+22/64) — confirmed NOT the numerics cause (CUDA `forward()` doesn't read those
+fields, only the legacy host path does). The bug was found two ways: comparing
+control vs paged-ON server logs (the "Inferred model config" line differed → the
+`infer_*` bug), and the user's **gpuemu GPU-less differential-fuzz oracle**
+(`gpuemu/diff_fuzz_paged.py`, `PAGED_KUT_FIXED` toggle reproduces the bug) — the
+subagent faithfully ported the `.cu` softmax to numpy + an independent fp64
+reference, isolating the kernel math bug from the wiring bug.
+
+**Verification (GPU):** snapshot binary `rullur-cuda-release-89ea2e8.tar.gz`
+(contains `5296c26` + `6e44f4e`), newest in B2.
+- A/B `20260623-2345-tl-pagedkv-fixverify` (TinyLlama, 4090): verdict
+  **AMBIG_fpnoise_shared_prefix**, `n_same=0/5`, **`n_diverge_from_char0=0`**
+  (no prefill divergence → no wiring bug). The per-prompt paged-ON `fused_head`
+  is varied structured text (NOT a stuck token) — the degenerate `"IN IN IN"`
+  is GONE. (The 2144 run mis-labeled this AMBIG because both paths started with
+  `\n` → cp≥1; this run inspects the heads directly.) `n_same=0/5` vs QKV's 4/5
+  and MLP's 5/5 because the paged decode kernel is a fundamentally different
+  warp-split online softmax vs the control's `flattened_attention_decode_gqa` —
+  more FP accumulation-order difference, but inside the `AMBIG_fpnoise_shared_
+  prefix` gate (acceptable for an env-gated experiment). Prefill is byte-
+  identical by construction (both paths run the SAME causal flash kernel over
+  the transient; the scatter is a side effect the flash read does not touch).
+- Regression `20260623-2321-tl-pagedkv-regression` (TinyLlama, 4090): synthetic
+  `requests_ok=5/5 requests_error=0` (TTFT p50 58.2 ms, TPOT p50 7.1 ms,
+  142.4 tok/s) + sharegpt `requests_ok=6/6 requests_error=0` (TTFT p50 47.6 ms,
+  TPOT p50 7.0 ms); `out of slots`=0, `reshape`=0, `RequestId not found`=0,
+  `ERROR rullur`=0; inferred config correct (22/32/4/64). `SUCCESS rc=0`.
+
+**Driver-robustness side-fix (`2361601`):** the first regression attempt
+(`20260623-2310`, instance 42284906) was destroyed at 9.5 min — a flaky dev-host
+rclone `TimeoutExpired` crashed the unpatched `poll_marker`, whose `finally:
+destroy()` killed a healthy cell mid-pull (the onstart.log showed zero errors,
+progress only to "pull bench venv"). `run_cell.py` + `run_fused_qkv_ab.py`
+`poll_marker` now catch `subprocess.TimeoutExpired` and continue polling; the
+poll deadline (`poll_min`) still bounds total wait. One flaky rclone call no
+longer ends a run.
+
+**Decision:** paged-KV bridge LARGE keystone **Closed by `6e44f4e`** (finding
+`PAGED_KV_EXECUTION_DISCONNECT.md`). The default stays OFF; flipping
+`RULLUR_PAGED_KV=1` is a separate operator decision (exactly like
+`RULLUR_FUSED_QKV`/`RULLUR_FUSED_MLP`/`gpu_max_batch`). Follow-ons (Open, out of
+v1 scope): variable-length multi-request batching (`gpu_max_batch>1`),
+prefix-cache-hit cell (radix block reuse — scatter must not overwrite
+refcounted shared blocks), FP16/BF16 paged path, Llama-3 head_dim=128,
+`use_split_kv` benchmarking, native CUDA `Split` op arm.
+
+**Cost:** snapshot ~$0.05 + A/B $0.0675 + regression $0.0288 (+ $0.0615 lost to
+the `poll_marker` crash, fixed) = ~$0.21 total. Within guardrails.

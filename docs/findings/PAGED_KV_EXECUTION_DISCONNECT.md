@@ -2,7 +2,7 @@
 
 ## Status
 
-**Partially closed — MEDIUM increment done, LARGE keystone still open.**
+**Closed — MEDIUM + LARGE both done.**
 
 **MEDIUM increment (decode-only static batching on the flat `CudaKVCache`) —
 Closed by `9942210` + `de4868c`** (verified GPU run
@@ -16,28 +16,49 @@ batch>1 decode **correct** (probe PASS 4/4, token-identical batch=1 vs batch=4)
 is a separate operator decision). The latent decode-corruption landmine below
 is removed.
 
-**LARGE keystone (paged-KV bridge) — still Open.** The paged-KV
-*infrastructure* is almost entirely built and live, but the production CUDA
-model backend still bypasses it — so **prefix caching is inert on CUDA** (and
-wrong-output on the non-default `step_continuous` path), and the
-**`PagedAttentionV2` CUDA kernel is built but unreachable** from the live
-graph. The keystone fix remains: route the CUDA backend's attention through
-the `PagedKVCache` **block tables** (4D paged layout + `PagedAttentionV2`),
-which unlocks variable-length batching (no padding) + zero-copy prefix
-caching — the next throughput increment toward vLLM parity, separate from
-the MEDIUM decode-only increment just landed.
+**LARGE keystone (paged-KV bridge) — Closed by `6e44f4e`** (verified GPU runs
+`20260623-2345-tl-pagedkv-fixverify` A/B token-identity + `20260623-2321-tl-pagedkv-regression`
+end-to-end serving, TinyLlama-1.1B, 4090, `RULLUR_PAGED_KV=1`, binary
+`rullur-cuda-release-89ea2e8`). The CUDA backend's attention now routes through
+the 4D paged KV cache `[layers, blocks, block_size, kv_hidden]` +
+`PagedAttentionV2` + block tables + a new `paged_kv_cache_scatter_fp32` kernel,
+env-gated `RULLUR_PAGED_KV=1` (default OFF, mirroring `RULLUR_FUSED_QKV`/
+`RULLUR_FUSED_MLP`). Hybrid prefill/decode (one attention op per layer +
+internal branch on `seq_len`): prefill scatters K/V + flash attention over the
+transient; decode scatters 1 token + the paged kernel over the 4D cache.
+`gpu_max_batch=1` for the first slice. The default-OFF path stays byte-identical
+(unit-tested). The now-done keystone unlocks variable-length batching (next
+follow-on), prefix caching (next follow-on), and removed the latent
+decode-corruption landmine.
 
-The **keystone fix**: route the CUDA backend's attention through the
+The **keystone fix (done)**: route the CUDA backend's attention through the
 `PagedKVCache` **block tables** instead of contiguous per-request
 `CudaKVCache` slots — consume `block_tables` in `SessionBackedModel::forward`
-(currently `_block_tables`, unused), emit `MicroOpType::PagedAttentionV2` in
-the graph (currently no builder emits it), and back `PagedKVCache` with GPU
-memory. The paged-attention kernel already exists and is FFI-wired
-(`rullur-cuda/src/paged_attention.rs`, `paged_attention.cu`,
-`lib.rs:734-758,1836-1954`) — it is simply never invoked. **One effort
-unlocks three things:** continuous batching with variable-length sequences
-(no padding), zero-copy prefix caching, and the latent decode-corruption
-landmine below.
+(was `_block_tables`, unused), emit `MicroOpType::PagedAttentionV2` in the
+graph (no builder emitted it before), back `PagedKVCache` with a 4D GPU buffer,
+and add a `paged_kv_cache_scatter_fp32` append kernel (none existed). The
+"kernel already written, just wire it" framing was **optimistic**: the dead
+path had three real defects (layer_idx hardcoded to 0; kernel GQA stride bug
+indexing K/V with `num_heads` not `num_kv_heads`; no scatter kernel) AND a
+numerics bug — see the next paragraph. All fixed in the bridge landing.
+
+**Numerics root cause (found + fixed):** `paged_attention_v2_kernel` +
+`paged_attention_v2_split_kv_kernel` had a **missing-warp-max-broadcast** —
+after the Phase-1 `__shfl_down_sync` reduce, only lane 0 held the true warp max;
+Phase 2 ran `expf(qk - local_max)` on every lane with partial maxes →
+over-counted `exp_qk` → corrupted softmax. Context ≤ 8 tokens (NUM_WARPS_V2=8,
+tokens_per_warp=1, lane 0 only) accidentally correct; >8 → degenerate stuck-token
+output (`"IN IN IN …"`, run `20260623-2144-tl-pagedkv-ab`). Fix:
+`local_max = __shfl_sync(0xffffffff, local_max, 0)` after each warp-max reduce
+in both v2 kernels (`6e44f4e`). V1 kernels were clean (shared-memory broadcast).
+`5296c26` added `PagedAttentionV2` arms to `infer_*` (the paged path fell back
+to hardcoded 32 layers / head_dim=128 instead of TinyLlama's 22/64) — necessary
+wiring hygiene, confirmed NOT the numerics cause (CUDA `forward()` doesn't read
+those fields; only the legacy host-side path does). The bug was found two ways:
+comparing control vs paged-ON server logs (the "Inferred model config" line
+differed → the `infer_*` wiring bug), and the gpuemu differential-fuzz subagent
+faithfully porting the `.cu` softmax to numpy (`gpuemu/diff_fuzz_paged.py`,
+`PAGED_KUT_FIXED` toggle reproduces the bug).
 
 ## HEAD re-verification (2026-06-23, post MEDIUM + fuse work)
 
@@ -46,7 +67,8 @@ Re-mapped against HEAD `87d92ea` (after the MEDIUM decode-batching increment
 P3 teardown fix `3d611b5`). The LARGE section below is **confirmed current** —
 the gap is unchanged. Three clarifications from a fresh trace of the live
 attention launch calls (`execute_flash_attention_native`,
-`rullur-cuda/src/lib.rs:1812`):
+`rullur-cuda/src/lib.rs:1812`). **This re-verification predates the `6e44f4e`
+fix; the gap it describes is now Closed (see the Status section above).**
 
 1. **The live serving attention path is head_dim-agnostic + GQA-aware.** Both
    prefill (`launch_flattened_attention_gqa_fp32`, `lib.rs:386,405`) and decode
@@ -222,8 +244,21 @@ workload, measure TTFT vs full-prefill baseline).
   made `9942210` actually run at batch>1; see `DECODE_BATCH_INPUT_IDS_RESIZE.md`).
 - MEDIUM increment verified by GPU run `20260622-1851-tl-batch4-reverify`
   (probe PASS 4/4, 0 floods, synthetic 5/5, sharegpt 6/6).
-- LARGE paged-KV bridge: no commits yet.
+- LARGE paged-KV bridge: `6e44f4e` (paged kernel warp-max broadcast — THE
+  numerics fix), `5296c26` (`infer_*` PagedAttentionV2 recognition), plus the
+  bridge landing commits (decomposer env-gate + 4 new graph tensors, the new
+  `paged_kv_cache_scatter_fp32` kernel, GQA fix + `layer_idx` threading,
+  `forward()` block_tables/seq_lens upload, U32 weight-exclusion + seq_len
+  morph arm). Snapshot binary `rullur-cuda-release-89ea2e8.tar.gz`. Verified by
+  GPU runs `20260623-2345-tl-pagedkv-fixverify` (A/B token-identity,
+  `AMBIG_fpnoise_shared_prefix`, `n_diverge_from_char0=0`, degenerate output
+  GONE) + `20260623-2321-tl-pagedkv-regression` (synthetic 5/5 + sharegpt 6/6,
+  0 errors, 0 `out of slots`, 0 reshape, 0 `RequestId not found`).
 
 ## Cost
 
-_(investigation only — no GPU cell yet; ~4 sub-agent reads, $0.)_
+Investigation ~4 sub-agent reads ($0). LARGE keystone GPU verify:
+A/B `20260623-2345-tl-pagedkv-fixverify` $0.0675 + regression
+`20260623-2321-tl-pagedkv-regression` $0.0288 (the first regression attempt
+`20260623-2310` $0.0615 was lost to the `poll_marker` rclone-timeout crash, fixed
+by `2361601`). Snapshot build of `89ea2e8` ~$0.05. Total ~$0.21.

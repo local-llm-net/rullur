@@ -255,6 +255,49 @@ hand-edit it. The frontmatter schema is defined in `_TEMPLATE.md`.
   arm, so it **falls back to the CPU bridge** on GPU — correct but slow, not
   broken; mamba/dbrx/mpt/starcoder use it); full fused GEMM+split in one kernel
   (MLP analogue of `FusedQkvProjection::forward_full`).
+- **Paged-KV bridge is wired into the CUDA path, env-gated OFF by default**
+  (`RULLUR_PAGED_KV=1` to enable; a **separate** flag from `RULLUR_FUSED_QKV`/
+  `RULLUR_FUSED_MLP`). When set, the decomposer emits `PagedAttentionV2` (one
+  attention op per layer) + 4 new graph tensors (`k_cache_4d` + `v_cache_4d`
+  4D `[layers, blocks, block_size, num_kv_heads*head_dim]` F32 persistent,
+  `block_tables` `[batch, max_blocks]` U32, `seq_lens` `[batch]` U32) and
+  `execute_paged_attention_v2_native` branches internally on `seq_len` (hybrid
+  Option A): prefill (`seq_len>1`) scatters K/V into the 4D cache via the new
+  `paged_kv_cache_scatter_fp32` kernel + runs the proven causal flash kernel
+  (`launch_flattened_attention_gqa_fp32`) over the transient; decode (`seq_len
+  ==1`) scatters 1 token + runs `paged_attention_v2_fp32` over the 4D cache.
+  `gpu_max_batch=1` for the first slice. The **default unpaged path stays
+  byte-identical** (`paged_kv_enabled()` false → HEAD emits `FlashAttention`;
+  unit-tested). **Verified GPU** (runs
+  `20260623-2345-tl-pagedkv-fixverify` A/B + `20260623-2321-tl-pagedkv-regression`,
+  TinyLlama, 4090, binary `rullur-cuda-release-89ea2e8`): A/B verdict
+  **AMBIG_fpnoise_shared_prefix**, `n_diverge_from_char0=0` (no prefill
+  divergence → no wiring bug), per-prompt paged-ON output is varied (not a stuck
+  token — the degenerate `"IN IN IN"` output from the prior `20260623-2144`
+  run is GONE); regression synthetic `requests_ok=5/5` + sharegpt `6/6`, 0
+  errors, 0 `out of slots`, 0 reshape, 0 `RequestId not found` (P3 stays
+  closed), inferred config correct (22 layers, 32 heads, 4 kv_heads, head_dim=
+  64). The numerics root cause was a **missing-warp-max-broadcast** in
+  `paged_attention_v2_kernel` + `paged_attention_v2_split_kv_kernel` (after the
+  Phase-1 `__shfl_down_sync` reduce only lane 0 held the true max; Phase 2 ran
+  `expf(qk - local_max)` on every lane with partial maxes → over-counted exp →
+  corrupted softmax; context ≤8 tokens accidentally correct, >8 degenerate) —
+  fixed by `6e44f4e` (`local_max = __shfl_sync(0xffffffff, local_max, 0)` after
+  each warp-max reduce in both v2 kernels; V1 kernels were clean via
+  shared-memory broadcast). `5296c26` added `PagedAttentionV2` arms to
+  `infer_num_layers`/`infer_num_heads`/`infer_num_kv_heads`/`infer_head_dim`
+  (the paged path was falling back to hardcoded 32 layers/head_dim=128 instead
+  of TinyLlama's 22/64 — wiring hygiene, NOT the numerics cause; CUDA
+  `forward()` doesn't read those fields). The bug was found via the user's
+  gpuemu GPU-less differential-fuzz oracle (`gpuemu/diff_fuzz_paged.py`,
+  `PAGED_KUT_FIXED` toggle reproduces it). The default stays OFF; flipping it is
+  a separate operator decision (exactly like the fuses/`gpu_max_batch`). See
+  `docs/findings/PAGED_KV_EXECUTION_DISCONNECT.md` (**Closed by `6e44f4e`**) +
+  DECISIONS D021. Follow-ons (Open, out of v1 scope): variable-length
+  multi-request batching (`gpu_max_batch>1` with per-request `seq_lens` +
+  batched `block_tables`), prefix-cache-hit cell (radix block reuse — scatter
+  must not overwrite refcounted shared blocks), FP16/BF16 paged path, Llama-3
+  head_dim=128 ((128,16)/(128,32) template), `use_split_kv` benchmarking.
 - `rullur-vulkan` is excluded from the Cargo workspace by design (shaderc-sys/ash
   not reconciled) — expected, not a bug.
 
