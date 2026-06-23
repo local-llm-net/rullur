@@ -107,8 +107,21 @@ def poll_marker(marker_remote, timeout_min):
     deadline = time.time() + timeout_min * 60
     tmp = Path("/tmp/ab_marker.txt")
     last = 0.0
+    last_err = 0.0
     while time.time() < deadline:
-        rc = _rclone("copyto", marker_remote, str(tmp), timeout=60)
+        # A flaky dev-host rclone call (60s TimeoutExpired) MUST NOT crash the
+        # driver — the `finally: destroy()` would kill a healthy cell mid-payload
+        # (run_cell.py lost a regression cell this way on 2026-06-23). Treat any
+        # rclone exception as a failed poll and keep waiting.
+        try:
+            rc = _rclone("copyto", marker_remote, str(tmp), timeout=60)
+        except subprocess.TimeoutExpired as e:
+            now = time.time()
+            if now - last_err > 120:
+                print(f"[ab] poll_marker_rclone_timeout remaining_s={int(deadline-now)} err={str(e)[:100]}")
+                last_err = now
+            time.sleep(30)
+            continue
         if rc.returncode == 0 and tmp.exists():
             return tmp.read_text().strip()
         now = time.time()

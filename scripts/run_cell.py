@@ -236,8 +236,23 @@ def poll_marker(marker_remote: str, timeout_min: int) -> str | None:
     tmp = Path("/tmp/runcell_marker.txt")
     tmp.parent.mkdir(parents=True, exist_ok=True)
     last_log = 0.0
+    last_err_log = 0.0
     while time.time() < deadline:
-        rc = _rclone("copyto", marker_remote, str(tmp), timeout=60)
+        # A flaky dev-host rclone call (60s TimeoutExpired) MUST NOT crash the
+        # driver — the `finally: destroy()` in main() would then kill a healthy
+        # cell mid-payload (lost a regression cell at 9.5 min on 2026-06-23 to a
+        # single rclone timeout while the cell was still pulling artifacts).
+        # Treat any rclone exception as a failed poll and keep waiting.
+        try:
+            rc = _rclone("copyto", marker_remote, str(tmp), timeout=60)
+        except subprocess.TimeoutExpired as e:
+            now = time.time()
+            if now - last_err_log > 120:
+                _log("poll_marker_rclone_timeout", remote=marker_remote,
+                     remaining_s=int(deadline - now), err=str(e)[:120])
+                last_err_log = now
+            time.sleep(30)
+            continue
         if rc.returncode == 0 and tmp.exists():
             return tmp.read_text().strip()
         now = time.time()
