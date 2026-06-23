@@ -466,6 +466,13 @@ impl InferenceEngine {
     /// Infer number of layers from the session graph
     pub(super) fn infer_num_layers(session: &InferenceSession) -> usize {
         let graph = session.graph();
+        // Count attention ops. The paged-KV path (`RULLUR_PAGED_KV=1`) emits
+        // `PagedAttentionV2` instead of `FlashAttention`, so it MUST be
+        // recognized here — otherwise `num_layers` falls back to the hardcoded
+        // 32 (wrong for any non-32-layer model; e.g. TinyLlama=22), which then
+        // mis-sizes the flat `CudaKVCache` and the `SessionBackedModel` fields.
+        // (Verified broken: run 20260623-2144-tl-pagedkv-ab inferred
+        // "32 layers, head_dim=128" for a 22-layer/head_dim=64 model.)
         let attn_count = graph
             .ops
             .iter()
@@ -474,6 +481,7 @@ impl InferenceEngine {
                     op.op_type,
                     rullur_micro_ops::MicroOpType::FlashAttention { .. }
                         | rullur_micro_ops::MicroOpType::Attention { .. }
+                        | rullur_micro_ops::MicroOpType::PagedAttentionV2 { .. }
                 )
             })
             .count();
@@ -492,6 +500,11 @@ impl InferenceEngine {
             if let rullur_micro_ops::MicroOpType::FlashAttention { num_heads, .. } = op.op_type {
                 return num_heads;
             }
+            // Paged-KV path emits PagedAttentionV2 (not FlashAttention); recognize
+            // it so num_heads is inferred correctly (see infer_num_layers).
+            if let rullur_micro_ops::MicroOpType::PagedAttentionV2 { num_heads, .. } = op.op_type {
+                return num_heads;
+            }
         }
         32
     }
@@ -508,6 +521,14 @@ impl InferenceEngine {
             {
                 return num_kv_heads.unwrap_or(num_heads);
             }
+            // Paged-KV path emits PagedAttentionV2 (not FlashAttention); recognize
+            // it so num_kv_heads is inferred correctly (see infer_num_layers).
+            if let rullur_micro_ops::MicroOpType::PagedAttentionV2 {
+                num_kv_heads, ..
+            } = op.op_type
+            {
+                return num_kv_heads;
+            }
         }
         // Fallback: try RoPE ops
         for op in &graph.ops {
@@ -523,6 +544,12 @@ impl InferenceEngine {
         let graph = session.graph();
         for op in &graph.ops {
             if let rullur_micro_ops::MicroOpType::FlashAttention { head_dim, .. } = op.op_type {
+                return head_dim;
+            }
+            // Paged-KV path emits PagedAttentionV2 (not FlashAttention); recognize
+            // it so head_dim is inferred correctly. Without this the fallback is
+            // 128 (wrong for TinyLlama=64) — see infer_num_layers.
+            if let rullur_micro_ops::MicroOpType::PagedAttentionV2 { head_dim, .. } = op.op_type {
                 return head_dim;
             }
         }
