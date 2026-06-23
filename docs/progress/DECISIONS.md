@@ -837,3 +837,56 @@ TinyLlama's 22 layers (gate+up 2 GEMMs -> 1). A timed bench cell is optional if
 a measurable TPOT win is wanted.
 
 **Cost:** snapshot $0.0498 + A/B $0.0198 = $0.0696 total. Within guardrails.
+
+---
+
+## D020 — 2026-06-23 — P3 chunked-teardown log noise fixed: guard ContinuousBatcher calls behind chunked_scheduler.is_none() (3d611b5); verified 0 "not found" on GPU
+
+**Context:** the P3 `CHUNKED_COMPLETE_HITS_UNDRIVEN_BATCHER` finding (Open
+since `3beec3f` removed the out-of-slots flood and exposed it). The chunked
+scheduler is the default hot path (`chunk_size > 0`); `step()` dispatches
+chunked XOR continuous, so `ContinuousBatcher` is never driven when the chunked
+scheduler is active. But `rullur-executor/src/serving_engine/lifecycle.rs`
+unconditionally called `self.batcher.*` on both paths (`add_request`,
+`abort_request`, `complete_request_with_tokens`). On the chunked path the
+batcher lookups missed (request only ever in `.waiting`, never `.running`) →
+`Err("Request {:?} not found")` → propagated up `step_chunked` → `engine.step()`
+→ logged at `tracing::error!` (`rullur-api/src/engine/step_loop.rs:135`) per
+request at teardown. 5-19 one-shot ERROR lines per cell, no correctness impact
+(the chunked scheduler + BlockAllocator + PagedKVCache are the source of
+truth), but it masked the log and the `?` early-return on
+`batcher.abort`/`batcher.complete` skipped
+`generated_tokens`/`request_states` cleanup (a small leak).
+
+**Change (`3d611b5`):** guard all three `self.batcher.*` call sites in
+`lifecycle.rs` behind `chunked_scheduler.is_none()` (the existing branching
+convention used by `has_pending`/`num_waiting`/`num_running`/
+`get_generated_tokens` in the same file). Chunked path now routes exclusively
+through the chunked scheduler; continuous path unchanged. The old
+`request.clone()` in `add_request_tokens` is dropped (only one scheduler
+receives the request now). `step()` dispatches chunked XOR continuous
+(`step.rs:42-46`), so exactly one scheduler is ever live; the `else` branch
+only fires on the continuous path. Local: `cargo check` + `clippy` + 181
+`cargo test -p rullur-executor` pass.
+
+**Verification (GPU run `20260623-0330-tl-p3-teardown-verify`):** snapshot
+build on a 3060 (instance 42210880, $0.007) — SUCCESS `sha=3d611b5`, binary
+`rullur-cuda-release-3d611b5.tar.gz`. TinyLlama 4090 cell (instance 42211495,
+$0.034): `grep -cE "RequestId|Step error: Backend error: Request" onstart.log`
+**0** (was 5-19), 0 `ERROR rullur` lines, 0 `out of slots`, 0 reshape. Bench:
+synthetic `requests_ok=5/5 requests_error=0`, sharegpt `requests_ok=6/6
+requests_error=0` (throughput 57.1 / 57.5 tok/s). The single raw `not found`
+match is `mandb not found` (the rclone installer, harmless, unrelated).
+
+**Decision:** P3 fix **verified on GPU**. Finding
+`CHUNKED_COMPLETE_HITS_UNDRIVEN_BATCHER.md` **Closed by `3d611b5`**. This was
+the last open P3 — every future verify cell should now have a clean log (the 5
+`RequestId not found` lines that appeared identically in the QKV A/B, MLP A/B,
+and batch4 reverify cells are gone at the source). Side-benefit: the
+`generated_tokens`/`request_states` teardown leak from the `?` early-return is
+also closed. Path references in the finding corrected to
+`rullur-executor/src/serving_engine/` (the code) and `rullur-api/src/engine/`
+(the `tracing::error!` API layer) — the old `serving_engine/...` prefixes were
+crate-ambiguous.
+
+**Cost:** snapshot $0.007 + verify $0.034 = $0.041 total. Within guardrails.

@@ -2,8 +2,22 @@
 
 ## Status
 
-**Open (P3 — logging hygiene; no correctness impact).** Surfaced by run
-`20260618-2345-tl-slotsfix-verify` (TinyLlama, `85e5d2e`/`3beec3f`, 4090) —
+**Closed by `3d611b5`** (verified GPU run `20260623-0330-tl-p3-teardown-verify`,
+TinyLlama, 4090, binary `rullur-cuda-release-3d611b5`):
+`grep -cE "RequestId|Step error: Backend error: Request" onstart.log` **0**
+(was 5-19 on prior cells), 0 `ERROR rullur` lines, synthetic 5/5 + sharegpt 6/6
+(`requests_ok` 5/5 and 6/6, `requests_error` 0 in both), 0 `out of slots`, 0
+reshape. The fix guards the three unconditional `self.batcher.*` call sites in
+`rullur-executor/src/serving_engine/lifecycle.rs` (`add_request`,
+`abort_request`, `complete_request_with_tokens`) behind
+`chunked_scheduler.is_none()`, so the never-driven `ContinuousBatcher` is no
+longer touched on the chunked path. Side-benefit: the old `?` early-return on
+`batcher.abort`/`batcher.complete` (which errored on the chunked path) had
+skipped `generated_tokens`/`request_states` cleanup — that small leak is also
+gone. Cost: snapshot build $0.007 + verify cell $0.034 = $0.041.
+
+Previously **Open (P3 — logging hygiene; no correctness impact).** Surfaced by
+run `20260618-2345-tl-slotsfix-verify` (TinyLlama, `85e5d2e`/`3beec3f`, 4090) —
 it was always present but **buried under the 682,541-line "out of slots" flood**
 (filed in `KV_CACHE_OUT_OF_SLOTS_LOG_FLOOD.md`, Closed by `3beec3f`). Once
 that flood was removed at the source, these 19 one-shot ERROR lines became
@@ -27,8 +41,9 @@ error is a teardown lookup miss, not a generation fault.
 
 ## Root cause
 
-`ServingEngine::add_request_tokens` (`serving_engine/lifecycle.rs:101-106`)
-enqueues each new request into **both** schedulers:
+`ServingEngine::add_request_tokens`
+(`rullur-executor/src/serving_engine/lifecycle.rs:101-106`, pre-fix)
+enqueued each new request into **both** schedulers:
 
 ```rust
 self.batcher.add_request(request.clone())?;                    // ContinuousBatcher.waiting
@@ -38,20 +53,23 @@ if let Some(ref scheduler) = self.chunked_scheduler {
 ```
 
 But `ServingEngine::step` dispatches to **only** the chunked scheduler when
-`chunked_scheduler` is `Some` (`step.rs:42-48` → `step_chunked`), which is the
-default (`construction.rs` sets `chunk_size: 512`). `ContinuousBatcher::schedule`
-is **never called** on the chunked path, so requests added to
-`ContinuousBatcher.waiting` are never promoted to `ContinuousBatcher.running`.
+`chunked_scheduler` is `Some` (`rullur-executor/src/serving_engine/step.rs:42-46`
+→ `step_chunked`), which is the default (`construction.rs` sets `chunk_size:
+512`). `ContinuousBatcher::schedule` is **never called** on the chunked path,
+so requests added to `ContinuousBatcher.waiting` are never promoted to
+`ContinuousBatcher.running`.
 
 When a request completes, `step_chunked` calls
-`self.complete_request_with_tokens(...)` (`step_chunked.rs:215, 431`), which
-calls into `ContinuousBatcher::complete_request` (and friends —
-`get_block_table`/`update_request`). Those look the request up in
+`self.complete_request_with_tokens(...)`
+(`rullur-executor/src/serving_engine/step_chunked.rs:215,431`), which (pre-fix)
+unconditionally called into `ContinuousBatcher::complete_request` (and friends
+— `get_block_table`/`update_request`). Those look the request up in
 `ContinuousBatcher.running` and return `Err(Backend("Request {:?} not found",
-request_id))` (`scheduler.rs:248,271,289`; `block_manager.rs:152,189`) when it
-isn't there. The `?` propagates the error up through `step_chunked` →
-`engine.step()` → the step loop logs it at `tracing::error!`
-(`step_loop.rs:135`).
+request_id))` (`rullur-executor/src/paged_attention/scheduler.rs:248,271,289`;
+`rullur-executor/src/paged_attention/block_manager.rs:152,189`) when it isn't
+there. The `?` propagated the error up through `step_chunked` → `engine.step()`
+→ the API step loop logged it at `tracing::error!`
+(`rullur-api/src/engine/step_loop.rs:135`).
 
 The request is tracked correctly by the `ChunkedPrefillScheduler`
 (`active_decode`/`active_prefill`) and by the `BlockAllocator`/`PagedKVCache`,
@@ -70,34 +88,45 @@ lookup misses.
 - **Mild perf** — one wasted `Err`-propagation per request at completion
   (negligible).
 
-## What's expected to ship the fix
+## Fix shipped (`3d611b5`)
 
-1. **Stop calling into the never-driven `ContinuousBatcher` on the chunked
-   path.** `complete_request_with_tokens` (and any other
-   `self.batcher.*` call sites reached from `step_chunked`) should route
-   through the `ChunkedPrefillScheduler` (and `BlockAllocator`/`PagedKVCache`
-   directly) when `chunked_scheduler` is `Some`, mirroring how `step`/`
-   `has_pending` already branch on `chunked_scheduler.is_some()`.
-2. **Or** make `ContinuousBatcher::complete_request` /
-   `get_block_table` / `update_request` tolerant of a request that's only in
-   `waiting` (return `Ok` / look in `waiting` too) — but (1) is cleaner: the
-   batcher simply isn't on the chunked path.
-3. Decide whether `add_request_tokens` should still double-enqueue into
-   `ContinuousBatcher.waiting` when the chunked scheduler is active (it
-   currently does, pointlessly on the chunked path). If not, guard the
-   `self.batcher.add_request` call behind `chunked_scheduler.is_none()`.
+Applied options (1) + (3) from the original "expected fix" list — guard all
+three unconditional `self.batcher.*` call sites in
+`rullur-executor/src/serving_engine/lifecycle.rs` behind
+`chunked_scheduler.is_none()`, mirroring the branching already used by
+`has_pending`/`num_waiting`/`num_running`/`get_generated_tokens` in the same
+file:
 
-Verify on a TinyLlama cell: `grep -c "not found" onstart.log` drops 19→0, bench
-still synthetic 5/5 + sharegpt 6/6.
+- `add_request_tokens`: `if let Some(scheduler) = self.chunked_scheduler {
+  scheduler.add_request(request)? } else { self.batcher.add_request(request)?
+  }` (the old `request.clone()` is dropped — only one scheduler receives it).
+- `cancel_request`: `else { self.batcher.abort_request(request_id)? }`.
+- `complete_request_with_tokens`: `else { self.batcher.complete_request(request_id)? }`.
+
+`step()` dispatches chunked XOR continuous (`step.rs:42-46`), so exactly one
+scheduler is ever live; the `else` branch only fires on the continuous path
+(where `chunked_scheduler` is `None`). Side-benefit: the old `?` early-return
+on `batcher.abort`/`batcher.complete` (which errored on the chunked path) had
+skipped `generated_tokens`/`request_states` cleanup — that small leak is gone
+too. Local: `cargo check` + `clippy` + 181 `cargo test -p rullur-executor` pass.
 
 ## Reproduction / verification
+
+Verified GPU run `20260623-0330-tl-p3-teardown-verify` (TinyLlama, 4090,
+binary `rullur-cuda-release-3d611b5`, snapshot built from `3d611b5`):
+
+```
+grep -cE "RequestId|Step error: Backend error: Request" onstart.log   # 0  (was 5-19 pre-fix)
+grep -cE "ERROR rullur" onstart.log                                    # 0
+# bench JSON: synthetic requests_ok=5/5 requests_error=0; sharegpt requests_ok=6/6 requests_error=0
+```
+
+Reproduction command (pre-fix produced 5-19 lines; post-fix produces 0):
 
 ```
 python3 scripts/run_cell.py --cell-id tinyllama-1.1b:rullur:4090 \
   --hf-name TinyLlama/TinyLlama-1.1B-Chat-v1.0 --tier 4090 --engines rullur \
   --max-dph 0.60 --hard-cap-usd 2.00 --run-id <run-id>
-# onstart.log:
-grep -c "RequestId.*not found" onstart.log   # 19 on 85e5d2e
 rg -n "not found" crates/rullur-executor/src/paged_attention/scheduler.rs       # 248, 271, 289
 rg -n "not found" crates/rullur-executor/src/paged_attention/block_manager.rs    # 152, 189
 ```
@@ -106,6 +135,12 @@ rg -n "not found" crates/rullur-executor/src/paged_attention/block_manager.rs   
 
 * Surfaced against `85e5d2e` (run `20260618-2345-tl-slotsfix-verify`) —
   previously hidden under the `bfb0555` out-of-slots flood.
+* **Fixed by `3d611b5`** (verified GPU run `20260623-0330-tl-p3-teardown-verify`,
+  TinyLlama, 4090, binary `rullur-cuda-release-3d611b5`): guards the three
+  unconditional `self.batcher.*` call sites in
+  `rullur-executor/src/serving_engine/lifecycle.rs` behind
+  `chunked_scheduler.is_none()`. `RequestId ... not found` 5-19→0, 0
+  `ERROR rullur`, synthetic 5/5 + sharegpt 6/6.
 * Related: `KV_CACHE_OUT_OF_SLOTS_LOG_FLOOD.md` (Closed by `3beec3f` — the
   fix that removed the flood and exposed this), `PAGED_KV_EXECUTION_DISCONNECT.md`
   (the chunked-vs-continuous scheduler split is the same seam).

@@ -121,10 +121,19 @@ hand-edit it. The frontmatter schema is defined in `_TEMPLATE.md`.
   `20260618-2345-tl-slotsfix-verify`, TinyLlama, `85e5d2e`/`3beec3f`):
   `grep -c "out of slots"` 682,541→0; onstart.log 197 MB/682K lines→45 KB/492
   lines; synthetic 5/5 + sharegpt 6/6, 0 errors (the cap also cleared the
-  sharegpt empty-string issue). The same verify run surfaced a new P3 —
+  sharegpt empty-string issue). The same verify run surfaced a P3 —
   `CHUNKED_COMPLETE_HITS_UNDRIVEN_BATCHER.md` (19 one-shot `RequestId(N) not
-  found` ERROR lines, pre-existing teardown noise the flood had buried).
-  See `docs/findings/KV_CACHE_OUT_OF_SLOTS_LOG_FLOOD.md`.
+  found` ERROR lines at teardown, pre-existing noise the flood had buried) —
+  **Closed by `3d611b5`** (verified GPU run
+  `20260623-0330-tl-p3-teardown-verify`: `RequestId ... not found` 5-19→0, 0
+  `ERROR rullur`, synthetic 5/5 + sharegpt 6/6). The fix guards the three
+  unconditional `self.batcher.*` call sites in
+  `rullur-executor/src/serving_engine/lifecycle.rs` behind
+  `chunked_scheduler.is_none()` (the chunked path routes exclusively through
+  the chunked scheduler; the continuous batcher is never driven when the
+  chunked scheduler is active, so its `complete_request`/`abort_request`/`add_request`
+  were missing on the chunked path). See
+  `docs/findings/KV_CACHE_OUT_OF_SLOTS_LOG_FLOOD.md`.
 - **CUDA graph capture** ships **OFF by default** — the bare-default
   `auto_on` gate in `crates/rullur-api/src/engine/construction.rs` is a
   `sm_version() >= 999` sentinel (never true), so a bare `rullur serve` never
