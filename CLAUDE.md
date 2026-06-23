@@ -205,12 +205,47 @@ hand-edit it. The frontmatter schema is defined in `_TEMPLATE.md`.
   so a verbatim-fill fused arm would diverge from char 0; it needs a load-time
   transpose of `qkv_proj` (option 1, keeps Phi's convention) OR a Phi-wide switch
   to `trans_b:true` + HF re-verify (option 2, the #2 effort) — see
-  `docs/findings/PHI3_GEMM_TRANSPOSE_CONVENTION.md`. MLP `gate_up_proj` fuse is
-  **Tier 2** (no gate_up split op/kernel exists on the GPU path; the generic
-  `Split` op is CPU-only with no CUDA dispatch, so mamba/dbrx/mpt/starcoder
-  decomposers may be silently broken on GPU too) — needs a new 2-way
-  `split_gate_up_kernel` mirroring `split_qkv`, env-gated `RULLUR_FUSED_MLP=1`.
-  Full fused GEMM+split in one kernel (`FusedQkvProjection::forward_full`).
+  `docs/findings/PHI3_GEMM_TRANSPOSE_CONVENTION.md`. The MLP `gate_up_proj`
+  fuse follow-on is **Closed** (`feae70d`, env-gated `RULLUR_FUSED_MLP=1` — see
+  the bullet below). Full fused GEMM+split in one kernel
+  (`FusedQkvProjection::forward_full`) remains Open.
+- **Fused MLP `gate_up_proj` is wired into the LLaMA path, env-gated OFF by
+  default** (`RULLUR_FUSED_MLP=1` to enable; commit `feae70d`; a **separate**
+  flag from `RULLUR_FUSED_QKV`; all four `RULLUR_FUSED_QKV × RULLUR_FUSED_MLP`
+  combos are valid + unit-tested — 201/157/179/137 weights). When set, the
+  decomposer `decompose_transformer_layer_with_fuses` emits one fused GEMM
+  `Gemm(input, gate_up_weight, trans_b=true -> [m, 2*intermediate])` + a
+  `FusedGateUpProj` split (new CUDA `split_gate_up_kernel_fp32`/`_fp16` /
+  `FusedMlpProjection::split_gate_up`) instead of 2 separate gate/up GEMMs
+  (~44 fewer launches/step on TinyLlama's 22 layers); SwiGLU + down_proj
+  unchanged. This was **Tier 2** — a new kernel was required (unlike QKV which
+  reused `split_qkv`): no `FusedGateUpProj` op / gate_up split kernel existed on
+  the GPU path. The loader `LlamaFusedSrc::GateUpConcat` arm byte row-stacks
+  the on-disk gate then up weights (pure byte concat) into the fused
+  `gate_up_weight [2*intermediate, hidden]`. Math: `trans_b:true` →
+  `result[:,0:intermediate] = input @ gate_weight^T`, `result[:,
+  intermediate:] = input @ up_weight^T` (identical to the 2 unfused GEMMs).
+  The **default unfused path stays byte-identical** (parallel
+  `gate_up_weight: Option<TensorId>`; `[1]`-dummy gate/up when fused to avoid
+  VRAM waste; the shared `decompose_transformer_layer` used by ~20 external
+  decomposers + `decompose_attention_fused` kept intact). **Verified GPU**
+  (run `20260623-0230-tl-fusedmlp-ab`, TinyLlama, 4090, `feae70d`/`717fc3f`):
+  same-instance A/B verdict **PASS** — **5/5 byte-identical, 0 diverge-from-
+  char-0** — **cleaner than the QKV A/B** (the MLP 2-way equal split produced no
+  FP-noise divergence on these prompts, vs QKV's 1/5 flip). Loader loaded 179
+  fused weights (`fused_qkv=false, fused_mlp=true`) vs 201 control; 0 reshape,
+  0 `out of slots`; the 5 `RequestId not found` lines in both = the known P3
+  `CHUNKED_COMPLETE_HITS_UNDRIVEN_BATCHER` teardown noise, not a regression.
+  F32/F16 only; BF16 errors (kernel constraint). The default stays OFF;
+  flipping it is a separate operator decision (exactly like
+  `RULLUR_FUSED_QKV` / `gpu_max_batch`). See
+  `docs/findings/FUSED_MLP_GATE_UP_WIREUP.md` + DECISIONS D019. Follow-ons
+  (Open): a Phi-3 MLP fuse hits the same `trans_b:false` convention blocker
+  (see `PHI3_GEMM_TRANSPOSE_CONVENTION.md`); wiring a CUDA backend for the
+  generic `Split` op is a separate project (the `Split` op is CPU-only with no
+  CUDA dispatch — mamba/dbrx/mpt/starcoder decomposers may be silently broken
+  on GPU too); full fused GEMM+split in one kernel (MLP analogue of
+  `FusedQkvProjection::forward_full`).
 - `rullur-vulkan` is excluded from the Cargo workspace by design (shaderc-sys/ash
   not reconciled) — expected, not a bug.
 

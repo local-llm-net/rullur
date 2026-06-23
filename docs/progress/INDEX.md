@@ -8,9 +8,9 @@
 
 ## Status board
 
-- Total runs: **22**
-- Status: fail: 7 | partial: 3 | pass: 12
-- Total logged GPU spend: **$2.29**
+- Total runs: **23**
+- Status: fail: 7 | partial: 3 | pass: 13
+- Total logged GPU spend: **$2.36**
 - Date range: 2026-06-12 .. 2026-06-23
 
 ## Runs (most recent first)
@@ -18,6 +18,7 @@
 | Date | Run | Engine | Model | GPU | Status | Cost | Findings | Tags |
 |------|-----|--------|-------|-----|--------|------|----------|------|
 | 2026-06-23 | [20260623-0012-tl-fusedqkv-ab](runs/20260623-0012-tl-fusedqkv-ab.md) | rullur | TinyLlama/TinyLlama-1.1B-Chat-v1.0 | RTX-4090 (sm_89) | pass | $0.21 | FUSED_QKV_PROJ_WIREUP.md | fused-qkv, perf, cuda, gqa, parity, env-gated |
+| 2026-06-23 | [20260623-0230-tl-fusedmlp-ab](runs/20260623-0230-tl-fusedmlp-ab.md) | rullur | TinyLlama/TinyLlama-1.1B-Chat-v1.0 | RTX-4090 (sm_89) | pass | $0.07 | FUSED_MLP_GATE_UP_WIREUP.md | fused-mlp, perf, cuda, swiglu, parity, env-gated |
 | 2026-06-22 | [20260622-1213-tl-batch1-baseline](runs/20260622-1213-tl-batch1-baseline.md) | rullur | TinyLlama/TinyLlama-1.1B-Chat-v1.0 | RTX-4090 (sm_89) | pass | $0.04 | PAGED_KV_EXECUTION_DISCONNECT.md | decode-batching, d011-step3, llama, regression, kv-cache |
 | 2026-06-22 | [20260622-1213-tl-batch4-verify](runs/20260622-1213-tl-batch4-verify.md) | rullur | TinyLlama/TinyLlama-1.1B-Chat-v1.0 | RTX-4090 (sm_89) | fail | $0.14 | PAGED_KV_EXECUTION_DISCONNECT.md, DECODE_BATCH_INPUT_IDS_RESIZE.md | decode-batching, d011-step3, regression-found, llama, kv-cache, input-ids |
 | 2026-06-22 | [20260622-1851-tl-batch1-reverify](runs/20260622-1851-tl-batch1-reverify.md) | rullur | TinyLlama/TinyLlama-1.1B-Chat-v1.0 | RTX-4090 (sm_89) | pass | $0.04 | DECODE_BATCH_INPUT_IDS_RESIZE.md | decode-batching, d011-step3, no-regression, llama, kv-cache |

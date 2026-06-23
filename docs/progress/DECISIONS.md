@@ -763,3 +763,77 @@ forks correctly surfaced this before burning GPU cells on wrong code.
 **Cost:** cells $0.147 (control) + $0.042 (fused) + $0.0175 (A/B) ≈ $0.207
 total; the first A/B attempt (bad-host instance 42188285) never booted and was
 not billed. Within guardrails.
+
+---
+
+## D019 — 2026-06-23 — Fused MLP `gate_up_proj` wired into the live LLaMA path, env-gated `RULLUR_FUSED_MLP=1` (default OFF, separate flag); verified correct AND byte-identical (PASS, cleaner than QKV); #18 MLP follow-on closed
+
+**Context:** the D018 MLP follow-on (Tier 2 — a new gate_up split kernel was
+required, unlike #18 which reused `split_qkv`). Two parallel worktree forks
+after D018 had surfaced that both "quick wins" were real lifts: the Phi-3
+fused path was design-blocked (`trans_b:false`, filed as
+`PHI3_GEMM_TRANSPOSE_CONVENTION.md`), and the MLP fuse needed a new
+`FusedGateUpProj` op + `split_gate_up_kernel` (the generic `Split` op has no
+CUDA dispatch). The MLP fuse was the clean target (LLaMA standard
+`trans_b:true`), so it was driven as a focused implementation.
+
+**Change (`feae70d`, 13 files):** new `MicroOpType::FusedGateUpProj
+{ hidden_size, intermediate_size }` op + `split_gate_up_kernel_fp32`/`_fp16`
+(one block/row, `gate_row[i]=fused_row[i]`, `up_row[i]=fused_row[intermediate+i]`
+— trivial 2-way equal split) + `FusedMlpProjection::split_gate_up` wrapper + a
+CPU arm for test parity + the CUDA dispatch arm (mirrors `FusedQKVProj`:
+dtype-match, F32/F16-only, trailing-dim `== 2*intermediate` check). Decomposer:
+`TransformerLayerWeights` `gate_weight`/`up_weight` -> `Option<TensorId>` +
+`gate_up_weight: Option<TensorId>`; `decompose_transformer_layer_with_fuses`
+branches on both qkv + gate_up Options (all four combos; the shared
+`decompose_transformer_layer` used by ~20 external decomposers +
+`decompose_attention_fused` kept intact). Loader: `LlamaFusedSrc::GateUpConcat`
+(byte row-stack gate then up); `llama_fused_srcs(metadata, fused_qkv,
+fused_mlp)` emits per-layer 9/7/8/6 names for the four combos; the fused loader
+runs when **either** flag is on. Math: fused `gate_up_weight
+[2*intermediate, hidden]` row-stack + `trans_b:true` -> `result[:,
+0:intermediate] = input @ gate_weight^T`, `result[:, intermediate:] = input @
+up_weight^T` (identical to the 2 unfused GEMMs). Default unfused path
+byte-identical to HEAD; 4-combo + byte-identical-default unit tests. Local
+`cargo build --release --workspace` + `cargo test --workspace` + clippy clean.
+
+**A/B infra (`717fc3f`):** generalized the #18 A/B probe infra —
+`FUSE_FLAG`/`FUSE_TAG` env vars on `fused_qkv_ab_onstart.sh` + `--fuse-flag`/
+`--tag` args on `run_fused_qkv_ab.py` — so the same one-instance A/B verifies
+either fuse. The probe script `verify_fused_qkv_ab.py` is already
+fuse-agnostic (greedy prompts + text diff). QKV path unchanged via defaults.
+
+**Verification (GPU run `20260623-0230-tl-fusedmlp-ab`):** snapshot build on a
+3060 (instance 42204488, $0.050) — **first nvcc compile** of `fused_mlp.cu` +
+gated dispatch, SUCCESS `sha=717fc3f`, binary
+`rullur-cuda-release-717fc3f.tar.gz` (the dev host has no nvcc). A/B cell on a
+4090 (instance 42209537, $0.0198): one instance, server started twice
+(`RULLUR_FUSED_MLP=1` then unset), same weights, 5 greedy prompts, full text
+diffed. **Verdict PASS — same=5/5, diverge-from-char0=0** (synth-512-128
+210/210, synth-4096-256 676/676, synth-8192-128 243/243, synth-prefix 169/169,
+sharegpt-1x-0 158/158; all stop/stop). Loader: fused 179 weights
+(`fused_qkv=false, fused_mlp=true`) vs control 201 (179 = 1 + 22x8 + 1 + 1;
+gate+up -> one gate_up/layer, 9->8); count-check passed; 0 reshape, 0
+`out of slots` in both. The 5 `RequestId not found` lines in both = the known
+P3 `CHUNKED_COMPLETE_HITS_UNDRIVEN_BATCHER` teardown noise, NOT a regression.
+
+**Notably cleaner than #18's QKV A/B** (`AMBIG_fpnoise_shared_prefix`, 4/5,
+one 188-char-prefix flip): the MLP 2-way equal split produced **no FP-noise
+divergence** on these prompts — the fused GEMM's accumulation matched the 2
+separate gate/up GEMMs closely enough that no near-tie argmax flipped. (The
+FP-noise caveat from #18 still applies in principle — a different prompt set
+could flip — but on these prompts the MLP fuse is bit-exact, and at least as
+stable as the QKV fuse.)
+
+**Decision:** fused-MLP `gate_up_proj` wire-up is **verified correct and
+byte-identical** on these prompts (verdict PASS). Finding
+`FUSED_MLP_GATE_UP_WIREUP.md` **Closed by `feae70d`** (verified GPU run
+`20260623-0230-tl-fusedmlp-ab`). `RULLUR_FUSED_MLP` default stays OFF; flipping
+it is a separate operator decision (exactly like `RULLUR_FUSED_QKV` /
+`gpu_max_batch`). The four `RULLUR_FUSED_QKV x RULLUR_FUSED_MLP` combinations
+are all valid + unit-tested (201 / 157 / 179 / 137 weights). The A/B cell was
+correctness-only (untimed); the structural win is ~44 fewer launches/step on
+TinyLlama's 22 layers (gate+up 2 GEMMs -> 1). A timed bench cell is optional if
+a measurable TPOT win is wanted.
+
+**Cost:** snapshot $0.0498 + A/B $0.0198 = $0.0696 total. Within guardrails.
