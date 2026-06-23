@@ -157,7 +157,8 @@ def find_gpu_offer(tier: str, max_dph: float,
 
 def create_instance(offer: dict, label: str, onstart_b64: str,
                     enable_cuda_graph: bool = False,
-                    gpu_max_batch: int = 0) -> int | None:
+                    gpu_max_batch: int = 0,
+                    enable_fused_qkv: bool = False) -> int | None:
     # CUDA graph capture default: OFF. The runtime classifier in rullur-cuda
     # defaults to "cuda-ada" (sm_version=89) when RULLUR_CUDA_ARCH/CUDA_ARCH
     # are unset, which turns capture on even on Ampere where the captured
@@ -180,6 +181,13 @@ def create_instance(offer: dict, label: str, onstart_b64: str,
     # = the verified single-request path.
     if gpu_max_batch and gpu_max_batch > 1:
         env["RULLUR_GPU_MAX_BATCH"] = str(gpu_max_batch)
+    # Fused-proj QKV experiment (#18): wire the existing FusedQKVProj op +
+    # split_qkv CUDA kernel into the live LLaMA path (1 GEMM + 1 cheap split
+    # instead of 3 Q/K/V GEMMs). Default off — the verified LLaMA path stays
+    # byte-identical. The onstart re-exports it so the rullur serve subprocess
+    # inherits it regardless of vast.ai env propagation into nested shells.
+    if enable_fused_qkv:
+        env["RULLUR_FUSED_QKV"] = "1"
     payload = {
         "client_id": "me",
         "image": "pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel",
@@ -249,11 +257,20 @@ def append_ledger(iid: int, cost: float, run_id: str, cell_id: str) -> None:
 def build_onstart(*, run_id: str, cell_id: str, hf_name: str, gpu_tier: str,
                   engines: str, marker_key: str,
                   enable_cuda_graph: bool = False,
-                  gpu_max_batch: int = 0) -> str:
+                  gpu_max_batch: int = 0,
+                  enable_fused_qkv: bool = False) -> str:
     cuda_graph_env = (
         'RULLUR_FORCE_CUDA_GRAPH="1"'
         if enable_cuda_graph
         else 'RULLUR_DISABLE_CUDA_GRAPH="1"'
+    )
+    # Fused-proj QKV (#18): empty string when off so the export is a harmless
+    # no-op line; `RULLUR_FUSED_QKV="1"` when on. Read at graph-build time in
+    # LlamaModel::new + the loader dispatch (same process-level value).
+    fused_qkv_env = (
+        'RULLUR_FUSED_QKV="1"'
+        if enable_fused_qkv
+        else 'RULLUR_FUSED_QKV=""'
     )
     # Exported into the payload env so vast_test_payload.sh threads it into
     # generate_model_config.py (D011 step 3 batched-decode override). 0 = the
@@ -427,6 +444,9 @@ export {cuda_graph_env}
 # D011 step 3 batched-decode override: threaded into generate_model_config.py
 # by vast_test_payload.sh (both max_batch_size and gpu_max_batch). 0 = single.
 {gpu_max_batch_env}
+# Fused-proj QKV experiment (#18): default off (empty) keeps the verified
+# 3-Gemm LLaMA path; on wires FusedQKVProj + split_qkv into the live path.
+export {fused_qkv_env}
 # vast_test_payload.sh runs all 4 engines unconditionally unless SKIP_ENGINES
 # names them. Derive SKIP_ENGINES from --engines so a "--engines vllm" cell
 # actually runs only vllm (otherwise rullur runs first for 10 minutes and
@@ -471,6 +491,9 @@ def main() -> int:
     ap.add_argument("--gpu-max-batch", type=int, default=0,
                     help="Batched-decode override (D011 step 3): raise GPU KV slot budget + "
                          "scheduler clamp to N. 0 = single-request (verified default).")
+    ap.add_argument("--enable-fused-qkv", action="store_true",
+                    help="Set RULLUR_FUSED_QKV=1 — wire FusedQKVProj + split_qkv into the "
+                         "live LLaMA path (1 GEMM + 1 split vs 3 Q/K/V GEMMs). Default off.")
     args = ap.parse_args()
 
     _check_env()
@@ -488,6 +511,7 @@ def main() -> int:
         marker_key=marker_key,
         enable_cuda_graph=args.enable_cuda_graph,
         gpu_max_batch=args.gpu_max_batch,
+        enable_fused_qkv=args.enable_fused_qkv,
     )
     onstart_b64 = base64.b64encode(onstart.encode()).decode()
 
@@ -508,7 +532,8 @@ def main() -> int:
 
     iid = create_instance(offer, label, onstart_b64,
                           enable_cuda_graph=args.enable_cuda_graph,
-                          gpu_max_batch=args.gpu_max_batch)
+                          gpu_max_batch=args.gpu_max_batch,
+                          enable_fused_qkv=args.enable_fused_qkv)
     if iid is None:
         return 1
 

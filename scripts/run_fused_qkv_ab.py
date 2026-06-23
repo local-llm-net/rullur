@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Launch the fused-proj QKV A/B identity probe (#18) on a vast.ai 4090 cell.
+
+One instance, same model weights + GPU. The onstart starts the rullur server
+twice (RULLUR_FUSED_QKV=1 then unset), probes fixed greedy prompts both ways,
+diffs the captured text, and uploads ab/{fused,control,diff}.json + the result
+marker to B2. Verdict: PASS (byte-identical) | AMBIG_fpnoise_shared_prefix
+(acceptable for an env-gated experiment) | FAIL_wiring_suspected (diverge from
+char 0). This driver mirrors build_snapshot.py's vast.ai offer-search + create
++ poll + destroy pattern; it is intentionally minimal and separate from
+run_cell.py (whose onstart runs the full bench payload).
+
+Env (source /home/dipankar/.vast_env.sh first): B2_APPLICATION_KEY_ID,
+B2_APPLICATION_KEY, B2_BUCKET (rullur-bench), VAST_AI_API_KEY.
+"""
+from __future__ import annotations
+import argparse, base64, json, os, subprocess, sys, time
+from pathlib import Path
+import requests
+
+VAST_API_URL = "https://console.vast.ai/api/v0"
+BUCKET = os.environ.get("B2_BUCKET", "rullur-bench")
+KEY_ID = os.environ.get("B2_APPLICATION_KEY_ID", "")
+APP_KEY = os.environ.get("B2_APPLICATION_KEY", "")
+VAST_KEY = os.environ.get("VAST_AI_API_KEY", "")
+ONSTART_SCRIPT = Path(__file__).resolve().parent / "fused_qkv_ab_onstart.sh"
+RC = "/tmp/rc/rclone.conf"
+
+
+def _vast_headers():
+    return {"Authorization": f"Bearer {VAST_KEY}"}
+
+
+def _check_env():
+    missing = [k for k in ("B2_APPLICATION_KEY_ID", "B2_APPLICATION_KEY", "VAST_AI_API_KEY") if not os.environ.get(k)]
+    if missing:
+        print(f"error: missing env vars: {', '.join(missing)}", file=sys.stderr); sys.exit(1)
+
+
+def _rclone(*args, timeout=120):
+    env = os.environ.copy(); env["RCLONE_CONFIG"] = RC
+    return subprocess.run(["rclone", "--config", RC, *args], env=env, capture_output=True, text=True, timeout=timeout)
+
+
+def find_4090_offer(max_dph, skip_ids):
+    # Mirrors run_cell.py TIER_FILTERS["4090"] + the shared quality filters.
+    query = {
+        "external": {"eq": False},
+        "rentable": {"eq": True}, "rented": {"eq": False},
+        "dph_total": {"lte": max_dph},
+        "disk_space": {"gte": 100},
+        "gpu_name": {"eq": "RTX 4090"},
+        "gpu_ram": {"gte": 22000},
+        "cuda_max_good": {"gte": 12.4},
+        "compute_cap": {"gte": 890},
+        "reliability2": {"gte": 0.99}, "disk_bw": {"gte": 500},
+        "gpu_frac": {"gte": 0.5}, "order": [["dph_total", "asc"]], "type": "ask",
+    }
+    r = requests.get(f"{VAST_API_URL}/bundles/", headers=_vast_headers(),
+                     params={"q": json.dumps(query)}, timeout=30)
+    r.raise_for_status()
+    offers = [o for o in r.json().get("offers", []) if o["id"] not in skip_ids]
+    return offers[0] if offers else None
+
+
+def create_instance(offer, label, onstart_b64, run_id, hf_model):
+    env = {"B2_APPLICATION_KEY_ID": KEY_ID, "B2_APPLICATION_KEY": APP_KEY,
+           "B2_BUCKET": BUCKET, "RUN_ID": run_id, "HF_MODEL": hf_model}
+    payload = {"client_id": "me", "image": "pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel",
+               "disk": 200, "label": label, "env": env,
+               "onstart": f"echo '{onstart_b64}' | base64 -d > /onstart.sh && bash /onstart.sh",
+               "runtype": "ssh"}
+    r = requests.put(f"{VAST_API_URL}/asks/{offer['id']}/", headers=_vast_headers(), json=payload, timeout=30)
+    if r.status_code != 200:
+        print(f"[ab] create_fail status={r.status_code} body={r.text[:300]}", file=sys.stderr); return None
+    d = r.json()
+    if not d.get("success"):
+        print(f"[ab] create_fail_api body={d}", file=sys.stderr); return None
+    iid = d.get("new_contract")
+    print(f"[ab] instance_created iid={iid} dph={offer.get('dph_total')} gpu={offer.get('gpu_name')}")
+    return iid
+
+
+def destroy(iid):
+    requests.delete(f"{VAST_API_URL}/instances/{iid}/", headers=_vast_headers(), timeout=30)
+    print(f"[ab] destroy iid={iid}")
+
+
+def poll_marker(marker_remote, timeout_min):
+    deadline = time.time() + timeout_min * 60
+    tmp = Path("/tmp/ab_marker.txt")
+    last = 0.0
+    while time.time() < deadline:
+        rc = _rclone("copyto", marker_remote, str(tmp), timeout=60)
+        if rc.returncode == 0 and tmp.exists():
+            return tmp.read_text().strip()
+        now = time.time()
+        if now - last > 60:
+            print(f"[ab] poll_marker_waiting remaining_s={int(deadline-now)}"); last = now
+        time.sleep(30)
+    return None
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--hf-name", default="TinyLlama/TinyLlama-1.1B-Chat-v1.0")
+    ap.add_argument("--run-id", required=True)
+    ap.add_argument("--max-dph", type=float, default=0.60)
+    ap.add_argument("--poll-min", type=int, default=60)
+    ap.add_argument("--skip-offers", default="")
+    args = ap.parse_args()
+    _check_env()
+    skip = {int(x) for x in args.skip_offers.split(",") if x.strip()}
+    offer = find_4090_offer(args.max_dph, skip)
+    if not offer:
+        print("[ab] no 4090 offer", file=sys.stderr); return 1
+    print(f"[ab] offer_selected id={offer['id']} dph={offer.get('dph_total')}")
+    onstart = ONSTART_SCRIPT.read_text()
+    onstart_b64 = base64.b64encode(onstart.encode()).decode()
+    iid = create_instance(offer, f"rullur:{args.run_id}", onstart_b64, args.run_id, args.hf_name)
+    if iid is None:
+        return 1
+    start = time.time()
+    marker_remote = f"b2:{BUCKET}/cells/{args.run_id}/fusedqkv-ab/result.txt"
+    try:
+        result = poll_marker(marker_remote, args.poll_min)
+        if result is None:
+            print("[ab] poll_timeout"); return 1
+        print(f"[ab] marker_received: {result}")
+        return 0 if result.startswith("SUCCESS") else 1
+    finally:
+        destroy(iid)
+        dph = offer.get("dph_total", 0) or 0
+        cost = dph * (time.time() - start) / 3600.0
+        print(f"[ab] billed iid={iid} cost_usd={cost:.4f}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
