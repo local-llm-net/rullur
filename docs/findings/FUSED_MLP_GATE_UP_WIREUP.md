@@ -68,12 +68,13 @@ TinyLlama's 22 layers (gate+up 2 GEMMs → 1).
 ## Root cause (of the gap this closes)
 
 No `FusedGateUpProj` op and no gate_up split kernel existed on the GPU path
-(the generic `Split { axis, num_splits }` op is CPU-only with **no CUDA
-dispatch** — so the mamba/dbrx/mpt/starcoder decomposers that emit `Split`
-may be silently broken on GPU; separate concern). The MLP ran 2 separate
-gate/up GEMMs. This finding records the new op + kernel + wire-up and its GPU
-verification. (Discovered as Tier 2 by the worktree fork that produced the
-design plan — see DECISIONS D018/D019.)
+(the generic `Split { axis, num_splits }` op has no CUDA dispatch arm — it
+**falls back to the CPU bridge** on GPU via `execute_micro_op`'s
+`execute_via_cpu_bridge` path, correct but slow, not broken; the
+mamba/dbrx/mpt/starcoder decomposers that emit `Split` run that way on GPU).
+The MLP ran 2 separate gate/up GEMMs. This finding records the new op + kernel
++ wire-up and its GPU verification. (Discovered as Tier 2 by the worktree fork
+that produced the design plan — see DECISIONS D018/D019.)
 
 ## What was done
 
@@ -179,5 +180,6 @@ confirmed: it's a structural mirror of the verified `fused_qkv.cu`/`FusedQkvProj
   the structural win and the default stays off.
 - Follow-ons: full fused GEMM+split in one kernel (`FusedQkvProjection::forward_full`
   + an MLP analogue); Phi-3 MLP fuse (blocked by
-  [[PHI3_GEMM_TRANSPOSE_CONVENTION]]); wiring a CUDA backend for the generic
-  `Split` op (unblocks mamba/dbrx/mpt/starcoder on GPU — separate project).
+  [[PHI3_GEMM_TRANSPOSE_CONVENTION]]); a native CUDA arm for the generic `Split`
+  op (perf — it currently falls back to the CPU bridge on GPU; mamba/dbrx/mpt/
+  starcoder use it; separate project).

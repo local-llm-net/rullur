@@ -241,11 +241,11 @@ hand-edit it. The frontmatter schema is defined in `_TEMPLATE.md`.
   `RULLUR_FUSED_QKV` / `gpu_max_batch`). See
   `docs/findings/FUSED_MLP_GATE_UP_WIREUP.md` + DECISIONS D019. Follow-ons
   (Open): a Phi-3 MLP fuse hits the same `trans_b:false` convention blocker
-  (see `PHI3_GEMM_TRANSPOSE_CONVENTION.md`); wiring a CUDA backend for the
-  generic `Split` op is a separate project (the `Split` op is CPU-only with no
-  CUDA dispatch — mamba/dbrx/mpt/starcoder decomposers may be silently broken
-  on GPU too); full fused GEMM+split in one kernel (MLP analogue of
-  `FusedQkvProjection::forward_full`).
+  (see `PHI3_GEMM_TRANSPOSE_CONVENTION.md`); a native CUDA arm for the generic
+  `Split` op is a separate perf project (today `Split` has no CUDA dispatch
+  arm, so it **falls back to the CPU bridge** on GPU — correct but slow, not
+  broken; mamba/dbrx/mpt/starcoder use it); full fused GEMM+split in one kernel
+  (MLP analogue of `FusedQkvProjection::forward_full`).
 - `rullur-vulkan` is excluded from the Cargo workspace by design (shaderc-sys/ash
   not reconciled) — expected, not a bug.
 
