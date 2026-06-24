@@ -271,15 +271,18 @@ impl<M: ServableModel> ServingEngine<M> {
                 }
 
                 // --- DEBUG: dump the host-side per-request decode-batch state on
-                //     the first batch>1 decode step, BEFORE forward(). The device-
-                //     side dump (lib.rs RULLUR_PAGED_DEBUG) showed seq_lens=[10,0,
-                //     0,0] + block_tables[1]=[] at batch=2 — i.e. request 1 has
-                //     seq_len 0 + no blocks. This host dump localizes WHY: is
-                //     request 1 genuinely an empty-prompt request in active_decode
-                //     (prompt_tokens.len()==0), or does the host seq_lens/block_
-                //     tables Vec simply have fewer entries than decode_batch_size
-                //     (so the upload's `.get(b)` falls back to total_seq_len/[])?
-                //     Fire-once across all steps. See PAGED_BATCH_DECODE_CONTAMINATION.
+                //     the first N batch>1 decode steps, BEFORE forward(). The
+                //     device-side dump (lib.rs RULLUR_PAGED_DEBUG) showed (on the
+                //     FIRST batch>1) seq_lens=[10,0,0,0] + block_tables[1]=[] at
+                //     batch=2 — i.e. request 1 has seq_len 0 + no blocks. That
+                //     first batch>1 may be a stray degenerate request batched with
+                //     a real one, NOT the real contamination batch (the probe's
+                //     48-step \nWHERE2. loop hits the 4 real probe requests in a
+                //     LATER batch). So dump the first 5 batch>1 decode events to
+                //     capture both the stray batch and the real probe batch. Per-
+                //     request: id, prompt_tokens.len, gen.len, max_tokens,
+                //     initial_seq_len, block_table Some/None+len. See
+                //     PAGED_BATCH_DECODE_CONTAMINATION.
                 if decode_batch_size > 1
                     && std::env::var("RULLUR_PAGED_DEBUG")
                         .ok()
@@ -287,11 +290,13 @@ impl<M: ServableModel> ServingEngine<M> {
                         .map(|v| v == "1")
                         .unwrap_or(false)
                 {
-                    static HOST_DUMPED: std::sync::atomic::AtomicBool =
-                        std::sync::atomic::AtomicBool::new(false);
-                    if !HOST_DUMPED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    static HOST_DUMPED: std::sync::atomic::AtomicUsize =
+                        std::sync::atomic::AtomicUsize::new(0);
+                    let n = HOST_DUMPED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if n < 5 {
                         eprintln!(
-                            "[PAGED_HOST_DEBUG] step_idx={} decode_batch_size={} host seq_lens.len={} seq_lens={:?} host block_tables.len={}",
+                            "[PAGED_HOST_DEBUG] #{} step_idx={} decode_batch_size={} host seq_lens.len={} seq_lens={:?} host block_tables.len={}",
+                            n,
                             step_idx,
                             decode_batch_size,
                             seq_lens.len(),
@@ -308,11 +313,12 @@ impl<M: ServableModel> ServingEngine<M> {
                                 .unwrap_or(0);
                             let bt = self.block_allocator.get_block_table(req.id);
                             eprintln!(
-                                "[PAGED_HOST_DEBUG] req[{}] id={:?} prompt_tokens.len={} gen.len={} initial_seq_len={} block_table={} (len {})",
+                                "[PAGED_HOST_DEBUG] req[{}] id={:?} prompt_tokens.len={} gen.len={} max_tokens={} initial_seq_len={} block_table={} (len {})",
                                 i,
                                 req.id,
                                 req.prompt_tokens.len(),
                                 gen_len,
+                                req.max_tokens,
                                 initial,
                                 if bt.is_some() { "Some" } else { "None" },
                                 bt.map(|b| b.len()).unwrap_or(0)

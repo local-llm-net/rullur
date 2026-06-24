@@ -2303,19 +2303,21 @@ impl CudaBackend {
         //     are seq_lens per-request?).
         if seq_len == 1
             && q_shape.dims.first().copied() > Some(1)
+            && layer_idx == 0
             && std::env::var("RULLUR_PAGED_DEBUG")
                 .ok()
                 .as_deref()
                 .map(|v| v == "1")
                 .unwrap_or(false)
         {
-            static DUMPED: std::sync::atomic::AtomicBool =
-                std::sync::atomic::AtomicBool::new(false);
-            if !DUMPED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            static DUMPED: std::sync::atomic::AtomicUsize =
+                std::sync::atomic::AtomicUsize::new(0);
+            let dn = DUMPED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if dn < 5 {
                 let dbg_batch = q_shape.dims[0];
                 eprintln!(
-                    "[PAGED_DEBUG] ENTER layer_idx={} seq_len={} batch_size(from q dims[0])={} num_blocks={} max_num_blocks_per_seq={} block_size={} kv_hidden={}",
-                    layer_idx, seq_len, dbg_batch, num_blocks, max_num_blocks_per_seq,
+                    "[PAGED_DEBUG] #{} ENTER layer_idx={} seq_len={} batch_size(from q dims[0])={} num_blocks={} max_num_blocks_per_seq={} block_size={} kv_hidden={}",
+                    dn, layer_idx, seq_len, dbg_batch, num_blocks, max_num_blocks_per_seq,
                     block_size, num_kv_heads * head_dim
                 );
                 eprintln!(
