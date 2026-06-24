@@ -2339,6 +2339,16 @@ impl CudaBackend {
                     .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                     .collect();
                 eprintln!("[PAGED_DEBUG] seq_lens ({} rows): {:?}", sl_u32.len(), sl_u32);
+                // TEMP: log the TensorIds + BufferIds the op reads for
+                // block_tables/seq_lens so they can be correlated with the
+                // set_input-side [PAGED_UPLOAD_DEBUG] dump (session_model.rs).
+                // If set_input wrote tensor X / buffer Y with [14,17,20,19] but
+                // the op reads tensor X / buffer Y and sees [19,0,0,0], the
+                // upload is genuinely not landing. REMOVE after the fix.
+                eprintln!(
+                    "[PAGED_DEBUG] op.inputs[3](block_tables) tensor={:?} buffer={:?} | op.inputs[4](seq_lens) tensor={:?} buffer={:?}",
+                    op.inputs[3], block_tables_buffer, op.inputs[4], seq_lens_buffer
+                );
                 for b in 0..dbg_batch.min(bt_u32.len() / max_num_blocks_per_seq.max(1)) {
                     let row = &bt_u32[b * max_num_blocks_per_seq..(b + 1) * max_num_blocks_per_seq];
                     let nz: Vec<u32> = row.iter().copied().filter(|&x| x != 0).collect();
