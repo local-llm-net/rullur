@@ -2,17 +2,54 @@
 
 ## Status
 
-**Open — P0 for the paged-throughput path.** Paged batch>1 decode RUNS (the
-prior crash is fixed) but is NOT correct: the `verify_batched_decode` probe
-FAILS 3/4 with a stale-cache decode loop at batch>1 only. `RULLUR_PAGED_KV`
-stays env-gated OFF; `gpu_max_batch` default stays 1 until this is fixed and
-re-verified.
+**Closed by `68e6e71`** (pending GPU re-verify PASS 4/4 — root cause found and
+fixed; the fix uploaded the paged per-step state from the decode-only entry
+point that the CUDA build always routes through). `RULLUR_PAGED_KV` stays
+env-gated OFF; `gpu_max_batch` default stays 1 until re-verified, then flipping
+both is a separate operator decision.
 
 Opened by GPU run `20260624-1540-tl-paged-batch4-verify` (TinyLlama, 4090,
-binary `05143b8`). Root cause NOT yet identified — exhaustive code inspection
-exonerates every isolated component (below); this is an integration bug only
-visible at runtime with real data. Next step: the gpuemu empirical oracle
-(`gpuemu/diff_fuzz_paged.py`) with a batch>1 multi-step scatter-then-read test.
+binary `05143b8`); the f3d3bdc diagnostic dump (instance 42402473) localized
+it. **Root cause (found 2026-06-24):** `forward_decode()`
+(`session_model.rs:926`) — the decode entry point the serving loop routes
+through on the CUDA build — **lacked the paged upload block** (`set_input(2)
+block_tables` / `set_input(3) seq_lens`) that `forward()` (`:706`) has. So at
+decode the `PagedAttentionV2` op's `block_tables`/`seq_lens` device buffers
+were never re-uploaded → frozen at the last **prefill** upload (request 1's
+`seq_lens=[13,0,0,0]` + `block_tables[0]=[30,31,32,33]`) → the paged kernel
+read a single-request prefill state for a 4-request decode batch → garbage
+attention → the `\nWHERE2.` stuck loop (probe FAIL 4/4, not 3/4 — re-read of
+the dump showed all four collapse). The empirical proof: the host-side
+`PAGED_UPLOAD_DEBUG` (which lives INSIDE `forward()`'s upload block) **never
+fired** (`count=0`), while the device-side `RULLUR_PAGED_DEBUG` readback fired
+at batch=4 with the frozen prefill `seq_lens` — confirming decode used
+`forward_decode` (no upload), not `forward` (has upload).
+
+**Why decode routes through `forward_decode`:** `use_cuda_graphs =
+backend.backend_type().is_cuda()` (`construction.rs:355-363`, commit
+`3df016d0`) is unconditionally **true** on the CUDA build, **independent of
+`RULLUR_DISABLE_CUDA_GRAPH`** (which only controls
+`cuda_backend.set_graph_capture_enabled(false)` — whether capture is
+attempted, not which method runs). So `step_chunked.rs:339-357` selects
+`forward_decode` for every decode step on CUDA; `run_with_graph` then falls
+back to plain `run()` since capture is off.
+
+**Fix (`68e6e71`):** extract the upload into
+`SessionBackedModel::upload_paged_state(batch, block_tables, seq_lens,
+total_seq_len)` and call it from **both** `forward()` (replacing the inlined
+block) and `forward_decode()` (new call after `set_input(1)`). This
+eliminates the asymmetry permanently — the paged per-step state is uploaded
+regardless of which decode entry the scheduler picks. No-op when
+`self.paged_kv == false`, so the default unpaged path stays byte-identical.
+The temporary diagnostics (`PAGED_UPLOAD_DEBUG`, device `RULLUR_PAGED_DEBUG`,
+`PAGED_HOST_DEBUG`) are kept for the re-verify run and removed in a follow-up
+commit once the probe passes.
+
+The earlier "3-of-4 / last correct" framing was a misread of the first dump;
+the f3d3bdc dump shows all four collapse to a single-request **prefill**
+state. The exhaustive static analysis below correctly exonerated every
+isolated component — the bug was the *routing* (decode never reached the
+upload), not any of them.
 
 ## Symptom
 
@@ -117,14 +154,14 @@ All of these are correct in isolation:
 
 ## Plan
 
-1. Run `gpuemu/diff_fuzz_paged.py` on a rented CPU cell (numpy-only, no GPU)
-   with a batch>1 + multi-step scatter-then-read test (extend the harness if
-   it only fuzzes single calls — R1). Verdict: kernel-math PASS at batch>1 →
-   bug is integration (upload/timing/aliasing); kernel-math FAIL → fix the
-   kernel.
-2. If integration: add targeted instrumentation to the serving path (dump
-   per-request block_tables/seq_lens values + a cache-readback check) and
-   re-run a cell to localize.
-3. Apply fix → rebuild → re-run `20260624-1540-tl-paged-batch4-verify`. On
-   PASS: append DECISIONS D022, update the CLAUDE.md `RULLUR_PAGED_KV` bullet,
-   close this finding.
+1. ~~Run `gpuemu/diff_fuzz_paged.py`~~ — bypassed: the f3d3bdc device+host
+   diagnostic dump localized the bug empirically without the gpuemu harness.
+2. ~~Add targeted instrumentation~~ — done (`f3d3bdc`: device `RULLUR_PAGED_DEBUG`
+   readback in `lib.rs` + host `PAGED_HOST_DEBUG` in `step_chunked.rs` + host
+   `PAGED_UPLOAD_DEBUG` at the `set_input(2/3)` call site). The dump showed
+   `PAGED_UPLOAD_DEBUG` never fired while device `PAGED_DEBUG` fired at batch=4
+   with frozen prefill `seq_lens` → decode used `forward_decode` (no upload).
+3. **Apply fix → rebuild → re-verify.** Fix applied (`68e6e71`); snapshot
+   building (`sm_89`); re-verify cell next. On PASS 4/4: append DECISIONS D022,
+   update the CLAUDE.md `RULLUR_PAGED_KV` bullet, remove the temp diagnostics,
+   close this finding fully.
