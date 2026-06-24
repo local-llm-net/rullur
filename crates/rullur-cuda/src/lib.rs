@@ -2365,19 +2365,33 @@ impl CudaBackend {
             )));
         }
 
-        if seq_lens_shape.dims.len() != 1 || seq_lens_shape.dims[0] != batch_size {
+        // seq_lens + block_tables are baked at the decomposer's `max_batch`
+        // leading dim (the 4D paged pool concurrency) and NOT resized per step
+        // (they are rank-2-last->1 / rank-1, classified as weights and excluded
+        // from prepare_for_decode_batch's batch morph). forward() pads each
+        // per-step upload to `max_batch` rows (zeros beyond the active
+        // `batch_size`) for an exact-sized host->device copy, and the kernel
+        // grid `dim3(batch_size, num_heads)` reads only rows 0..batch_size. So
+        // the correct check is `shape[0] >= batch_size` (the buffer holds
+        // max_batch >= batch_size rows); the strict `== batch_size` only held
+        // for the batch=1 slice where max_batch == 1. `shape[0] < batch_size`
+        // also defensively catches a scheduler overflow (batch_size > max_batch
+        // — the cap `min(max_batch_size, gpu_max_batch) <= gpu_max_batch =
+        // max_batch` should prevent it). dim-1 (max_num_blocks_per_seq) stays
+        // exact — it is batch-independent.
+        if seq_lens_shape.dims.len() != 1 || seq_lens_shape.dims[0] < batch_size {
             return Err(RullurError::UnsupportedOp(format!(
-                "CUDA PagedAttentionV2 seq_lens shape mismatch: expected [{}], got {:?}",
+                "CUDA PagedAttentionV2 seq_lens shape mismatch: expected at least [{}], got {:?}",
                 batch_size, seq_lens_shape.dims
             )));
         }
 
         if block_tables_shape.dims.len() != 2
-            || block_tables_shape.dims[0] != batch_size
+            || block_tables_shape.dims[0] < batch_size
             || block_tables_shape.dims[1] != max_num_blocks_per_seq
         {
             return Err(RullurError::UnsupportedOp(format!(
-                "CUDA PagedAttentionV2 block_tables shape mismatch: expected [{}, {}], got {:?}",
+                "CUDA PagedAttentionV2 block_tables shape mismatch: expected at least [{}, {}], got {:?}",
                 batch_size, max_num_blocks_per_seq, block_tables_shape.dims
             )));
         }
