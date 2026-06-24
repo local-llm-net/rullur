@@ -113,11 +113,19 @@ pub struct PagedState {
     pub seq_lens: TensorId,
     /// Block size in tokens (16, system-wide default).
     pub block_size: usize,
-    /// Total blocks in the cache pool (`ceil(max_seq_len / block_size)` for
-    /// the batch=1 slice).
+    /// Total blocks in the cache pool. Sized for `max_batch` concurrent
+    /// requests: `max_batch * ceil(max_seq_len / block_size)` (the worst case
+    /// where every active request is at `max_seq_len`). For `max_batch=1`
+    /// (the verified batch=1 slice) this collapses to
+    /// `ceil(max_seq_len / block_size)`.
     pub num_blocks: usize,
     /// Max blocks a single sequence may use (`ceil(max_seq_len / block_size)`).
     pub max_num_blocks_per_seq: usize,
+    /// Max concurrent requests the pool + `block_tables`/`seq_lens` leading
+    /// dim are sized for. `forward()` pads per-step uploads to `max_batch`
+    /// rows (zeros beyond the active `batch`) so the host->device copy is
+    /// exact-sized; the kernel grid reads only the active `batch` rows.
+    pub max_batch: usize,
 }
 
 /// Full Llama model decomposer
@@ -128,6 +136,17 @@ pub struct LlamaModel {
     fused_qkv: bool,
     fused_mlp: bool,
     paged_kv: bool,
+    /// Max concurrent decode requests the paged-KV pool must hold (the 4D
+    /// cache pool is sized `max_batch * ceil(max_seq_len / block_size)`
+    /// blocks, and `block_tables`/`seq_lens` graph inputs are baked at
+    /// `[max_batch, max_num_blocks_per_seq]` / `[max_batch]`). Defaults to 1
+    /// (the verified batch=1 slice); the loader threads the runtime
+    /// `gpu_max_batch` (TOML `RuntimeConfig`) in via [`Self::with_max_batch`]
+    /// so the pool is sized from the SAME source the scheduler clamps to
+    /// (`min(max_batch_size, gpu_max_batch) <= gpu_max_batch <= pool`). Only
+    /// consulted when `paged_kv` is on; irrelevant otherwise (the default-OFF
+    /// path is byte-identical to HEAD).
+    max_batch: usize,
 }
 
 impl LlamaModel {
@@ -137,7 +156,9 @@ impl LlamaModel {
     /// [`fused_qkv_enabled`]); `fused_mlp` follows the `RULLUR_FUSED_MLP` env
     /// gate (see [`fused_mlp_enabled`]); `paged_kv` follows the
     /// `RULLUR_PAGED_KV` env gate (see [`paged_kv_enabled`]); `tied_weights`
-    /// follows `metadata`.
+    /// follows `metadata`. The paged-KV pool is sized for `max_batch=1`
+    /// (the verified batch=1 slice); use [`Self::with_max_batch`] to size it
+    /// for concurrent decode (`gpu_max_batch > 1`).
     pub fn new(metadata: ModelMetadata) -> Self {
         let tied = metadata.tie_word_embeddings;
         Self::construct(
@@ -146,6 +167,7 @@ impl LlamaModel {
             fused_qkv_enabled(),
             fused_mlp_enabled(),
             paged_kv_enabled(),
+            1,
         )
     }
 
@@ -157,6 +179,7 @@ impl LlamaModel {
             fused_qkv_enabled(),
             fused_mlp_enabled(),
             paged_kv_enabled(),
+            1,
         )
     }
 
@@ -164,7 +187,7 @@ impl LlamaModel {
     /// mutating the process-global `RULLUR_FUSED_QKV` env var from tests).
     pub fn with_fused_qkv(metadata: ModelMetadata, fused_qkv: bool) -> Self {
         let tied = metadata.tie_word_embeddings;
-        Self::construct(metadata, tied, fused_qkv, fused_mlp_enabled(), paged_kv_enabled())
+        Self::construct(metadata, tied, fused_qkv, fused_mlp_enabled(), paged_kv_enabled(), 1)
     }
 
     /// Create with an explicit `fused_mlp` override (test-friendly — avoids
@@ -172,23 +195,64 @@ impl LlamaModel {
     /// `fused_qkv` follows the `RULLUR_FUSED_QKV` env gate.
     pub fn with_fused_mlp(metadata: ModelMetadata, fused_mlp: bool) -> Self {
         let tied = metadata.tie_word_embeddings;
-        Self::construct(metadata, tied, fused_qkv_enabled(), fused_mlp, paged_kv_enabled())
+        Self::construct(metadata, tied, fused_qkv_enabled(), fused_mlp, paged_kv_enabled(), 1)
     }
 
     /// Create with explicit `fused_qkv` AND `fused_mlp` overrides (test-friendly
     /// — drives all four flag combinations without touching process env).
     pub fn with_fuses(metadata: ModelMetadata, fused_qkv: bool, fused_mlp: bool) -> Self {
         let tied = metadata.tie_word_embeddings;
-        Self::construct(metadata, tied, fused_qkv, fused_mlp, paged_kv_enabled())
+        Self::construct(metadata, tied, fused_qkv, fused_mlp, paged_kv_enabled(), 1)
     }
 
     /// Create with an explicit `paged_kv` override (test-friendly — avoids
     /// mutating the process-global `RULLUR_PAGED_KV` env var from tests). The
     /// fuse flags follow their env gates. `paged_kv=true` emits
     /// `PagedAttentionV2` per layer + allocates the 4D paged state tensors.
+    /// The paged pool is sized for `max_batch=1`; use [`Self::with_max_batch`]
+    /// for concurrent decode.
     pub fn with_paged_kv(metadata: ModelMetadata, paged_kv: bool) -> Self {
         let tied = metadata.tie_word_embeddings;
-        Self::construct(metadata, tied, fused_qkv_enabled(), fused_mlp_enabled(), paged_kv)
+        Self::construct(metadata, tied, fused_qkv_enabled(), fused_mlp_enabled(), paged_kv, 1)
+    }
+
+    /// Create with an explicit `max_batch` (the paged-KV pool concurrency).
+    ///
+    /// The fuse + paged flags follow their env gates. `max_batch` sizes the
+    /// 4D paged-KV pool (`max_batch * ceil(max_seq_len / block_size)` blocks)
+    /// and the `block_tables`/`seq_lens` graph-input leading dim. The loader
+    /// passes the runtime `gpu_max_batch` here so the pool is sized from the
+    /// same source the scheduler clamps to. Only consulted when
+    /// `RULLUR_PAGED_KV=1`; irrelevant (and harmless) otherwise.
+    pub fn with_max_batch(metadata: ModelMetadata, max_batch: usize) -> Self {
+        let tied = metadata.tie_word_embeddings;
+        Self::construct(
+            metadata,
+            tied,
+            fused_qkv_enabled(),
+            fused_mlp_enabled(),
+            paged_kv_enabled(),
+            max_batch.max(1),
+        )
+    }
+
+    /// Create with explicit `paged_kv` AND `max_batch` overrides (test-friendly
+    /// — drives the paged-on + concurrent-decode configuration without
+    /// mutating process env). The fuse flags follow their env gates.
+    pub fn with_paged_kv_and_max_batch(
+        metadata: ModelMetadata,
+        paged_kv: bool,
+        max_batch: usize,
+    ) -> Self {
+        let tied = metadata.tie_word_embeddings;
+        Self::construct(
+            metadata,
+            tied,
+            fused_qkv_enabled(),
+            fused_mlp_enabled(),
+            paged_kv,
+            max_batch.max(1),
+        )
     }
 
     fn construct(
@@ -197,6 +261,7 @@ impl LlamaModel {
         fused_qkv: bool,
         fused_mlp: bool,
         paged_kv: bool,
+        max_batch: usize,
     ) -> Self {
         let decomposer = LlamaDecomposer::new(metadata.clone());
         Self {
@@ -206,6 +271,7 @@ impl LlamaModel {
             fused_qkv,
             fused_mlp,
             paged_kv,
+            max_batch: max_batch.max(1),
         }
     }
 
@@ -400,11 +466,15 @@ impl LlamaModel {
         };
 
         // Paged-KV state tensors (graph inputs, NOT weights). Sized from
-        // metadata for the batch=1 slice: num_blocks = max_num_blocks_per_seq
-        // = ceil(max_seq_len / block_size), block_size = 16 (system default).
-        // `get_weight_tensor_ids` excludes these; they are registered as graph
-        // inputs via `paged_state_inputs` and allocated as persistent device
-        // buffers by the executor.
+        // metadata + `self.max_batch`: `num_blocks = max_batch *
+        // ceil(max_seq_len / block_size)` (pool for `max_batch` concurrent
+        // requests), `max_num_blocks_per_seq = ceil(max_seq_len / block_size)`
+        // (per-seq cap, batch-independent), `block_tables = [max_batch,
+        // max_num_blocks_per_seq]`, `seq_lens = [max_batch]`, block_size = 16
+        // (system default). `get_weight_tensor_ids` excludes these; they are
+        // registered as graph inputs via `paged_state_inputs` and allocated as
+        // persistent device buffers by the executor. For `max_batch=1` (the
+        // default / verified slice) the shapes collapse to the batch=1 forms.
         let paged_state = if self.paged_kv {
             Some(self.allocate_paged_state(builder))
         } else {
@@ -425,16 +495,22 @@ impl LlamaModel {
 
     /// Allocate the 4D paged-KV state tensors (graph inputs, not weights).
     ///
-    /// `batch = 1` (first slice), `block_size = 16`, `num_blocks =
-    /// max_num_blocks_per_seq = ceil(max_seq_len / 16)`. The 4D K/V cache
-    /// shape is `[num_layers, num_blocks, block_size, num_kv_heads*head_dim]`.
+    /// `block_size = 16`, `max_num_blocks_per_seq = ceil(max_seq_len / 16)`
+    /// (per-sequence cap, batch-independent), `num_blocks = max_batch *
+    /// max_num_blocks_per_seq` (pool for `max_batch` concurrent requests —
+    /// worst case: every active request at `max_seq_len`). The 4D K/V cache
+    /// shape is `[num_layers, num_blocks, block_size, num_kv_heads*head_dim]`;
+    /// `block_tables` is `[max_batch, max_num_blocks_per_seq]` U32 and
+    /// `seq_lens` is `[max_batch]` U32. `forward()` pads per-step uploads to
+    /// `max_batch` rows (zeros beyond the active `batch`) for an exact-sized
+    /// host->device copy; the kernel grid reads only the active `batch` rows.
+    /// For `max_batch=1` (default) the shapes collapse to the batch=1 forms.
     fn allocate_paged_state(&self, builder: &mut GraphBuilder) -> PagedState {
         let block_size = 16usize;
         let head_dim = self.metadata.hidden_size / self.metadata.num_heads;
         let kv_hidden = self.metadata.num_kv_heads * head_dim;
-        let num_blocks = self.metadata.max_seq_len.div_ceil(block_size);
-        let max_num_blocks_per_seq = num_blocks;
-        let batch = 1usize;
+        let max_num_blocks_per_seq = self.metadata.max_seq_len.div_ceil(block_size);
+        let num_blocks = self.max_batch * max_num_blocks_per_seq;
 
         let kv_cache_shape = TensorShape::new(
             vec![
@@ -446,8 +522,8 @@ impl LlamaModel {
             DataType::F32,
         );
         let block_tables_shape =
-            TensorShape::new(vec![batch, max_num_blocks_per_seq], DataType::U32);
-        let seq_lens_shape = TensorShape::new(vec![batch], DataType::U32);
+            TensorShape::new(vec![self.max_batch, max_num_blocks_per_seq], DataType::U32);
+        let seq_lens_shape = TensorShape::new(vec![self.max_batch], DataType::U32);
 
         PagedState {
             k_cache_4d: builder.alloc_tensor(kv_cache_shape.clone()),
@@ -457,6 +533,7 @@ impl LlamaModel {
             block_size,
             num_blocks,
             max_num_blocks_per_seq,
+            max_batch: self.max_batch,
         }
     }
 
@@ -1091,5 +1168,79 @@ mod tests {
             })
             .collect();
         assert_eq!(layer_idxs, vec![0, 1], "layer_idx increments per layer");
+    }
+
+    /// `max_batch > 1` must size the 4D paged pool + the `block_tables`/
+    /// `seq_lens` leading dim for `max_batch` concurrent decode requests,
+    /// while `max_num_blocks_per_seq` (the per-seq cap) stays
+    /// batch-independent. Fixture: GQA hidden=64, num_layers=2, num_heads=4,
+    /// num_kv_heads=2, max_seq_len=128 → head_dim=16, kv_hidden=32,
+    /// max_num_blocks_per_seq=8; with `max_batch=4` the pool `num_blocks=32`,
+    /// 4D cache `[2, 32, 16, 32]`, `block_tables=[4, 8]`, `seq_lens=[4]`.
+    /// This is the decomposer half of paged batch>1 decode (the kernel +
+    /// `forward()` halves are GPU-verified).
+    #[test]
+    fn test_paged_max_batch_sizes_pool() {
+        let metadata = gqa_metadata(false);
+        let max_batch = 4usize;
+        let model =
+            LlamaModel::with_paged_kv_and_max_batch(metadata.clone(), true, max_batch);
+        let mut builder = GraphBuilder::new();
+        let weights = model.allocate_weights(&mut builder);
+        assert!(model.paged_kv());
+
+        let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
+        let input_token = builder.alloc_tensor(input_shape.clone());
+        let position_ids = builder.alloc_tensor(input_shape);
+        let _ = model
+            .decompose_model(&mut builder, input_token, position_ids, &weights, 1, 1)
+            .unwrap();
+        let graph = builder.build().unwrap();
+
+        let head_dim = metadata.hidden_size / metadata.num_heads;
+        let kv_hidden = metadata.num_kv_heads * head_dim;
+        let max_num_blocks_per_seq = (metadata.max_seq_len + 16 - 1) / 16; // 8
+        let num_blocks = max_batch * max_num_blocks_per_seq; // 32
+
+        // Pool sized for max_batch concurrent requests; per-seq cap unchanged.
+        let ps = weights.paged_state.as_ref().expect("paged_state allocated");
+        assert_eq!(ps.max_batch, max_batch);
+        assert_eq!(ps.max_num_blocks_per_seq, max_num_blocks_per_seq);
+        assert_eq!(ps.num_blocks, num_blocks);
+
+        let k_shape = graph.tensor_shapes.get(&ps.k_cache_4d).unwrap();
+        assert_eq!(
+            k_shape.dims,
+            vec![metadata.num_layers, num_blocks, 16, kv_hidden],
+            "4D pool grows with max_batch"
+        );
+        let bt_shape = graph.tensor_shapes.get(&ps.block_tables).unwrap();
+        assert_eq!(
+            bt_shape.dims,
+            vec![max_batch, max_num_blocks_per_seq],
+            "block_tables leading dim = max_batch"
+        );
+        let sl_shape = graph.tensor_shapes.get(&ps.seq_lens).unwrap();
+        assert_eq!(sl_shape.dims, vec![max_batch], "seq_lens leading dim = max_batch");
+
+        // The op carries the pool `num_blocks` (for layer_offset) + the
+        // per-seq `max_num_blocks_per_seq` (for block_tables stride).
+        let paged_op = graph
+            .ops
+            .iter()
+            .map(|op| &op.op_type)
+            .find(|op| matches!(op, MicroOpType::PagedAttentionV2 { .. }))
+            .expect("a PagedAttentionV2 op");
+        match paged_op {
+            MicroOpType::PagedAttentionV2 {
+                num_blocks: nb,
+                max_num_blocks_per_seq: mnbps,
+                ..
+            } => {
+                assert_eq!(*nb, num_blocks, "op num_blocks = pool");
+                assert_eq!(*mnbps, max_num_blocks_per_seq, "op max_num_blocks_per_seq = per-seq cap");
+            }
+            _ => unreachable!(),
+        }
     }
 }

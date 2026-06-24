@@ -692,18 +692,27 @@ impl ServableModel for SessionBackedModel {
         // Paged-KV path: upload block_tables (graph input 2) + seq_lens
         // (graph input 3). `block_tables: &[Vec<usize>]` is the host-side
         // per-request block table from `BlockAllocator::get_block_table`; we
-        // flatten to `[batch, max_num_blocks_per_seq]` u32 (padding short
-        // tables with 0). `seq_lens` is the POST-step total (vLLM-style) —
-        // `total_seq_len` above is exactly that for both prefill (=seq_len)
-        // and decode (=seq_lens.first()). `k_cache_4d`/`v_cache_4d` at inputs
-        // 4/5 are NOT set here — `allocate_buffers` allocates them once and
-        // the scatter kernel writes K/V in place.
+        // flatten to `[max_batch, max_num_blocks_per_seq]` u32 (padding short
+        // tables with 0, and zero-padding rows `batch..max_batch` so the
+        // host->device copy is EXACT-sized — the backend rejects size-
+        // mismatched copies with `Host copy size mismatch`). `seq_lens` is the
+        // POST-step total per request (vLLM-style): `seq_lens[b]` is request
+        // b's running total (NOT the request-0 broadcast the batch=1 slice
+        // used). The kernel grid is `dim3(batch_size=actual batch, num_heads)`,
+        // so it indexes only rows `0..batch` — the zero padding rows are
+        // never read. `k_cache_4d`/`v_cache_4d` at inputs 4/5 are NOT set here
+        // — `allocate_buffers` allocates them once and the scatter kernel
+        // writes K/V in place.
         if self.paged_kv {
             let graph = self.session.graph();
-            let max_num_blocks_per_seq = graph
+            let (max_batch, max_num_blocks_per_seq) = graph
                 .tensor_shapes
                 .get(&self.session.input_ids()[2])
-                .and_then(|s| s.dims.get(1).copied())
+                .and_then(|s| {
+                    let mb = s.dims.first().copied()?;
+                    let mnbps = s.dims.get(1).copied()?;
+                    Some((mb, mnbps))
+                })
                 .ok_or_else(|| {
                     rullur_core::RullurError::Backend(
                         "Paged path: block_tables graph input missing shape".to_string(),
@@ -711,26 +720,38 @@ impl ServableModel for SessionBackedModel {
                 })?;
             let batch = input_ids.shape()[0];
 
-            // Flatten [batch, max_num_blocks_per_seq] u32, padding short
-            // per-request tables with 0. Block ids are small positives → u32
-            // is bit-identical to the i32 the kernel reads.
-            let mut bt_flat = Vec::<u32>::with_capacity(batch * max_num_blocks_per_seq);
+            // Flatten [max_batch, max_num_blocks_per_seq] u32. Active rows
+            // 0..batch carry the per-request block tables (short tables
+            // padded with 0 up to max_num_blocks_per_seq); rows batch..max_batch
+            // are zero padding for the exact-sized copy. Block ids are small
+            // positives → u32 is bit-identical to the i32 the kernel reads.
+            let mut bt_flat = Vec::<u32>::with_capacity(max_batch * max_num_blocks_per_seq);
             for b in 0..batch {
                 let table = block_tables.get(b).map(|v| v.as_slice()).unwrap_or(&[]);
                 for slot in 0..max_num_blocks_per_seq {
                     bt_flat.push(table.get(slot).copied().map(|id| id as u32).unwrap_or(0));
                 }
             }
+            bt_flat.resize(max_batch * max_num_blocks_per_seq, 0);
             let bt_bytes: Vec<u8> = bt_flat.iter().flat_map(|&id| id.to_le_bytes()).collect();
             self.session.set_input(2, &bt_bytes).map_err(|e| {
                 rullur_core::RullurError::Backend(format!("Failed to set block_tables: {}", e))
             })?;
 
-            // seq_lens: post-step total per request. For the batch=1 slice
-            // every request advances by the same `seq_len` tokens this step,
-            // so each entry is `total_seq_len` (prefill=prompt_len,
-            // decode=running total). Decode already counts the new token.
-            let sl_flat: Vec<u32> = (0..batch).map(|_| total_seq_len as u32).collect();
+            // seq_lens: POST-step total per request (vLLM-style). For decode
+            // each request has its own running total in `seq_lens[b]`; for
+            // prefill (batch=1) `seq_lens[0] == total_seq_len == prompt_len`.
+            // Pad to `max_batch` rows with 0 for the exact-sized copy; the
+            // kernel reads only `seq_lens[0..batch]`. This replaces the
+            // batch=1 broadcast of request-0's `total_seq_len` to every row,
+            // which was wrong for a variable-length decode batch (each request
+            // has a distinct running total).
+            let mut sl_flat = Vec::<u32>::with_capacity(max_batch);
+            for b in 0..batch {
+                let s = seq_lens.get(b).copied().unwrap_or(total_seq_len);
+                sl_flat.push(s as u32);
+            }
+            sl_flat.resize(max_batch, 0);
             let sl_bytes: Vec<u8> = sl_flat.iter().flat_map(|&v| v.to_le_bytes()).collect();
             self.session.set_input(3, &sl_bytes).map_err(|e| {
                 rullur_core::RullurError::Backend(format!("Failed to set seq_lens: {}", e))

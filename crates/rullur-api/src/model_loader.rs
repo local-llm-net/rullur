@@ -920,7 +920,16 @@ impl ModelLoader {
         }
 
         let mut builder = GraphBuilder::new();
-        let llama_model = LlamaModel::new(metadata.clone());
+        // Thread the runtime `gpu_max_batch` (TOML `RuntimeConfig`) into the
+        // decomposer so the 4D paged-KV pool is sized from the SAME source the
+        // scheduler clamps to (`min(max_batch_size, gpu_max_batch) <=
+        // gpu_max_batch <= pool`). Only consulted when `RULLUR_PAGED_KV=1`;
+        // for the default-OFF path `allocate_paged_state` is never called, so
+        // `max_batch` is irrelevant and the graph is byte-identical to HEAD.
+        let llama_model = LlamaModel::with_max_batch(
+            metadata.clone(),
+            self.config.runtime.gpu_max_batch.max(1),
+        );
 
         // Allocate weight tensors
         let weight_ids = llama_model.allocate_weights(&mut builder);
