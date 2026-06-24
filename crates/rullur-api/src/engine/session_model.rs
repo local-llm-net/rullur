@@ -596,6 +596,111 @@ impl SessionBackedModel {
     pub fn current_adapter(&self) -> Option<String> {
         self.current_adapter.lock().unwrap().clone()
     }
+
+    /// Upload the paged-KV per-step state to the device: `block_tables` (graph
+    /// input 2) and `seq_lens` (graph input 3). Called from BOTH `forward` and
+    /// `forward_decode` so the paged path is correct regardless of which decode
+    /// entry the serving loop routes through. `use_cuda_graphs = is_cuda()`
+    /// (construction.rs) is unconditionally true on the CUDA build, so decode
+    /// runs through `forward_decode`; without an upload there, the
+    /// `PagedAttentionV2` op read stale `block_tables`/`seq_lens` (frozen at
+    /// the last prefill upload) → garbage attention → stuck loop at batch>1
+    /// (docs/findings/PAGED_BATCH_DECODE_CONTAMINATION.md). No-op when the
+    /// paged path is disabled (`self.paged_kv == false`).
+    fn upload_paged_state(
+        &self,
+        batch: usize,
+        block_tables: &[Vec<usize>],
+        seq_lens: &[usize],
+        total_seq_len: usize,
+    ) -> rullur_core::Result<()> {
+        if !self.paged_kv {
+            return Ok(());
+        }
+        let graph = self.session.graph();
+        let (max_batch, max_num_blocks_per_seq) = graph
+            .tensor_shapes
+            .get(&self.session.input_ids()[2])
+            .and_then(|s| {
+                let mb = s.dims.first().copied()?;
+                let mnbps = s.dims.get(1).copied()?;
+                Some((mb, mnbps))
+            })
+            .ok_or_else(|| {
+                rullur_core::RullurError::Backend(
+                    "Paged path: block_tables graph input missing shape".to_string(),
+                )
+            })?;
+
+        // Flatten [max_batch, max_num_blocks_per_seq] u32. Active rows
+        // 0..batch carry the per-request block tables (short tables padded
+        // with 0 up to max_num_blocks_per_seq); rows batch..max_batch are
+        // zero padding for the exact-sized host->device copy (the backend
+        // rejects size-mismatched copies). Block ids are small positives →
+        // u32 is bit-identical to the i32 the kernel reads.
+        let mut bt_flat = Vec::<u32>::with_capacity(max_batch * max_num_blocks_per_seq);
+        for b in 0..batch {
+            let table = block_tables.get(b).map(|v| v.as_slice()).unwrap_or(&[]);
+            for slot in 0..max_num_blocks_per_seq {
+                bt_flat.push(table.get(slot).copied().map(|id| id as u32).unwrap_or(0));
+            }
+        }
+        bt_flat.resize(max_batch * max_num_blocks_per_seq, 0);
+        let bt_bytes: Vec<u8> = bt_flat.iter().flat_map(|&id| id.to_le_bytes()).collect();
+        self.session.set_input(2, &bt_bytes).map_err(|e| {
+            rullur_core::RullurError::Backend(format!("Failed to set block_tables: {}", e))
+        })?;
+
+        // seq_lens: POST-step total per request (vLLM-style). For decode each
+        // request has its own running total in `seq_lens[b]`; for prefill
+        // (batch=1) `seq_lens[0] == total_seq_len == prompt_len`. Pad to
+        // `max_batch` rows with 0 for the exact-sized copy; the kernel reads
+        // only `seq_lens[0..batch]`.
+        let mut sl_flat = Vec::<u32>::with_capacity(max_batch);
+        for b in 0..batch {
+            let s = seq_lens.get(b).copied().unwrap_or(total_seq_len);
+            sl_flat.push(s as u32);
+        }
+        sl_flat.resize(max_batch, 0);
+        let sl_bytes: Vec<u8> = sl_flat.iter().flat_map(|&v| v.to_le_bytes()).collect();
+        self.session.set_input(3, &sl_bytes).map_err(|e| {
+            rullur_core::RullurError::Backend(format!("Failed to set seq_lens: {}", e))
+        })?;
+
+        // --- TEMP diagnostic (PAGED_BATCH_DECODE_CONTAMINATION): log, at the
+        // set_input(2/3) call site, the TensorIds + exact bytes uploaded for
+        // the first 5 batch>1 steps. Paired with the device-side
+        // RULLUR_PAGED_DEBUG readback in lib.rs. REMOVE after the fix is verified.
+        if batch > 1
+            && std::env::var("RULLUR_PAGED_DEBUG")
+                .ok()
+                .as_deref()
+                .map(|v| v == "1")
+                .unwrap_or(false)
+        {
+            static UP_DUMPED: std::sync::atomic::AtomicUsize =
+                std::sync::atomic::AtomicUsize::new(0);
+            let un = UP_DUMPED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if un < 5 {
+                let in_ids = self.session.input_ids();
+                let bt_first8: Vec<u32> = bt_flat.iter().take(8).copied().collect();
+                eprintln!(
+                    "[PAGED_UPLOAD_DEBUG] #{} batch={} max_batch={} set_input(2) tensor={:?} bt_bytes.len={} bt_flat first8={:?} | set_input(3) tensor={:?} sl_bytes.len={} sl_flat={:?}",
+                    un,
+                    batch,
+                    max_batch,
+                    in_ids.get(2).copied(),
+                    bt_bytes.len(),
+                    bt_first8,
+                    in_ids.get(3).copied(),
+                    sl_bytes.len(),
+                    sl_flat,
+                );
+            }
+        }
+        drop(graph);
+        Ok(())
+    }
 }
 
 impl ServableModel for SessionBackedModel {
@@ -689,110 +794,16 @@ impl ServableModel for SessionBackedModel {
             })?;
         }
 
-        // Paged-KV path: upload block_tables (graph input 2) + seq_lens
-        // (graph input 3). `block_tables: &[Vec<usize>]` is the host-side
-        // per-request block table from `BlockAllocator::get_block_table`; we
-        // flatten to `[max_batch, max_num_blocks_per_seq]` u32 (padding short
-        // tables with 0, and zero-padding rows `batch..max_batch` so the
-        // host->device copy is EXACT-sized — the backend rejects size-
-        // mismatched copies with `Host copy size mismatch`). `seq_lens` is the
-        // POST-step total per request (vLLM-style): `seq_lens[b]` is request
-        // b's running total (NOT the request-0 broadcast the batch=1 slice
-        // used). The kernel grid is `dim3(batch_size=actual batch, num_heads)`,
-        // so it indexes only rows `0..batch` — the zero padding rows are
-        // never read. `k_cache_4d`/`v_cache_4d` at inputs 4/5 are NOT set here
-        // — `allocate_buffers` allocates them once and the scatter kernel
-        // writes K/V in place.
-        if self.paged_kv {
-            let graph = self.session.graph();
-            let (max_batch, max_num_blocks_per_seq) = graph
-                .tensor_shapes
-                .get(&self.session.input_ids()[2])
-                .and_then(|s| {
-                    let mb = s.dims.first().copied()?;
-                    let mnbps = s.dims.get(1).copied()?;
-                    Some((mb, mnbps))
-                })
-                .ok_or_else(|| {
-                    rullur_core::RullurError::Backend(
-                        "Paged path: block_tables graph input missing shape".to_string(),
-                    )
-                })?;
-            let batch = input_ids.shape()[0];
-
-            // Flatten [max_batch, max_num_blocks_per_seq] u32. Active rows
-            // 0..batch carry the per-request block tables (short tables
-            // padded with 0 up to max_num_blocks_per_seq); rows batch..max_batch
-            // are zero padding for the exact-sized copy. Block ids are small
-            // positives → u32 is bit-identical to the i32 the kernel reads.
-            let mut bt_flat = Vec::<u32>::with_capacity(max_batch * max_num_blocks_per_seq);
-            for b in 0..batch {
-                let table = block_tables.get(b).map(|v| v.as_slice()).unwrap_or(&[]);
-                for slot in 0..max_num_blocks_per_seq {
-                    bt_flat.push(table.get(slot).copied().map(|id| id as u32).unwrap_or(0));
-                }
-            }
-            bt_flat.resize(max_batch * max_num_blocks_per_seq, 0);
-            let bt_bytes: Vec<u8> = bt_flat.iter().flat_map(|&id| id.to_le_bytes()).collect();
-            self.session.set_input(2, &bt_bytes).map_err(|e| {
-                rullur_core::RullurError::Backend(format!("Failed to set block_tables: {}", e))
-            })?;
-
-            // seq_lens: POST-step total per request (vLLM-style). For decode
-            // each request has its own running total in `seq_lens[b]`; for
-            // prefill (batch=1) `seq_lens[0] == total_seq_len == prompt_len`.
-            // Pad to `max_batch` rows with 0 for the exact-sized copy; the
-            // kernel reads only `seq_lens[0..batch]`. This replaces the
-            // batch=1 broadcast of request-0's `total_seq_len` to every row,
-            // which was wrong for a variable-length decode batch (each request
-            // has a distinct running total).
-            let mut sl_flat = Vec::<u32>::with_capacity(max_batch);
-            for b in 0..batch {
-                let s = seq_lens.get(b).copied().unwrap_or(total_seq_len);
-                sl_flat.push(s as u32);
-            }
-            sl_flat.resize(max_batch, 0);
-            let sl_bytes: Vec<u8> = sl_flat.iter().flat_map(|&v| v.to_le_bytes()).collect();
-            self.session.set_input(3, &sl_bytes).map_err(|e| {
-                rullur_core::RullurError::Backend(format!("Failed to set seq_lens: {}", e))
-            })?;
-
-            // --- TEMP diagnostic (PAGED_BATCH_DECODE_CONTAMINATION): log, at the
-            // set_input(2/3) call site, the TensorIds + exact bytes uploaded for
-            // the first 5 batch>1 decode steps. Paired with the device-side
-            // RULLUR_PAGED_DEBUG readback in lib.rs, this distinguishes "upload
-            // never runs / wrote nothing" from "upload ran + wrote [14,17,20,19]
-            // but the op reads a different (stale) buffer". REMOVE after the fix.
-            if batch > 1
-                && std::env::var("RULLUR_PAGED_DEBUG")
-                    .ok()
-                    .as_deref()
-                    .map(|v| v == "1")
-                    .unwrap_or(false)
-            {
-                static UP_DUMPED: std::sync::atomic::AtomicUsize =
-                    std::sync::atomic::AtomicUsize::new(0);
-                let un = UP_DUMPED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                if un < 5 {
-                    let in_ids = self.session.input_ids();
-                    let bt_first8: Vec<u32> =
-                        bt_flat.iter().take(8).copied().collect();
-                    eprintln!(
-                        "[PAGED_UPLOAD_DEBUG] #{} batch={} max_batch={} set_input(2) tensor={:?} bt_bytes.len={} bt_flat first8={:?} | set_input(3) tensor={:?} sl_bytes.len={} sl_flat={:?}",
-                        un,
-                        batch,
-                        max_batch,
-                        in_ids.get(2).copied(),
-                        bt_bytes.len(),
-                        bt_first8,
-                        in_ids.get(3).copied(),
-                        sl_bytes.len(),
-                        sl_flat,
-                    );
-                }
-            }
-            drop(graph);
-        }
+        // Paged-KV path: upload block_tables (graph input 2) + seq_lens (graph
+        // input 3) for the current step. Shared with `forward_decode` via
+        // `upload_paged_state` so the paged op never reads stale per-step state
+        // regardless of which decode entry the serving loop routes through.
+        self.upload_paged_state(
+            input_ids.shape()[0],
+            block_tables,
+            seq_lens,
+            total_seq_len,
+        )?;
 
         if is_prefill {
             // ===== BATCHED PREFILL: Process all prompt tokens =====
@@ -928,7 +939,7 @@ impl ServableModel for SessionBackedModel {
         input_ids: &Array2<u32>,
         positions: &Array2<u32>,
         _kv_cache: &PagedKVCache,
-        _block_tables: &[Vec<usize>],
+        block_tables: &[Vec<usize>],
         seq_lens: &[usize],
         request_ids: &[rullur_executor::paged_attention::block_manager::RequestId],
     ) -> rullur_core::Result<Array2<f32>> {
@@ -980,6 +991,16 @@ impl ServableModel for SessionBackedModel {
                 rullur_core::RullurError::Backend(format!("Failed to set positions: {}", e))
             })?;
         }
+
+        // Paged-KV path: upload block_tables (graph input 2) + seq_lens (graph
+        // input 3) for this decode step. THIS IS THE FIX for
+        // PAGED_BATCH_DECODE_CONTAMINATION: `forward_decode` is the decode entry
+        // the CUDA build always routes through (`use_cuda_graphs = is_cuda()`),
+        // and it previously lacked this upload, so the paged op read stale
+        // `block_tables`/`seq_lens` frozen at the last prefill upload → garbage
+        // attention → stuck loop at batch>1. Shared with `forward` via
+        // `upload_paged_state`. No-op when the paged path is disabled.
+        self.upload_paged_state(batch_size, block_tables, seq_lens, total_seq_len)?;
 
         // Decode: GPU KV cache handled automatically by CudaBackend.
         // D011 step 3 (MEDIUM): stage per-request decode state so the CUDA
