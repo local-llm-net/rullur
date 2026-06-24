@@ -256,6 +256,31 @@ def poll_marker(marker_remote: str, timeout_min: int) -> str | None:
     return None
 
 
+def _probe_egress(remote: str, timeout_min: int) -> bool:
+    """Poll for the onstart's early `egress_probe.txt` marker. Returns True if
+    the host can egress to B2 (marker landed within timeout). Used to detect
+    bad-egress vast.ai hosts in ~5 min instead of waiting a full poll-min for
+    a result marker that will never come."""
+    import urllib.request, urllib.error
+    deadline = time.time() + timeout_min * 60
+    # egress_probe.txt is uploaded to the SAME bucket the builder uses; parse
+    # the b2:<bucket>/<key> remote into a b2_helper get call (pure-python).
+    key = remote.split("b2:", 1)[1].split("/", 1)[1]  # drop "b2:<bucket>/"
+    while time.time() < deadline:
+        try:
+            helper = HERE / "b2_helper.py"
+            rc = subprocess.run(
+                ["python3", str(helper), "get", key, "/tmp/egress_probe_check.txt"],
+                capture_output=True, text=True, timeout=60,
+            )
+            if rc.returncode == 0 and Path("/tmp/egress_probe_check.txt").exists():
+                return True
+        except subprocess.TimeoutExpired:
+            pass
+        time.sleep(20)
+    return False
+
+
 def append_ledger(iid: int, cost: float, reason: str, run_id: str) -> None:
     rec = {
         "ts": dt.datetime.now(dt.timezone.utc).isoformat(),
@@ -335,6 +360,20 @@ if [ -z "${{B2_APPLICATION_KEY_ID:-}}" ] || [ -z "${{B2_APPLICATION_KEY:-}}" ] |
   echo "FATAL: B2 creds missing in cell env — cannot upload artifacts. Aborting."
   exit 2
 fi
+
+# --- B2 egress probe (loud + early). Some vast.ai hosts (two RTX 3060s:
+#     offer 30784974 + 30784976) could not egress to B2 — b2_helper PUT failed
+#     silently from t=0 (the log-sync `|| true` swallowed it), so the build ran
+#     BLIND for 50+ min with zero onstart.log / marker / binary ever landing.
+#     Probe PUT a 1-byte marker now; if it fails, abort fast (~1 min in) so the
+#     driver can destroy + relaunch on a healthy host instead of waiting a full
+#     poll-min for a marker that will never come. ---
+echo "egress-probe" > /tmp/egress_probe.txt
+if ! python3 /usr/local/bin/b2_helper.py put /tmp/egress_probe.txt "builder/{run_id}/egress_probe.txt" 2>>/var/log/b2helper_egress.err; then
+  echo "FATAL: B2 egress probe FAILED — this host cannot upload to B2 (bad-egress host; see offer skip-list). Aborting before apt+rustup. err:"; cat /var/log/b2helper_egress.err 2>/dev/null || true
+  exit 3
+fi
+echo "egress probe OK — host can reach B2"
 
 # --- log-sync via pure-python (every 30s; survives rclone being broken) ---
 (
@@ -416,6 +455,23 @@ echo "marker uploaded to builder/{run_id}/result.txt"
 
     start_ts = time.time()
     try:
+        # --- B2 egress pre-check: a healthy host uploads `egress_probe.txt`
+        # within ~1 min of onstart start (the onstart probes PUT right after
+        # b2_helper install + cred check, BEFORE the 50-min apt+rustup+compile).
+        # Two RTX 3060 hosts (offers 30784974, 30784976) could not egress to B2
+        # at all — their builds ran BLIND for 50+ min (zero log/marker/binary).
+        # Poll the egress probe with a short timeout; if it never lands, the
+        # host is bad-egress — destroy + bail fast (exit 2) so the driver can
+        # relaunch skipping this offer, instead of waiting a full poll-min. ---
+        egress_remote = f"b2:{BUCKET}/builder/{run_id}/egress_probe.txt"
+        if not _probe_egress(egress_remote, timeout_min=5):
+            _log("egress_probe_failed", offer_id=offer["id"], gpu=offer.get("gpu_name"))
+            print(f"[builder] B2 egress probe FAILED on offer {offer['id']} "
+                  f"({offer.get('gpu_name')}) — bad-egress host. Destroying + bailing "
+                  f"(skip offer {offer['id']} on relaunch).", file=sys.stderr)
+            return 2
+        _log("egress_probe_ok", offer_id=offer["id"])
+
         result = poll_marker(marker_remote, args.poll_min)
         if result is None:
             _log("poll_timeout", minutes=args.poll_min)
