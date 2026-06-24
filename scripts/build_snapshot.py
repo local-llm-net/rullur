@@ -286,6 +286,11 @@ def main() -> int:
                     help="comma-separated offer IDs to exclude (e.g. a host that wedges in image-pull)")
     ap.add_argument("--offer-rank", type=int, default=0,
                     help="N-th cheapest offer after skipping (0=cheapest)")
+    ap.add_argument("--cuda-arch", default="",
+                    help="override CUDA_ARCH for snapshot_builder.sh phase 1 (e.g. 'sm_89' "
+                         "for a 4090-only verify build — compiles ~4x faster than the default "
+                         "'sm_80;sm_86;sm_89;sm_90', so a wedged host is detectable in minutes "
+                         "not 120. Default empty = snapshot_builder.sh's 4-arch default)")
     args = ap.parse_args()
 
     _check_env()
@@ -299,6 +304,11 @@ def main() -> int:
     label = f"rullur-builder:{ts}"
     marker_key = f"builder/{run_id}/result.txt"
     marker_remote = f"b2:{BUCKET}/{marker_key}"
+
+    # Inject a CUDA_ARCH override into the onstart env when --cuda-arch is set.
+    # Empty -> snapshot_builder.sh keeps its 4-arch default.
+    cuda_arch_export = (f'export CUDA_ARCH="{args.cuda_arch}"\n'
+                        if args.cuda_arch.strip() else '')
 
     onstart = f"""#!/usr/bin/env bash
 set -Eeuo pipefail
@@ -364,7 +374,7 @@ cd /root/rullur
 export MODELS_FILTER="{args.models}"
 export ENGINES_FILTER="{args.engines}"
 export HF_TOKEN="${{HF_TOKEN:-}}"
-chmod +x scripts/snapshot_builder.sh
+{cuda_arch_export}chmod +x scripts/snapshot_builder.sh
 set +e
 bash scripts/snapshot_builder.sh {args.phases}
 RC=$?
