@@ -319,7 +319,26 @@ impl InferenceEngine {
             max_batch_size: max_batch_size.max(1).min(gpu_max_batch_eff),
             max_tokens_per_batch: 4096,
             block_size: 16,
-            max_blocks: 1024,
+            // BlockAllocator free-pool size. On the paged-KV path
+            // (`RULLUR_PAGED_KV=1`) the scatter/paged kernels index the 4D
+            // GPU cache `[num_layers, num_blocks, block_size, kv_hidden]` by the
+            // block ids this allocator hands out, so an id >= the 4D pool size
+            // is an out-of-bounds 4D write. The decomposer sizes that pool
+            // `max_batch * ceil(max_seq_len / block_size)` with `max_batch =
+            // gpu_max_batch` (model_loader threads the same value), so match it
+            // exactly here — the allocator can then only hand out ids
+            // 0..pool-1. At batch=1 the allocator deque never advances past
+            // `ceil(max_seq_len / 16)` anyway (one request), which is why the
+            // Task #24 batch=1 verify didn't surface this; the overflow is
+            // batch>1-specific (the deque cycles past the pool). The flat
+            // `CudaKVCache` path (paged off, default) doesn't index GPU memory
+            // by block id, so it keeps the unchanged `1024` bookkeeping cap and
+            // the default-OFF runtime stays byte-identical to HEAD.
+            max_blocks: if super::session_model::paged_kv_enabled() {
+                gpu_max_batch_eff * max_seq_len.div_ceil(16)
+            } else {
+                1024
+            },
             num_layers,
             num_heads,
             num_kv_heads,
