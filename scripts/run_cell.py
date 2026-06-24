@@ -160,7 +160,8 @@ def create_instance(offer: dict, label: str, onstart_b64: str,
                     gpu_max_batch: int = 0,
                     enable_fused_qkv: bool = False,
                     enable_paged_kv: bool = False,
-                    enable_paged_debug: bool = False) -> int | None:
+                    enable_paged_debug: bool = False,
+                    skip_bench: bool = False) -> int | None:
     # CUDA graph capture default: OFF. The runtime classifier in rullur-cuda
     # defaults to "cuda-ada" (sm_version=89) when RULLUR_CUDA_ARCH/CUDA_ARCH
     # are unset, which turns capture on even on Ampere where the captured
@@ -203,6 +204,13 @@ def create_instance(offer: dict, label: str, onstart_b64: str,
     # overlap) and seq_lens are per-request. Only meaningful with paged + batch>1.
     if enable_paged_debug:
         env["RULLUR_PAGED_DEBUG"] = "1"
+    # RULLUR_SKIP_BENCH=1 (with --skip-bench) skips the bench+eval suites in
+    # vast_test_payload.sh so the batched-decode identity probe is the first
+    # (and only) batch>1 workload — lets the first-N-fire PAGED_DEBUG dumps
+    # capture the probe batch (4 real prompts) instead of the bench's
+    # degenerate empty-prompt concurrent requests.
+    if skip_bench:
+        env["RULLUR_SKIP_BENCH"] = "1"
     payload = {
         "client_id": "me",
         "image": "pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel",
@@ -290,7 +298,8 @@ def build_onstart(*, run_id: str, cell_id: str, hf_name: str, gpu_tier: str,
                   gpu_max_batch: int = 0,
                   enable_fused_qkv: bool = False,
                   enable_paged_kv: bool = False,
-                  enable_paged_debug: bool = False) -> str:
+                  enable_paged_debug: bool = False,
+                  skip_bench: bool = False) -> str:
     cuda_graph_env = (
         'RULLUR_FORCE_CUDA_GRAPH="1"'
         if enable_cuda_graph
@@ -320,6 +329,14 @@ def build_onstart(*, run_id: str, cell_id: str, hf_name: str, gpu_tier: str,
         'RULLUR_PAGED_DEBUG="1"'
         if enable_paged_debug
         else 'RULLUR_PAGED_DEBUG=""'
+    )
+    # RULLUR_SKIP_BENCH=1 (with --skip-bench): empty when off so the export is a
+    # harmless no-op; "1" when on. vast_test_payload.sh gates the bench+eval
+    # suites on this so the batched-decode probe is the only batch>1 workload.
+    skip_bench_env = (
+        'RULLUR_SKIP_BENCH="1"'
+        if skip_bench
+        else 'RULLUR_SKIP_BENCH=""'
     )
     # Exported into the payload env so vast_test_payload.sh threads it into
     # generate_model_config.py (D011 step 3 batched-decode override). 0 = the
@@ -502,6 +519,9 @@ export {paged_kv_env}
 # Paged batch>1 decode contamination diagnostic: default off (empty); on dumps
 # the device block_tables/seq_lens once on the first batch>1 decode step.
 export {paged_debug_env}
+# Skip bench+eval so the batched-decode probe is the only batch>1 workload
+# (lets the first-N-fire PAGED_DEBUG dumps capture the probe batch).
+export {skip_bench_env}
 # vast_test_payload.sh runs all 4 engines unconditionally unless SKIP_ENGINES
 # names them. Derive SKIP_ENGINES from --engines so a "--engines vllm" cell
 # actually runs only vllm (otherwise rullur runs first for 10 minutes and
@@ -555,6 +575,12 @@ def main() -> int:
     ap.add_argument("--paged-debug", action="store_true",
                     help="Set RULLUR_PAGED_DEBUG=1 — dump device block_tables/seq_lens once on "
                          "the first batch>1 decode step (paged-batch>1 contamination diagnostic).")
+    ap.add_argument("--skip-bench", action="store_true",
+                    help="Set RULLUR_SKIP_BENCH=1 — skip the bench+eval suites so the "
+                         "batched-decode identity probe is the FIRST (and only) batch>1 "
+                         "workload. Use with --paged-debug so the first-N-fire dumps capture "
+                         "the PROBE batch (4 real prompts) instead of the bench's degenerate "
+                         "empty-prompt concurrent requests.")
     args = ap.parse_args()
 
     _check_env()
@@ -575,6 +601,7 @@ def main() -> int:
         enable_fused_qkv=args.enable_fused_qkv,
         enable_paged_kv=args.enable_paged_kv,
         enable_paged_debug=args.paged_debug,
+        skip_bench=args.skip_bench,
     )
     onstart_b64 = base64.b64encode(onstart.encode()).decode()
 
@@ -598,7 +625,8 @@ def main() -> int:
                           gpu_max_batch=args.gpu_max_batch,
                           enable_fused_qkv=args.enable_fused_qkv,
                           enable_paged_kv=args.enable_paged_kv,
-                          enable_paged_debug=args.paged_debug)
+                          enable_paged_debug=args.paged_debug,
+                          skip_bench=args.skip_bench)
     if iid is None:
         return 1
 

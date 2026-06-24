@@ -374,6 +374,14 @@ run_grid() {
                 emit_event "engine" "ready_snapshot" "engine=rullur" "model=${model}" \
                     "snapshot=${LOG_DIR}/${safe_model}_rullur_ready.json"
 
+                # RULLUR_SKIP_BENCH=1 skips the bench+eval suites so the
+                # batched-decode identity probe below is the FIRST (and only)
+                # batch>1 workload. Used with RULLUR_PAGED_DEBUG so the
+                # first-N-fire device/host dumps capture the PROBE batch (4 real
+                # prompts) rather than the bench's degenerate empty-prompt
+                # concurrent requests (which otherwise consume the dump budget
+                # — see docs/findings/PAGED_BATCH_DECODE_CONTAMINATION.md).
+                if [[ "${RULLUR_SKIP_BENCH:-0}" != "1" ]]; then
                 run_step "rullur_bench" "${BENCH_PY}" ./scripts/bench_runner.py \
                     --engine rullur --model "${model}" --base-url http://localhost:8000 \
                     --suite synthetic,sharegpt \
@@ -386,6 +394,7 @@ run_grid() {
                     --suite correctness \
                     --corpus "${CORPUS_DIR}" \
                     --output "${RESULTS_DIR}/${safe_model}_rullur_correct.json" || true
+                fi
 
                 # D011 step 3 batched-decode identity probe: only when the cell
                 # raised gpu_max_batch>1. Sends fixed greedy prompts sequentially
