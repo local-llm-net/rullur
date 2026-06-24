@@ -721,7 +721,7 @@ impl ModelLoader {
         // is supported" for everything else. Use the dispatcher so phi-3,
         // gemma-2, qwen2.5 etc. all work from the [model] config-file path.
         tracing::info!("Building compute graph...");
-        let (graph, weight_tensor_ids) = Self::build_graph_for_metadata(&metadata)?;
+        let (graph, weight_tensor_ids) = Self::build_graph_for_metadata(&metadata, gpu_max_batch)?;
         tracing::info!(
             "Built graph with {} ops, {} tensors",
             graph.ops.len(),
@@ -831,7 +831,7 @@ impl ModelLoader {
         })?;
 
         let backend = create_backend_from_type(backend_type)?;
-        let (graph, weight_tensor_ids) = Self::build_graph_for_metadata(&metadata)?;
+        let (graph, weight_tensor_ids) = Self::build_graph_for_metadata(&metadata, 1)?;
 
         let session =
             Arc::new(InferenceSession::new(backend, graph).map_err(|e| {
@@ -1029,7 +1029,7 @@ impl ModelLoader {
 
         // Step 5: Build compute graph
         tracing::info!("Building compute graph for {:?}...", metadata.architecture);
-        let (graph, weight_tensor_ids) = Self::build_graph_for_metadata(&metadata)?;
+        let (graph, weight_tensor_ids) = Self::build_graph_for_metadata(&metadata, 1)?;
         tracing::info!(
             "Built graph with {} ops, {} tensors",
             graph.ops.len(),
@@ -1106,6 +1106,7 @@ impl ModelLoader {
     /// Build compute graph for a given ModelMetadata
     fn build_graph_for_metadata(
         metadata: &ModelMetadata,
+        gpu_max_batch: usize,
     ) -> ApiResult<(ComputeGraph, Vec<TensorId>)> {
         match metadata.architecture {
             ModelArchitecture::Llama
@@ -1113,7 +1114,14 @@ impl ModelLoader {
             | ModelArchitecture::CodeLlama
             | ModelArchitecture::Yi => {
                 let mut builder = GraphBuilder::new();
-                let llama_model = LlamaModel::new(metadata.clone());
+                // Thread the runtime `gpu_max_batch` into the decomposer so the
+                // paged state (4D K/V cache pool, `block_tables`, `seq_lens`,
+                // `num_blocks`) is sized for the actual decode batch budget, not
+                // the default `max_batch=1`. Only the LLaMA-family branch emits a
+                // paged path today; the field is inert (`PagedState` is not built)
+                // when `RULLUR_PAGED_KV` is off, so the default path stays
+                // byte-identical. See `docs/findings/PAGED_KV_EXECUTION_DISCONNECT.md`.
+                let llama_model = LlamaModel::with_max_batch(metadata.clone(), gpu_max_batch.max(1));
                 let weight_ids = llama_model.allocate_weights(&mut builder);
 
                 // Create input tensors: token_ids and position_ids [1, 1] for decode

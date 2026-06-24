@@ -861,32 +861,8 @@ impl CudaBackend {
             _ => Ok(false),
         };
 
-        // DIAGNOSTIC (paged-batch>1 cell failure, Task #25): the generic
-        // "CPU backend does not support Discriminant(N)" fallback message
-        // swallows the REAL validation failure inside a native arm (e.g.
-        // execute_paged_attention_v2_native returns Err(UnsupportedOp(msg))
-        // on a shape/dtype mismatch, which we convert to Ok(false) here →
-        // CPU bridge → generic "does not support Discriminant(84)"). Log the
-        // swallowed message + op discriminant so the next GPU run names the
-        // exact failing check. Remove once the paged batch>1 root cause lands.
         match result {
-            Err(RullurError::UnsupportedOp(msg)) => {
-                // DIAGNOSTIC (paged-batch>1 cell failure, Task #25): the generic
-                // "CPU backend does not support Discriminant(N)" fallback message
-                // swallows the REAL validation failure inside a native arm (e.g.
-                // execute_paged_attention_v2_native returns Err(UnsupportedOp(msg))
-                // on a shape/dtype mismatch, converted to Ok(false) here → CPU
-                // bridge → generic "does not support Discriminant(84)"). Print the
-                // swallowed message + op discriminant so the next GPU run names
-                // the exact failing check. Remove once the root cause lands.
-                eprintln!(
-                    "DIAG paged-batch: CUDA native arm returned UnsupportedOp → CPU bridge fallback; \
-                     discriminant={:?} msg={}",
-                    std::mem::discriminant(&op.op_type),
-                    msg
-                );
-                Ok(false)
-            }
+            Err(RullurError::UnsupportedOp(_)) => Ok(false),
             other => other,
         }
     }
