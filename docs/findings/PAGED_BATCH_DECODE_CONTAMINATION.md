@@ -51,6 +51,27 @@ state. The exhaustive static analysis below correctly exonerated every
 isolated component — the bug was the *routing* (decode never reached the
 upload), not any of them.
 
+### Reconciliation with D021 (batch=1 paged "verified")
+
+`forward_decode` has lacked the paged upload since the **Initial commit**
+(`3df016d`, `2026-05-20`), and the `use_cuda_graphs=is_cuda()` routing has
+selected it for decode since then too. So D021's batch=1 paged verify (binary
+`89ea2e8`, run `20260623-2345-tl-pagedkv-fixverify`) **also** routed batch=1
+decode through the upload-less `forward_decode`. Its verdict was
+`AMBIG_fpnoise_shared_prefix` with **`n_same=0/5`** (NOT byte-identical to the
+flat `FlashAttention` control), interpreted at the time as FP-noise from the
+different decode kernel. The stale-seq_lens mechanism refrates that: at
+batch=1 the frozen `seq_lens[0]`/`block_tables[0]` are the **same request's**
+prefill values (self-consistent, off-by-one — the read sees a context that
+never grows past `prompt_len`), producing the "varied-but-repetitive
+structured" output D021 misread as FP-noise — NOT the catastrophic
+wrong-request block read that batch=4 triggers. So D021's `n_diverge_from_
+char0=0` (common prefix from the byte-identical prefill) held, but its
+`n_same=0/5` was the contamination signature, not FP-noise. The fix
+(`68e6e71`) resolves **both** batch=1 and batch>1; re-verify should show a
+cleaner paged-vs-flat agreement at batch=1 too (follow-on: re-run
+`run_paged_kv_ab.py` after the probe passes).
+
 ## Symptom
 
 `verify_batched_decode.py` (4 fixed greedy temperature=0 **raw, un-chat-templated**
