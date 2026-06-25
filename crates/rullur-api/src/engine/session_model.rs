@@ -1077,9 +1077,11 @@ impl ServableModel for SessionBackedModel {
             let kernel_us: u128 = match (evt_start, evt_end) {
                 (Some(s), Some(e)) => {
                     use rullur_core::Backend;
-                    let cuda_b = self
-                        .session
-                        .backend()
+                    // Bind the backend ref to a `let` first so the downcast's
+                    // borrow outlives the statement (else E0716: the temporary
+                    // `&dyn Backend` from `.backend()` is freed mid-expression).
+                    let backend = self.session.backend();
+                    let cuda_b = backend
                         .as_any()
                         .downcast_ref::<rullur_cuda::CudaBackend>();
                     let ms = cuda_b
