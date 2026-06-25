@@ -37,6 +37,31 @@ def _vast_headers():
     return {"Authorization": f"Bearer {VAST_KEY}"}
 
 
+# vast.ai's console API is flaky: transient SSLEOFError / ConnectionError /
+# ChunkedEncodingError are common (one crashed an A/B run mid-flight on
+# 2026-06-25 when destroy() threw SSL on a bad host). Retry any of these a
+# few times with backoff so a transient network blip never kills the driver
+# (the `finally: destroy()` would otherwise take a healthy cell with it).
+_TRANSIENT = (
+    requests.exceptions.ConnectionError,
+    requests.exceptions.SSLError,
+    requests.exceptions.ChunkedEncodingError,
+    requests.exceptions.ReadTimeout,
+)
+
+
+def _vast_request(method, url, *, retries=4, **kw):
+    last = None
+    for i in range(retries):
+        try:
+            return requests.request(method, url, headers=_vast_headers(), **kw)
+        except _TRANSIENT as e:
+            last = e
+            if i + 1 < retries:
+                time.sleep(2 * (i + 1))
+    raise last
+
+
 def _check_env():
     missing = [k for k in ("B2_APPLICATION_KEY_ID", "B2_APPLICATION_KEY", "VAST_AI_API_KEY") if not os.environ.get(k)]
     if missing:
@@ -62,8 +87,8 @@ def find_4090_offer(max_dph, skip_ids):
         "reliability2": {"gte": 0.99}, "disk_bw": {"gte": 500},
         "gpu_frac": {"gte": 0.5}, "order": [["dph_total", "asc"]], "type": "ask",
     }
-    r = requests.get(f"{VAST_API_URL}/bundles/", headers=_vast_headers(),
-                     params={"q": json.dumps(query)}, timeout=30)
+    r = _vast_request("GET", f"{VAST_API_URL}/bundles/",
+                      params={"q": json.dumps(query)}, timeout=30)
     r.raise_for_status()
     offers = [o for o in r.json().get("offers", []) if o["id"] not in skip_ids]
     return offers[0] if offers else None
@@ -87,7 +112,7 @@ def create_instance(offer, label, onstart_b64, run_id, hf_model, fuse_flag, fuse
                "disk": 200, "label": label, "env": env,
                "onstart": f"echo '{onstart_b64}' | base64 -d > /onstart.sh && bash /onstart.sh",
                "runtype": "ssh"}
-    r = requests.put(f"{VAST_API_URL}/asks/{offer['id']}/", headers=_vast_headers(), json=payload, timeout=30)
+    r = _vast_request("PUT", f"{VAST_API_URL}/asks/{offer['id']}/", json=payload, timeout=30)
     if r.status_code != 200:
         print(f"[ab] create_fail status={r.status_code} body={r.text[:300]}", file=sys.stderr); return None
     d = r.json()
@@ -99,7 +124,13 @@ def create_instance(offer, label, onstart_b64, run_id, hf_model, fuse_flag, fuse
 
 
 def destroy(iid):
-    requests.delete(f"{VAST_API_URL}/instances/{iid}/", headers=_vast_headers(), timeout=30)
+    # Retried via _vast_request: a transient SSL/conn blip on destroy() must
+    # not strand a billing instance (the 2026-06-25 crash left iid 42479459 in
+    # 'stopped' until a manual DELETE).
+    try:
+        _vast_request("DELETE", f"{VAST_API_URL}/instances/{iid}/", timeout=30)
+    except _TRANSIENT as e:
+        print(f"[ab] destroy_failed iid={iid} err={str(e)[:120]}", file=sys.stderr)
     print(f"[ab] destroy iid={iid}")
 
 
@@ -115,7 +146,11 @@ def poll_marker(marker_remote, timeout_min):
         # rclone exception as a failed poll and keep waiting.
         try:
             rc = _rclone("copyto", marker_remote, str(tmp), timeout=60)
-        except subprocess.TimeoutExpired as e:
+        except Exception as e:
+            # Any rclone exception (TimeoutExpired, OSError, ...) is a failed
+            # poll, not a fatal driver error — the `finally: destroy()` would
+            # kill a healthy cell mid-payload otherwise (the D021 comment's
+            # stated intent; broaden beyond TimeoutExpired alone).
             now = time.time()
             if now - last_err > 120:
                 print(f"[ab] poll_marker_rclone_timeout remaining_s={int(deadline-now)} err={str(e)[:100]}")
