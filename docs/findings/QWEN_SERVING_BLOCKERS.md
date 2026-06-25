@@ -2,15 +2,36 @@
 
 ## Status
 
-**Open.** Three independent bugs prevent Qwen2.5-0.5B from serving correctly on
-CUDA. The CLAUDE.md / `RULLUR_LLAMA_ONLY.md` framing "Gemma/Qwen are still
-blocked at the loader (no codepath wired)" is **stale doc drift** — the loader
-*does* dispatch Qwen (`crates/rullur-api/src/model_loader.rs:1174`
+**Load/serve: CLOSED by `428ac99`** (3 blockers) **+ `b849e26`** (a 4th,
+chat-template, blocker found by the verify cell). **Correctness: PENDING a
+re-verify cell** on a `b849e26` snapshot. GPU-verified to load + serve (run
+`20260625-1558-qwen25-serve-verify`, 4090: 290/290 weights, synthetic 5/5 +
+sharegpt 6/6, 0 errors), but the correctness eval scored 0/8 with degenerate
+output — root-caused to the chat-template fallback (blocker 4, fixed by
+`b849e26`) and not yet re-verified. See DECISIONS D031 + the run file.
+
+The CLAUDE.md / `RULLUR_LLAMA_ONLY.md` framing "Gemma/Qwen are still
+blocked at the loader (no codepath wired)" was **stale doc drift** — the loader
+*does* dispatch Qwen (`crates/rullur-api/src/model_loader.rs`
 `ModelArchitecture::Qwen => QwenModel::new(...)`) and `qwen_model.rs` /
 `qwen.rs` / `qwen_loader.rs` are **real implementations** (not stubs), with
 passing unit tests and a `ModelMetadata::qwen2_5_0_5b()` fixture. The codepath
-is wired; it is just **not correct** for the real Qwen2.5-0.5B checkpoint.
-This finding corrects that drift per the "findings must reflect HEAD" rule.
+was wired; it was just **not correct** for the real Qwen2.5-0.5B checkpoint.
+This finding corrected that drift per the "findings must reflect HEAD" rule.
+
+### Resolution summary
+
+| # | Blocker | Fixed by | Verified |
+|---|---|---|---|
+| 1 | `has_attention_bias` hardcoded false (72 biases silently dropped) | `428ac99` | GPU (290 weights loaded) |
+| 2 | decomposer never emitted `BiasAdd` (stale TODO) | `428ac99` | GPU (411-op graph) |
+| 3 | tied `lm_head` unhandled ("Missing 1 weights") | `428ac99` | GPU (290==290, 0 load errors) |
+| 4 | chat template fell back to LLaMA-2 for a ChatML model | `b849e26` | **pending re-verify** |
+
+The forward's numeric correctness is **still unproven**: every quality signal
+to date used `/v1/chat/completions` (chat-template-formatted), so blocker 4
+masks any forward bug. `b849e26` adds `scripts/probe_raw_greedy.py` (raw
+`/v1/completions`, no chat template) to make the next cell decisive.
 
 The Qwen2.5-0.5B local fixture (`models/qwen2.5-0.5b/`) is
 `Qwen2ForCausalLM`: hidden 896, 24 layers, 14 heads / 2 kv_heads (head_dim 64),
@@ -90,6 +111,45 @@ when tied), `decompose_model` uses
 so the lm_head Gemm must transpose), `get_weight_tensor_ids` pushes `lm_head`
 only if `Some`, and `QwenWeightNames::new(num_layers, has_attention_bias, tie)`
 emits `lm_head.weight` only when `!tie`.
+
+## Bug 4 — chat template falls back to LLaMA-2 for a ChatML model (found by the verify cell)
+
+**Closed by `b849e26`.** With bugs 1–3 fixed, the `428ac99` verify cell
+(`20260625-1558-qwen25-serve-verify`) loaded + served Qwen2.5-0.5B cleanly
+(290 weights, synthetic 5/5, sharegpt 6/6, 0 errors) but the correctness eval
+scored **0/8** with degenerate output (`numel LTR numel LTR ...`). The server
+log showed `WARN ... Could not auto-detect chat template, using LLaMA-2 format
+as fallback` on every request.
+
+Root cause: `chat_template.rs:from_model_name` had no `qwen` arm → returned
+`None` for `Qwen2.5-0.5B` → `engine/generation.rs:339` fell back to LLaMA-2
+`[INST]...[/INST]` framing. Qwen2/2.5/3 are **ChatML** (`<|im_start|>system\n
+...<|im_end|>`) models, so LLaMA-2 framing is out-of-distribution → degenerate
+output. The correctness eval (`eval_runner.py`) hits `/v1/chat/completions`, so
+it was fully subject to this; the synthetic/sharegpt bench only checks
+liveness/throughput, so it passed regardless.
+
+**Fix:** add `name_lower.contains("qwen") → ChatTemplateType::ChatML` to
+`from_model_name` (+ `test_auto_detect_qwen_is_chatml`). This is a serving-path
+formatting bug, **distinct from** the 3 load/serve bugs in `428ac99`.
+
+## Correctness is still unproven — the raw-greedy probe (next cell)
+
+Bug 4 masks any forward-numerics bug: **every quality signal to date used the
+chat-template-formatted `/v1/chat/completions`**, so we cannot yet distinguish
+"chat template was the only problem" from "the forward (BiasAdd / RoPE / decode)
+is also wrong." `b849e26` adds `scripts/probe_raw_greedy.py` — greedy
+(temperature=0) completions against `/v1/completions`, the RAW endpoint that
+calls `engine.generate()` with **no chat template** (`handlers.rs:277`) — wired
+into `vast_test_payload.sh`. The next verify cell (on a `b849e26` snapshot) is
+then decisive:
+
+- **Raw output coherent** ⇒ the forward is numerically correct; the garbage was
+  purely the chat template. Close this finding; Qwen is the 3rd verified family.
+- **Raw output also degenerate** ⇒ a Qwen forward-numerics bug remains. Open a
+  new finding and bisect BiasAdd / RoPE / decode (the BiasAdd CUDA arm was never
+  GPU-exercised before this — only LLaMA + Phi-3 are GPU-verified, and neither
+  uses BiasAdd).
 
 ## Why this is a parity milestone
 

@@ -1600,3 +1600,53 @@ forward); (2) deep kernel fusion.
 **Cost.** $0.0294 (cell, instance 42537603, ~5 min) + $0 (first attempt's offer-gone
 race, offer 38705175 `no_such_ask` create_fail, no instance). Total D030 ≈ $0.03.
 Within guardrails.
+
+## D031 — 2026-06-25 — Qwen2.5-0.5B load/serve fixed (3rd family at the loader); correctness gated on chat-template re-verify; 4 blockers total (3 load/serve + 1 chat-template)
+
+**Context.** The CLAUDE.md "Gemma/Qwen blocked at the loader (no codepath wired)"
+claim was stale doc drift — the loader *does* dispatch Qwen
+(`model_loader.rs` `ModelArchitecture::Qwen` arm), and qwen_model.rs / qwen.rs /
+qwen_loader.rs are real implementations. The codepath was wired but **not
+correct** for the real Qwen2.5-0.5B checkpoint (`Qwen2ForCausalLM`: 24 layers,
+14/2 heads, head_dim 64, tied embeddings, 72 q/k/v bias tensors, ChatML chat
+template). See `docs/findings/QWEN_SERVING_BLOCKERS.md`.
+
+**4 blockers (3 load/serve in `428ac99`; 1 chat-template in `b849e26`).**
+1. `has_attention_bias` hardcoded `false` → the loader silently ignored the 72
+   on-disk q/k/v biases (graph + name list agreed on 219 no-bias tensors → count
+   check passed → wrong math, no error). Fix: `ModelMetadata::has_attention_bias`
+   (serde-default false, mirroring `tie_word_embeddings`), probed from the
+   checkpoint at load (`q_proj.bias` present? Qwen2/2.5 ship bias regardless of
+   the config `attention_bias` field; Qwen3 does not → per-checkpoint probe, not
+   hardcode), threaded into `QwenModel::new` + `QwenWeightNames::new`.
+2. The decomposer never emitted a bias-add (`qwen.rs` took `_q_bias`/etc unused
+   + a stale TODO claiming broadcast-add was missing). Fix: emit
+   `BiasAdd { size }` after each q/k/v Gemm when the bias Option is Some (mirror
+   bge.rs; the op + CUDA native arm already existed).
+3. Tied `lm_head` unhandled → "Missing 1 required weights" at load. Fix: mirror
+   Gemma — `QwenModelWeights.lm_head: Option<TensorId>` (None when tied),
+   `allocate_weights(tied)`, `decompose_model` reuses `token_embeddings` with
+   `trans_b=is_none()`, `QwenWeightNames::new(tie)` omits lm_head when tied. The
+   290 graph tensors now match the 290 on-disk tensors.
+4. (Found by the verify cell.) The chat-template detector had no `qwen` arm →
+   `/v1/chat/completions` fell back to LLaMA-2 `[INST]` framing for a ChatML
+   model → degenerate eval output. Fix `b849e26`: `qwen` → ChatML.
+
+**Measurement (run `20260625-1558-qwen25-serve-verify`, binary
+`rullur-cuda-release-428ac99`, 4090, $0.054 total).** Load + serve **PASS**:
+290/290 weights, 411-op bias-add graph, synthetic 5/5 + sharegpt 6/6, 0 errors,
+0 out-of-slots/reshape, TTFT p50 75.5 ms, TPOT p50 12.6 ms. Correctness **FAIL**:
+eval 0/8, degenerate `numel LTR` output — root-caused to the LLaMA-2 chat-template
+fallback (blocker 4), NOT yet proven a forward bug.
+
+**Decision.** The 3 load/serve blockers are GPU-confirmed fixed — Qwen is no
+longer "blocked at the loader" (the stale claim is corrected). Correctness is
+**NOT yet verified**: every quality signal so far used the chat-template-formatted
+`/v1/chat/completions`, so a chat-template bug is indistinguishable from a
+forward-numerics bug. `b849e26` adds `probe_raw_greedy.py` (raw `/v1/completions`,
+no chat template, wired into the payload) to make the *next* cell decisive:
+coherent raw output ⇒ forward correct (garbage was the template); degenerate raw
+output ⇒ a Qwen forward-numerics bug to bisect (BiasAdd/RoPE/decode). Qwen becomes
+the **3rd verified family** only after a clean re-verify on a `b849e26` snapshot.
+The default `gpu_max_batch`/fuse/paged flags are untouched (the Qwen fix is
+orthogonal — bias is always-on for Qwen, not env-gated).

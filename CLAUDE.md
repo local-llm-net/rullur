@@ -47,8 +47,26 @@ file is the project guide for any agent or subagent working in the repo.
   had no request-count cap; non-fatal, pre-existing, orthogonal to the vocab
   fix) — is **Closed by `3beec3f`**, verified GPU (run
   `20260618-2345-tl-slotsfix-verify`: flood 682K→0, synthetic 5/5 + sharegpt
-  6/6). Gemma/Qwen are still blocked at the loader.
-  `docs/CURRENT_STATUS.md` was removed as stale.
+  6/6). **Qwen2.5-0.5B now LOADS + SERVES on CUDA** (3rd family at the loader)
+  — the old "Gemma/Qwen blocked at the loader (no codepath wired)" claim was
+  **stale doc drift**: the loader always dispatched Qwen and qwen_model.rs /
+  qwen.rs / qwen_loader.rs are real implementations, just not correct for the
+  real checkpoint. 3 load/serve blockers fixed by `428ac99` (q/k/v bias loaded
+  via a checkpoint probe → `ModelMetadata::has_attention_bias`; `BiasAdd`
+  emitted in the decomposer; tied `lm_head` handled like Gemma), GPU-verified
+  by run `20260625-1558-qwen25-serve-verify` (4090: 290/290 weights, synthetic
+  5/5 + sharegpt 6/6, 0 errors, TTFT p50 75.5 ms). **Qwen correctness is NOT
+  yet verified** — that cell's correctness eval was garbage (`numel LTR`
+  repetition) due to a **4th blocker**: the chat-template detector had no `qwen`
+  arm → `/v1/chat/completions` fell back to LLaMA-2 `[INST]` framing for a
+  ChatML model (fixed by `b849e26`, + `scripts/probe_raw_greedy.py`, a raw
+  `/v1/completions` no-chat-template probe to make the next cell decisive). A
+  re-verify cell on a `b849e26` snapshot is the gate for "3rd verified family";
+  until then Qwen is **serves-but-correctness-pending**. The BiasAdd CUDA arm
+  had never been GPU-exercised before this (LLaMA + Phi-3 don't use it), so a
+  forward-numerics bug isn't ruled out until the raw probe runs. See
+  `docs/findings/QWEN_SERVING_BLOCKERS.md` + DECISIONS D031. Gemma is still
+  blocked at the loader. `docs/CURRENT_STATUS.md` was removed as stale.
 
 ## Findings must reflect HEAD
 

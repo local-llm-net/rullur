@@ -46,7 +46,7 @@ Total for Llama-3.1-8B (32 layers): ~516 ops
 | `Silu` | YES | `launch_silu_fp32` | Mamba, Mamba2 |
 | `Gelu` | YES | `launch_gelu_fp32` | GPT-J, StarCoder, Falcon, BLOOM, InternVL, ViT |
 | `Relu` | YES | `launch_relu_fp32` | Generic |
-| `BiasAdd` | YES | `launch_bias_add_fp32` | Qwen2-VL, StarCoder, BLOOM, GPT-NeoX, InternVL, ViT |
+| `BiasAdd` | YES | `launch_bias_add_fp32` | Qwen2/2.5 (q/k/v bias, `428ac99` — first GPU use on a serving hot path; correctness pending re-verify), Qwen2-VL, StarCoder, BLOOM, GPT-NeoX, InternVL, ViT |
 | `ElementwiseBinary(Sub)` | YES | `launch_elementwise_binary_fp32` (op_type=2) | Generic |
 | `ElementwiseBinary(Div)` | YES | `launch_elementwise_binary_fp32` (op_type=3) | Generic |
 | `RmsNormWeighted` | YES | `launch_rmsnorm_fp32` (F32), `launch_bf16_rmsnorm` (BF16) | Fused via compiler pass for LLaMA-family |
