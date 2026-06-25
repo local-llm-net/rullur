@@ -60,6 +60,14 @@ impl ChatTemplateType {
             Some(Self::Gemma)
         } else if name_lower.contains("smollm") || name_lower.contains("huggingfacetb") {
             Some(Self::ChatML)
+        } else if name_lower.contains("qwen") {
+            // Qwen2 / Qwen2.5 / Qwen3 are ChatML models
+            // (<|im_start|>...<|im_end|>). Without this arm the detector
+            // returned None → the caller fell back to LLaMA-2 format
+            // ([INST]...[/INST]), which is out-of-distribution for Qwen →
+            // degenerate output on chat-formatted requests. See
+            // docs/findings/QWEN_SERVING_BLOCKERS.md (#4).
+            Some(Self::ChatML)
         } else {
             None
         }
@@ -587,5 +595,20 @@ mod tests {
     fn test_auto_detect_mistral() {
         let template = ChatTemplate::from_model("mistral-7b-instruct").unwrap();
         assert_eq!(template.template_type, ChatTemplateType::Mistral);
+    }
+
+    #[test]
+    fn test_auto_detect_qwen_is_chatml() {
+        // Qwen2/2.5/3 are ChatML models. Before the `qwen` arm, from_model
+        // returned None for these names → the caller fell back to LLaMA-2
+        // format → degenerate chat output. See QWEN_SERVING_BLOCKERS.md #4.
+        for name in ["Qwen2.5-0.5B", "Qwen/Qwen2.5-7B-Instruct", "qwen3-4b"] {
+            let template = ChatTemplate::from_model(name).unwrap();
+            assert_eq!(
+                template.template_type,
+                ChatTemplateType::ChatML,
+                "expected ChatML for {name}"
+            );
+        }
     }
 }

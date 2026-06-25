@@ -427,6 +427,20 @@ run_grid() {
                         --output "${RESULTS_DIR}/${safe_model}_rullur_concurrent_thruput.json" || true
                 fi
 
+                # Raw (non-chat) greedy coherence probe. POSTs to
+                # /v1/completions (handlers.rs:277 calls engine.generate()
+                # directly — NO chat template), so it isolates the model
+                # forward from chat-template formatting. Decisive for the
+                # Qwen2.5 chat-template-vs-numerics question (the correctness
+                # eval uses /v1/chat/completions, so a chat-template bug there
+                # is indistinguishable from a forward-numerics bug without this
+                # raw probe). Coherent greedy output = forward is correct.
+                # Stdlib-only. See scripts/probe_raw_greedy.py.
+                echo "--- rullur raw-greedy coherence probe (no chat template) ---"
+                run_step "rullur_raw_greedy_probe" python3 ./scripts/probe_raw_greedy.py \
+                    --base-url http://localhost:8000 --model "${model}" --max-tokens 48 \
+                    --output "${RESULTS_DIR}/${safe_model}_rullur_raw_greedy.json" || true
+
                 # Final readiness probe so we see post-bench fallback counts
                 # and the production-gate signal lands in artifacts.
                 curl -s --max-time 5 http://localhost:8000/health/ready \
