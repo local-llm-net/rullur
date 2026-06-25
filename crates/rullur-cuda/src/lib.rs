@@ -345,6 +345,65 @@ impl CudaBackend {
         Ok(())
     }
 
+    /// Create + record a CUDA event on this backend's stream (D026
+    /// `RULLUR_PROFILE_DECODE` GPU-time split). The event is recorded at the
+    /// stream's current position; pairing two marks with `event_elapsed_ms`
+    /// yields true GPU-side time between them (host launch overhead excluded).
+    /// Profiling-only — the default decode path never calls this.
+    pub fn record_event(&self) -> RullurResult<ffi::CudaEventT> {
+        unsafe {
+            let mut evt: ffi::CudaEventT = std::ptr::null_mut();
+            let r = ffi::cudaEventCreate(&mut evt);
+            if r != ffi::CUDA_SUCCESS {
+                return Err(RullurError::Cuda(format!(
+                    "cudaEventCreate failed: {}",
+                    r
+                )));
+            }
+            let r = ffi::cudaEventRecord(evt, self.stream);
+            if r != ffi::CUDA_SUCCESS {
+                ffi::cudaEventDestroy(evt);
+                return Err(RullurError::Cuda(format!(
+                    "cudaEventRecord failed: {}",
+                    r
+                )));
+            }
+            Ok(evt)
+        }
+    }
+
+    /// Destroy a CUDA event previously returned by `record_event`.
+    pub fn destroy_event(&self, evt: ffi::CudaEventT) {
+        if !evt.is_null() {
+            unsafe {
+                let _ = ffi::cudaEventDestroy(evt);
+            }
+        }
+    }
+
+    /// Elapsed GPU milliseconds between a `start` and `end` event pair (both
+    /// must have been recorded). Caller ensures `end` was recorded after (and
+    /// the stream has advanced past it — `executor.execute` syncs, so an `end`
+    /// recorded after `run_with_graph` is already complete). Returns the true
+    /// GPU kernel-execution time between the two marks.
+    pub fn event_elapsed_ms(
+        &self,
+        start: ffi::CudaEventT,
+        end: ffi::CudaEventT,
+    ) -> RullurResult<f32> {
+        unsafe {
+            let mut ms: f32 = 0.0;
+            let r = ffi::cudaEventElapsedTime(&mut ms, start, end);
+            if r != ffi::CUDA_SUCCESS {
+                return Err(RullurError::Cuda(format!(
+                    "cudaEventElapsedTime failed: {}",
+                    r
+                )));
+            }
+            Ok(ms)
+        }
+    }
+
     /// Get the CUDA stream
     pub fn stream(&self) -> CudaStreamWrapper {
         CudaStreamWrapper(self.stream)

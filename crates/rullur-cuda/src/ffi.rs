@@ -21,6 +21,14 @@ pub struct CublasHandle {
 pub type CudaStreamT = *mut CudaStream;
 pub type CublasHandleT = *mut CublasHandle;
 
+// Opaque type for a CUDA event (cudaEvent_t). Used only by the D026
+// `RULLUR_PROFILE_DECODE` GPU-time split.
+#[repr(C)]
+pub struct CudaEvent {
+    _private: [u8; 0],
+}
+pub type CudaEventT = *mut CudaEvent;
+
 #[repr(C)]
 pub struct CublasLtHandle {
     _private: [u8; 0],
@@ -584,6 +592,16 @@ extern "C" {
     pub fn cudaStreamDestroy(stream: CudaStreamT) -> c_int;
     pub fn cudaStreamSynchronize(stream: CudaStreamT) -> c_int;
     pub fn cudaGetLastError() -> c_int;
+    // CUDA events — used by the D026 `RULLUR_PROFILE_DECODE` GPU-time split
+    // (`kernel_us` = true GPU kernel execution via `cudaEventElapsedTime`,
+    // not the prior no-op `synchronize()` that measured 0 because
+    // `executor.execute` already syncs at executor.rs:143). Default path never
+    // calls these (profiling-only).
+    pub fn cudaEventCreate(pEvent: *mut CudaEventT) -> c_int;
+    pub fn cudaEventDestroy(event: CudaEventT) -> c_int;
+    pub fn cudaEventRecord(event: CudaEventT, stream: CudaStreamT) -> c_int;
+    pub fn cudaEventSynchronize(event: CudaEventT) -> c_int;
+    pub fn cudaEventElapsedTime(ms: *mut f32, start: CudaEventT, end: CudaEventT) -> c_int;
     pub fn cudaGetErrorString(error: c_int) -> *const i8;
     pub fn cudaDeviceSynchronize() -> c_int;
 

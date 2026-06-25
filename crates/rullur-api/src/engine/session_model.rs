@@ -65,13 +65,16 @@ pub(super) fn paged_kv_enabled() -> bool {
 /// Read the `RULLUR_PROFILE_DECODE` env gate (D025). When set, `forward_decode`
 /// emits per-decode-forward `PROF_DECODE` INFO lines splitting the step into
 /// `host_us` (reset + shape-morph + set_input + upload_paged_state +
-/// set_decode_batch_state), `launch_us` (`run_with_graph` — async CUDA launches,
-/// so this is the CPU launch overhead, NOT kernel execution), and `kernel_us`
-/// (an explicit `backend.synchronize()` after the launches — the GPU kernel
-/// execution time). Bounded to the first 1000 forwards (atomic counter) to
-/// avoid log flooding on long benches while covering both batch=1 and batch>1
-/// phases. Default off → no sync added → default path byte-identical. See
-/// `docs/findings/PAGED_DECODE_KERNEL_IS_BATCHED.md`.
+/// set_decode_batch_state), `launch_us` (`run_with_graph` wall — host launch
+/// issuance + GPU kernel execution combined, since `executor.execute` syncs at
+/// executor.rs:143), `kernel_us` (true GPU kernel-execution time via a CUDA-event
+/// pair recorded around `run_with_graph` — `cudaEventElapsedTime`, host launch
+/// overhead excluded), and `launch_overhead_us` (`launch_us` − `kernel_us` —
+/// the host launch-issuance overhead ~400 launches/step at capture-OFF; what
+/// CUDA-graph capture would collapse). Bounded to the first 1000 forwards
+/// (atomic counter) to avoid log flooding on long benches while covering both
+/// batch=1 and batch>1 phases. Default off → no events created → default path
+/// byte-identical. See `docs/findings/PAGED_DECODE_KERNEL_IS_BATCHED.md`.
 pub(super) fn profile_decode_enabled() -> bool {
     std::env::var("RULLUR_PROFILE_DECODE")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
@@ -1030,21 +1033,73 @@ impl ServableModel for SessionBackedModel {
         // Use CUDA graph replay when enabled (static-shape decode step)
         // `t0.is_some()` borrows (not moves) so `t0.unwrap()` below is sound.
         let t_host = if t0.is_some() { Some(Instant::now()) } else { None };
+        // D026 GPU-time split: record a CUDA event BEFORE `run_with_graph` (the
+        // GPU stream's position at host-issuance start) and one AFTER. Because
+        // `executor.execute` already synchronizes at executor.rs:143, the
+        // post-call event is recorded once the GPU is idle → `cudaEventElapsed
+        // Time` between the pair is the TRUE GPU kernel-execution time (host
+        // launch-issuance overhead excluded). This replaces the prior `kernel_us`
+        // which measured 0 — it timed a no-op `synchronize()` (the prior comment
+        // claiming `run_with_graph` returns immediately was wrong; it blocks).
+        // `launch_us` (run_with_graph wall) − `kernel_us` = host launch overhead
+        // (~400 launches/step at capture-OFF). Profiling-only; default off → no
+        // events created → byte-identical.
+        #[cfg(feature = "cuda")]
+        let evt_start: Option<rullur_cuda::ffi::CudaEventT> = if t_host.is_some() {
+            use rullur_core::Backend;
+            self.session
+                .backend()
+                .as_any()
+                .downcast_ref::<rullur_cuda::CudaBackend>()
+                .and_then(|b| b.record_event().ok())
+        } else {
+            None
+        };
         self.session.run_with_graph(batch_size).map_err(|e| {
             rullur_core::RullurError::Backend(format!("Decode run_with_graph failed: {}", e))
         })?;
-        // D025: `run_with_graph` enqueues async CUDA launches and returns
-        // immediately, so `t_launch` (below) is the CPU LAUNCH overhead, not
-        // kernel execution. An explicit `backend.synchronize()` waits for the
-        // queued kernels → `t_kernel` is the GPU kernel execution time. This
-        // sync exists ONLY when profiling (default off → byte-identical).
+        #[cfg(feature = "cuda")]
+        let evt_end: Option<rullur_cuda::ffi::CudaEventT> = if evt_start.is_some() {
+            use rullur_core::Backend;
+            self.session
+                .backend()
+                .as_any()
+                .downcast_ref::<rullur_cuda::CudaBackend>()
+                .and_then(|b| b.record_event().ok())
+        } else {
+            None
+        };
         if let Some(t_host) = t_host {
             let t_launch = Instant::now();
-            // `synchronize` is a `Backend` trait method (in scope — the reset
-            // block above calls `reset_request_state` the same way). Profiling
-            // only; result ignored.
-            let _ = self.session.backend().synchronize();
-            let t_kernel = Instant::now();
+            // `kernel_us` = true GPU kernel-execution time via CUDA events
+            // (non-CUDA backends / event-creation failure → 0).
+            #[cfg(feature = "cuda")]
+            let kernel_us: u128 = match (evt_start, evt_end) {
+                (Some(s), Some(e)) => {
+                    use rullur_core::Backend;
+                    let cuda_b = self
+                        .session
+                        .backend()
+                        .as_any()
+                        .downcast_ref::<rullur_cuda::CudaBackend>();
+                    let ms = cuda_b
+                        .and_then(|b| b.event_elapsed_ms(s, e).ok())
+                        .unwrap_or(0.0);
+                    if let Some(b) = cuda_b {
+                        b.destroy_event(s);
+                        b.destroy_event(e);
+                    }
+                    (ms * 1000.0) as u128
+                }
+                _ => 0,
+            };
+            #[cfg(not(feature = "cuda"))]
+            let kernel_us: u128 = 0;
+            let launch_us = t_launch.duration_since(t_host).as_micros();
+            // Host launch-issuance overhead = run_with_graph wall − GPU kernel
+            // time. This is what CUDA-graph capture would collapse (broken on
+            // sm_89 — see KV_CACHE_AND_GRAPH_CAPTURE.md).
+            let launch_overhead_us = launch_us.saturating_sub(kernel_us);
             let n = PROF_DECODE_COUNT.fetch_add(1, Ordering::Relaxed);
             if n < 1000 {
                 // Finer-grained host split (D026): reset = reset_request_state
@@ -1055,14 +1110,15 @@ impl ServableModel for SessionBackedModel {
                 let t_ar = t_after_reset.unwrap();
                 let t_ap = t_after_prepare.unwrap();
                 tracing::info!(
-                    "PROF_DECODE batch={} reset_us={} prepare_us={} upload_us={} host_us={} launch_us={} kernel_us={}",
+                    "PROF_DECODE batch={} reset_us={} prepare_us={} upload_us={} host_us={} launch_us={} kernel_us={} launch_overhead_us={}",
                     batch_size,
                     t_ar.duration_since(t0).as_micros(),
                     t_ap.duration_since(t_ar).as_micros(),
                     t_host.duration_since(t_ap).as_micros(),
                     t_host.duration_since(t0).as_micros(),
-                    t_launch.duration_since(t_host).as_micros(),
-                    t_kernel.duration_since(t_launch).as_micros()
+                    launch_us,
+                    kernel_us,
+                    launch_overhead_us,
                 );
             }
         }
