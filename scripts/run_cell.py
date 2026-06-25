@@ -161,6 +161,7 @@ def create_instance(offer: dict, label: str, onstart_b64: str,
                     enable_fused_qkv: bool = False,
                     enable_paged_kv: bool = False,
                     enable_paged_debug: bool = False,
+                    enable_profile_decode: bool = False,
                     skip_bench: bool = False) -> int | None:
     # CUDA graph capture default: OFF. The runtime classifier in rullur-cuda
     # defaults to "cuda-ada" (sm_version=89) when RULLUR_CUDA_ARCH/CUDA_ARCH
@@ -204,6 +205,14 @@ def create_instance(offer: dict, label: str, onstart_b64: str,
     # overlap) and seq_lens are per-request. Only meaningful with paged + batch>1.
     if enable_paged_debug:
         env["RULLUR_PAGED_DEBUG"] = "1"
+    # D025 decode-step profiling: emit per-decode-forward PROF_DECODE INFO
+    # lines splitting the step into host_us / launch_us (async CUDA launch CPU
+    # overhead) / kernel_us (explicit backend.synchronize). Used to confirm
+    # whether per-step overhead (launch + host) dominates the ~7ms TinyLlama
+    # decode TPOT — the re-framed throughput bottleneck. See
+    # docs/findings/PAGED_DECODE_KERNEL_IS_BATCHED.md + DECISIONS D025.
+    if enable_profile_decode:
+        env["RULLUR_PROFILE_DECODE"] = "1"
     # RULLUR_SKIP_BENCH=1 (with --skip-bench) skips the bench+eval suites in
     # vast_test_payload.sh so the batched-decode identity probe is the first
     # (and only) batch>1 workload — lets the first-N-fire PAGED_DEBUG dumps
@@ -299,6 +308,7 @@ def build_onstart(*, run_id: str, cell_id: str, hf_name: str, gpu_tier: str,
                   enable_fused_qkv: bool = False,
                   enable_paged_kv: bool = False,
                   enable_paged_debug: bool = False,
+                  enable_profile_decode: bool = False,
                   skip_bench: bool = False) -> str:
     cuda_graph_env = (
         'RULLUR_FORCE_CUDA_GRAPH="1"'
@@ -329,6 +339,15 @@ def build_onstart(*, run_id: str, cell_id: str, hf_name: str, gpu_tier: str,
         'RULLUR_PAGED_DEBUG="1"'
         if enable_paged_debug
         else 'RULLUR_PAGED_DEBUG=""'
+    )
+    # D025 decode-step profiling: empty when off (harmless no-op export);
+    # `RULLUR_PROFILE_DECODE="1"` when on. Read in SessionBackedModel::
+    # forward_decode (session_model.rs) to gate the PROF_DECODE host/launch/
+    # kernel timing split. Default off keeps the decode path byte-identical.
+    profile_decode_env = (
+        'RULLUR_PROFILE_DECODE="1"'
+        if enable_profile_decode
+        else 'RULLUR_PROFILE_DECODE=""'
     )
     # RULLUR_SKIP_BENCH=1 (with --skip-bench): empty when off so the export is a
     # harmless no-op; "1" when on. vast_test_payload.sh gates the bench+eval
@@ -519,6 +538,9 @@ export {paged_kv_env}
 # Paged batch>1 decode contamination diagnostic: default off (empty); on dumps
 # the device block_tables/seq_lens once on the first batch>1 decode step.
 export {paged_debug_env}
+# D025 decode-step profiling: default off (empty); on emits PROF_DECODE INFO
+# lines splitting each decode forward into host_us / launch_us / kernel_us.
+export {profile_decode_env}
 # Skip bench+eval so the batched-decode probe is the only batch>1 workload
 # (lets the first-N-fire PAGED_DEBUG dumps capture the probe batch).
 export {skip_bench_env}
@@ -575,6 +597,11 @@ def main() -> int:
     ap.add_argument("--paged-debug", action="store_true",
                     help="Set RULLUR_PAGED_DEBUG=1 — dump device block_tables/seq_lens once on "
                          "the first batch>1 decode step (paged-batch>1 contamination diagnostic).")
+    ap.add_argument("--profile-decode", action="store_true",
+                    help="Set RULLUR_PROFILE_DECODE=1 (D025) — emit per-decode-forward PROF_DECODE "
+                         "INFO lines splitting the step into host_us / launch_us / kernel_us, to "
+                         "confirm whether per-step overhead dominates decode TPOT. Use with "
+                         "--enable-paged-kv to profile the paged path.")
     ap.add_argument("--skip-bench", action="store_true",
                     help="Set RULLUR_SKIP_BENCH=1 — skip the bench+eval suites so the "
                          "batched-decode identity probe is the FIRST (and only) batch>1 "
@@ -601,6 +628,7 @@ def main() -> int:
         enable_fused_qkv=args.enable_fused_qkv,
         enable_paged_kv=args.enable_paged_kv,
         enable_paged_debug=args.paged_debug,
+        enable_profile_decode=args.profile_decode,
         skip_bench=args.skip_bench,
     )
     onstart_b64 = base64.b64encode(onstart.encode()).decode()
@@ -626,6 +654,7 @@ def main() -> int:
                           enable_fused_qkv=args.enable_fused_qkv,
                           enable_paged_kv=args.enable_paged_kv,
                           enable_paged_debug=args.paged_debug,
+                          enable_profile_decode=args.profile_decode,
                           skip_bench=args.skip_bench)
     if iid is None:
         return 1

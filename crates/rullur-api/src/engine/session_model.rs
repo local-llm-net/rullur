@@ -12,7 +12,9 @@ use rullur_distributed::{DistributedBackend, ProcessGroup};
 use rullur_executor::{
     GenerationOutput, GenerationParams, InferenceSession, PagedKVCache, ServableModel,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 use super::LayerBoundary;
 
@@ -59,6 +61,25 @@ pub(super) fn paged_kv_enabled() -> bool {
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false)
 }
+
+/// Read the `RULLUR_PROFILE_DECODE` env gate (D025). When set, `forward_decode`
+/// emits per-decode-forward `PROF_DECODE` INFO lines splitting the step into
+/// `host_us` (reset + shape-morph + set_input + upload_paged_state +
+/// set_decode_batch_state), `launch_us` (`run_with_graph` — async CUDA launches,
+/// so this is the CPU launch overhead, NOT kernel execution), and `kernel_us`
+/// (an explicit `backend.synchronize()` after the launches — the GPU kernel
+/// execution time). Bounded to the first 1000 forwards (atomic counter) to
+/// avoid log flooding on long benches while covering both batch=1 and batch>1
+/// phases. Default off → no sync added → default path byte-identical. See
+/// `docs/findings/PAGED_DECODE_KERNEL_IS_BATCHED.md`.
+pub(super) fn profile_decode_enabled() -> bool {
+    std::env::var("RULLUR_PROFILE_DECODE")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+}
+
+/// Counter for `PROF_DECODE` lines emitted (bounds logging to 300 forwards).
+static PROF_DECODE_COUNT: AtomicU64 = AtomicU64::new(0);
 
 #[allow(dead_code)]
 impl SessionBackedModel {
@@ -916,6 +937,13 @@ impl ServableModel for SessionBackedModel {
         let seq_len = input_ids.shape()[1];
         let total_seq_len = seq_lens.first().copied().unwrap_or(seq_len);
 
+        // D025 decode-step profiling (env-gated `RULLUR_PROFILE_DECODE`). `t0`
+        // marks the start of the host-work region (reset + shape-morph + uploads
+        // + set_decode_batch_state); `t_host` is captured just before
+        // `run_with_graph`. Default off → `None` → no timing overhead.
+        let prof = profile_decode_enabled();
+        let t0 = if prof { Some(Instant::now()) } else { None };
+
         // Per-request reset on the GPU KV cache, then per-pass counter reset.
         // Reset EVERY request in the batch (D011 step 2a); with the default
         // gpu_max_batch=1 the batcher gates request_ids to ≤1 entry, so this
@@ -998,9 +1026,34 @@ impl ServableModel for SessionBackedModel {
         // sized [batch, 1] for the host->device copy.
 
         // Use CUDA graph replay when enabled (static-shape decode step)
+        // `t0.is_some()` borrows (not moves) so `t0.unwrap()` below is sound.
+        let t_host = if t0.is_some() { Some(Instant::now()) } else { None };
         self.session.run_with_graph(batch_size).map_err(|e| {
             rullur_core::RullurError::Backend(format!("Decode run_with_graph failed: {}", e))
         })?;
+        // D025: `run_with_graph` enqueues async CUDA launches and returns
+        // immediately, so `t_launch` (below) is the CPU LAUNCH overhead, not
+        // kernel execution. An explicit `backend.synchronize()` waits for the
+        // queued kernels → `t_kernel` is the GPU kernel execution time. This
+        // sync exists ONLY when profiling (default off → byte-identical).
+        if let Some(t_host) = t_host {
+            let t_launch = Instant::now();
+            // `synchronize` is a `Backend` trait method (in scope — the reset
+            // block above calls `reset_request_state` the same way). Profiling
+            // only; result ignored.
+            let _ = self.session.backend().synchronize();
+            let t_kernel = Instant::now();
+            let n = PROF_DECODE_COUNT.fetch_add(1, Ordering::Relaxed);
+            if n < 1000 {
+                tracing::info!(
+                    "PROF_DECODE batch={} host_us={} launch_us={} kernel_us={}",
+                    batch_size,
+                    t_host.duration_since(t0.unwrap()).as_micros(),
+                    t_launch.duration_since(t_host).as_micros(),
+                    t_kernel.duration_since(t_launch).as_micros()
+                );
+            }
+        }
 
         // TP all-reduce placeholder after decode forward
         if self.distributed_backend.is_some() && self.tp_group.is_some() {
