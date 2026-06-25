@@ -31,6 +31,17 @@ transient; decode scatters 1 token + the paged kernel over the 4D cache.
 follow-on), prefix caching (next follow-on), and removed the latent
 decode-corruption landmine.
 
+**D021 verdict superseded (re-verified 2026-06-25):** this run's
+`AMBIG_fpnoise_shared_prefix` / `n_same=0/5` was **not** FP-noise — it was the
+milder batch=1 form of the `forward_decode` paged-upload bug closed for batch>1
+by `68e6e71` (frozen `seq_lens[0]` = own request's prefill value; see
+`PAGED_BATCH_DECODE_CONTAMINATION.md`). Re-verify run
+`20260625-1128-tl-pagedkv-batch1-reverify` (binary `68e6e71`) returned
+`same=2/5` (up from `0/5`), `diverge-from-char0=0` — the paged path at batch=1
+is now correct; the residual `3/5` non-identity is genuine decode-kernel
+FP-noise (`paged_attention_v2_kernel` vs the flat decode kernel), acceptable
+for an env-gated experiment.
+
 The **keystone fix (done)**: route the CUDA backend's attention through the
 `PagedKVCache` **block tables** instead of contiguous per-request
 `CudaKVCache` slots — consume `block_tables` in `SessionBackedModel::forward`

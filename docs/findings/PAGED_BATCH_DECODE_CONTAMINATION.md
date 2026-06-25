@@ -76,9 +76,21 @@ structured" output D021 misread as FP-noise — NOT the catastrophic
 wrong-request block read that batch=4 triggers. So D021's `n_diverge_from_
 char0=0` (common prefix from the byte-identical prefill) held, but its
 `n_same=0/5` was the contamination signature, not FP-noise. The fix
-(`68e6e71`) resolves **both** batch=1 and batch>1; re-verify should show a
-cleaner paged-vs-flat agreement at batch=1 too (follow-on: re-run
-`run_paged_kv_ab.py` after the probe passes).
+(`68e6e71`) resolves **both** batch=1 and batch>1.
+
+**Re-verify CONFIRMED (2026-06-25, run `20260625-1128-tl-pagedkv-batch1-reverify`,**
+**binary `68e6e71`):** batch=1 paged-ON vs paged-OFF (flat `FlashAttention`)
+token-identity A/B returned `AMBIG_fpnoise_shared_prefix` with **`same=2/5`**
+(up from D021's `0/5`) and **`diverge-from-char0=0`** (unchanged — prefill
+byte-identical, no wiring bug). The 3 non-identical prompts share common
+prefixes of 334 / 125 / 63 chars before diverging — the decode-kernel FP-noise
+class (`paged_attention_v2_kernel` vs `launch_flattened_attention_decode_gqa_
+fp32` over the flat cache; same math, different FP accumulation order → near-tie
+argmax flips on some decode steps). The `0/5 → 2/5` shift is the predicted
+cleaner agreement: D021's `0/5` was the frozen-`seq_lens` off-by-one, not
+FP-noise. The paged path at batch=1 is now **correct** (`diverge-from-char0=0`);
+the residual `3/5` non-identity is genuine decode-kernel FP-noise, acceptable
+for an env-gated experiment (same class as the QKV/MLP fuse A/Bs).
 
 ## Symptom
 

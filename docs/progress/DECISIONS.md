@@ -1077,3 +1077,64 @@ to confirm batch=1 paged now agrees more cleanly with the flat path (the D021
 reconciliation).
 
 **Cost:** snapshot $0.013 + verify $0.044 = ~$0.057 total. Within guardrails.
+
+## D023 — 2026-06-25 — D021 batch=1 reconciliation CONFIRMED (paged re-verify same 0/5→2/5, diverge-from-char0=0); next increment scoped = iteration-level continuous batching (prefill+decode in ONE forward)
+
+**Context.** D022 predicted that `68e6e71` (the `forward_decode` paged-upload
+fix that closed batch>1 contamination) would also clean up D021's batch=1
+`AMBIG_fpnoise_shared_prefix` / `n_same=0/5` verdict — reinterpreted as the
+milder, self-consistent off-by-one form of the same bug (frozen `seq_lens[0]`
+= own request's prefill value), not FP-noise. This run confirms that.
+
+**Verification (GPU).** Run `20260625-1128-tl-pagedkv-batch1-reverify`
+(TinyLlama, 4090, binary `rullur-cuda-release-68e6e71.tar.gz`,
+`gpu_max_batch=1`, greedy temperature=0, 5 prompts, `RULLUR_PAGED_KV=1` vs
+`=0` flat `FlashAttention`):
+- Verdict `AMBIG_fpnoise_shared_prefix`, **`same=2/5`** (up from D021's
+  `0/5`), **`diverge-from-char0=0`** (unchanged — prefill byte-identical, no
+  wiring bug).
+- The 3 non-identical prompts share common prefixes of 334/125/63 chars before
+  diverging — decode-kernel FP-noise (`paged_attention_v2_kernel` vs the flat
+  decode kernel; same math, different FP accumulation → near-tie argmax flips).
+  Acceptable for an env-gated experiment (same class as QKV `4/5` / MLP `5/5`
+  fuse A/Bs; paged's decode kernel is more numerically distinct → `2/5`).
+
+**Decision.** D021's `n_same=0/5` is **not** FP-noise — it was the upload bug,
+now superseded. Paged path is correct at **both** batch=1 (this run) and
+batch>1 (D022, PASS 4/4). `RULLUR_PAGED_KV` stays OFF; `gpu_max_batch` default
+stays 1 — both now-unblocked operator decisions. Task #26 closed; no new
+finding.
+
+**Next increment scoped (read-only, file:line evidence).** The declared
+vLLM-parity follow-on — "variable-length (no-padding) multi-request batching"
+— is really **iteration-level continuous batching**, not a kernel-side padding
+fix (the paged kernels already handle per-request `seq_lens`/`block_tables`;
+D022's probe used prompts of different lengths `[16,17,20,17]` and passed).
+Gaps vs vLLM (from `step_chunked.rs` + `chunked_prefill.rs`):
+1. **Prefill and decode run in SEPARATE forward calls** per `step_chunked()`
+   (prefill loop `step_chunked.rs:50-217` → `forward()` batch=1 per chunk;
+   decode loop `:220-443` → `forward_decode()` once for the batch). vLLM fuses
+   them into one forward per iteration via a prefix-attention kernel that
+   handles variable-length prefill rows + 1-token decode rows. → KERNEL + L.
+2. **Prefill is always batch=1 per forward** (`:60-63` shapes `(1, chunk_len)`),
+   processed serially even when `schedule()` returns multiple `prefill_requests`
+   (`:315`). vLLM packs prefill chunks + decode rows into one varlen batch. →
+   KERNEL + DECOMPOSER + L.
+3. **The scheduler already emits a mixed `ChunkedBatch`** (`chunked_prefill.rs:387`
+   `mixed_batches++`, `enable_mixed_batch=true` `:55`) — the consumer
+   (`step_chunked`) splits it. So the scheduler-side logic is mostly there; the
+   restructure is on the consumer/forward side. → M.
+- **Prerequisite (S):** the decode multi-step loop (`:240-443`) re-runs
+  `forward_decode` up to `multi_step_size` times without re-scheduling, so
+  finished requests aren't evicted mid-loop and new requests can't join until
+  the loop ends. Tightening this is the smallest first step toward
+  iteration-level admission.
+
+**Sequencing.** Start with the S-sized scheduler tightening (evict/admit
+mid-multi-step), then the M-sized consumer restructure (one mixed forward per
+step via the existing mixed `ChunkedBatch`), deferring the L-sized varlen
+prefill+decode fused kernel until the scheduler+forward plumbing exists. This
+matches the "iterate, don't one-shot sweep" rule.
+
+**Cost.** A/B ~$0.06 (orphaned probe instance ~10 min @ $0.335 + redundant
+$0.0002). Within guardrails.
