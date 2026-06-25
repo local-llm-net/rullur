@@ -255,6 +255,29 @@ hand-edit it. The frontmatter schema is defined in `_TEMPLATE.md`.
   arm, so it **falls back to the CPU bridge** on GPU — correct but slow, not
   broken; mamba/dbrx/mpt/starcoder use it); full fused GEMM+split in one kernel
   (MLP analogue of `FusedQkvProjection::forward_full`).
+- **Device-buffer free-list pool is wired into the CUDA path, env-gated OFF by
+  default** (`RULLUR_BUFFER_POOL=1` to enable; commit `eb7e2ab`; a **separate**
+  flag from the fuses/`RULLUR_PAGED_KV`). When set, `CudaBackend::allocate_buffer`
+  reuses a freed same-size buffer from `free_pool` (no `cudaMalloc`, no zeroing
+  H2D copy) and `free_buffer` returns it to the pool (no `cudaFree`) —
+  eliminating the per-step `prepare_for_decode_batch` grow/shrink cost at batch>1
+  (the D026 host-path culprit: `host_us` 57us@batch1 vs ~5ms@batch2, scaling
+  linearly with batch — the direct mechanism for the old "batch>1 ≈ batch=1"
+  zero-throughput-gain). The default OFF path stays byte-identical (fresh
+  `cudaMalloc`+zero on allocate, `cudaFree` on free). Correctness-preserving
+  because the resized buffers are transient activations always overwritten
+  before read; persistent buffers (4D paged KV cache) are 4D-shaped → never
+  match a resize arm → allocated once at init (pool miss → zeroed). **Verified
+  GPU** (run `20260625-1245-tl-bufpool-perf`, TinyLlama, 4090, `eb7e2ab`):
+  same-instance PROF_DECODE batch=2 `host_us` 5025→225us (**22× drop**),
+  `prepare_us` ~5000→201us (~25× drop), batch>1 now 1.76× cheaper per token
+  than batch=1 (was zero gain), sharegpt **+61%** aggregate throughput
+  (86.4→139.0 t/s; synthetic parity 132.5 vs 131.2 — batch=1-dominated), probe
+  PASS 4/4 byte-identical, 0 regressions. `launch_us` now dominates (>95%) —
+  the next decode-TPOT keystone is the ~400-launches/step at capture-OFF
+  (CUDA-graph capture, broken on sm_89). The default stays OFF; flipping it is a
+  separate operator decision (exactly like `RULLUR_PAGED_KV`/`gpu_max_batch`).
+  See `docs/findings/DECODE_BATCH_BUFFER_REALLOC.md` + DECISIONS D027.
 - **Paged-KV bridge is wired into the CUDA path, env-gated OFF by default**
   (`RULLUR_PAGED_KV=1` to enable; a **separate** flag from `RULLUR_FUSED_QKV`/
   `RULLUR_FUSED_MLP`). When set, the decomposer emits `PagedAttentionV2` (one

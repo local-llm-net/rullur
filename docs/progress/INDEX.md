@@ -8,9 +8,9 @@
 
 ## Status board
 
-- Total runs: **31**
-- Status: fail: 7 | partial: 4 | pass: 20
-- Total logged GPU spend: **$2.70**
+- Total runs: **32**
+- Status: fail: 7 | partial: 4 | pass: 21
+- Total logged GPU spend: **$2.72**
 - Date range: 2026-06-12 .. 2026-06-25
 
 ## Runs (most recent first)
@@ -21,6 +21,7 @@
 | 2026-06-25 | [20260625-1128-tl-pagedkv-batch1-reverify](runs/20260625-1128-tl-pagedkv-batch1-reverify.md) | rullur | TinyLlama/TinyLlama-1.1B-Chat-v1.0 | RTX-4090 (sm_89) | pass | $0.06 | PAGED_KV_EXECUTION_DISCONNECT.md, PAGED_BATCH_DECODE_CONTAMINATION.md | paged-kv, ab, batch1, d021-reconciliation, fp-noise, gpu-max-batch |
 | 2026-06-25 | [20260625-1143-tl-paged-batch4-perf](runs/20260625-1143-tl-paged-batch4-perf.md) | rullur | TinyLlama/TinyLlama-1.1B-Chat-v1.0 | RTX-4090 (sm_89) | pass | $0.03 | PAGED_KV_EXECUTION_DISCONNECT.md, PAGED_BATCH_DECODE_CONTAMINATION.md | paged-kv, batch-decode, perf, throughput, operator-decision, gpu-max-batch |
 | 2026-06-25 | [20260625-1216-tl-profdecode](runs/20260625-1216-tl-profdecode.md) | rullur | TinyLlama/TinyLlama-1.1B-Chat-v1.0 | RTX-4090 (sm_89) | pass | $0.03 | PAGED_DECODE_KERNEL_IS_BATCHED.md | profiling, decode-tpot, host-launch-kernel-split, batch-scaling, paged-kv, gpu-max-batch, d025, d026 |
+| 2026-06-25 | [20260625-1245-tl-bufpool-perf](runs/20260625-1245-tl-bufpool-perf.md) | rullur | TinyLlama/TinyLlama-1.1B-Chat-v1.0 | RTX-4090 (sm_89) | pass | $0.03 | DECODE_BATCH_BUFFER_REALLOC.md, PAGED_DECODE_KERNEL_IS_BATCHED.md | perf, decode-tpot, host-path-fix, buffer-pool, batch-scaling, paged-kv, gpu-max-batch, d026, d027 |
 | 2026-06-24 | [20260624-1540-tl-paged-batch4-verify](runs/20260624-1540-tl-paged-batch4-verify.md) | rullur | TinyLlama-1.1B-Chat-v1.0 | RTX-4090 (sm_89) | partial | $0.03 | PAGED_BATCH_DECODE_CONTAMINATION.md, PAGED_KV_EXECUTION_DISCONNECT.md | paged-kv, batch-decode, contamination, gpu-max-batch |
 | 2026-06-23 | [20260623-0012-tl-fusedqkv-ab](runs/20260623-0012-tl-fusedqkv-ab.md) | rullur | TinyLlama/TinyLlama-1.1B-Chat-v1.0 | RTX-4090 (sm_89) | pass | $0.21 | FUSED_QKV_PROJ_WIREUP.md | fused-qkv, perf, cuda, gqa, parity, env-gated |
 | 2026-06-23 | [20260623-0230-tl-fusedmlp-ab](runs/20260623-0230-tl-fusedmlp-ab.md) | rullur | TinyLlama/TinyLlama-1.1B-Chat-v1.0 | RTX-4090 (sm_89) | pass | $0.07 | FUSED_MLP_GATE_UP_WIREUP.md | fused-mlp, perf, cuda, swiglu, parity, env-gated |

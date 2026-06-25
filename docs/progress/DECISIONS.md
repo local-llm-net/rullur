@@ -1322,3 +1322,64 @@ nsys on the batch=1 path to split launch/kernel. No operator default flip
 (unchanged).
 
 **Cost.** $0.034 (cell $0.030 + snapshot $0.004). Within guardrails.
+
+---
+
+## D027 — 2026-06-25 — Buffer free-list pool eliminates the batch>1 host-path killer (D026 fix, verified)
+
+**Context.** D026 (`20260625-1216-tl-profdecode`, `bb7d13b`) pinned the batch>1
+throughput killer as the HOST path: `host_us` 57 us@batch=1 vs ~5.0 ms@batch=2
+(45.9% of the forward), scaling linearly with batch — the direct mechanism for
+"batch>1 ≈ batch=1" (D024). The only batch-differing host branch is
+`prepare_for_decode_batch` (`session.rs:482`), which grow/shrink-resizes every
+activation tensor's batch axis every decode step at batch>1; each `resize_buffer`
+= cudaMalloc + zeroing H2D copy (sync) + cudaFree + clear_graph_cache, ~12-20×/step.
+
+**Decision.** Ship the **free-list pool variant**, not the high-water-mark
+variant D026's plan named. `CudaBackend` (`rullur-cuda/src/lib.rs`, `eb7e2ab`)
+gains `free_pool: RwLock<HashMap<usize, Vec<CudaBuffer<u8>>>>`; `allocate_buffer`
+reuses a freed same-size buffer (no cudaMalloc, no zeroing) and `free_buffer`
+returns it to the pool (no cudaFree). Steady-state decode resize → O(1) hash
+ops. Env-gated `RULLUR_BUFFER_POOL=1`, default OFF (mirrors `RULLUR_FUSED_QKV`/
+`RULLUR_PAGED_KV`); default path byte-identical. `run_cell.py --buffer-pool`
+threads it.
+
+**Why pool over high-water-mark.** The high-water-mark fix (allocate once at
+`[max_batch,..]`, skip the resize loop) touches the shape-morph state machine
+shared between prefill (seq-axis restore) and decode-batch (batch-axis restore)
+— `restore_decode_shapes` is shared, and a high-water batch axis collides with
+`prepare_for_prefill`'s `[1,1,h]`-only match arms + the shape-heuristic weight
+classification (`[batch,hidden]` looks like a weight). The pool achieves the same
+goal (eliminate per-step device alloc/free) with **no shape-morph change** —
+surgical, lower-risk, correct-by-construction (activations are always
+overwritten before read; persistent 4D KV cache is 4D-shaped → never resized →
+zeroed once at init). See `docs/findings/DECODE_BATCH_BUFFER_REALLOC.md`.
+
+**Verified GPU** (run `20260625-1245-tl-bufpool-perf`, TinyLlama, 4090,
+`eb7e2ab`): batch=2 `host_us` 5025→225 us (**22× drop**, same-instance PROF_DECODE),
+`prepare_us` ~5000→201 us (**~25× drop**), batch=2 total/forward 11021→6324 us
+(1.74× faster), per-token batch=2 ~5511→3162 us (**batch>1 now 1.76× cheaper per
+token than batch=1** — was zero gain in D026). Throughput: sharegpt 86.4→139.0
+t/s (**+61%**, exercises batch>1 more); synthetic 131.2→132.5 t/s (parity,
+batch=1-dominated). Correctness byte-identical: probe PASS 4/4
+(`n_mismatches=0`), synthetic 5/5, sharegpt 6/6, 0 regressions (out-of-slots,
+reshape, Host-copy-mismatch, WHERE2, RequestId-not-found, panic, ERROR rullur
+all 0).
+
+**Residual / next.** `prepare_us` is now 201 us (was ~5 ms) — the residual is
+the unavoidable graph-metadata mutation (`Gemm m` update over all ops) + the
+`buffers` RwLock insert/remove per resize; a high-water-mark fix would drop it to
+the batch=1 ~35 us level (small, low priority now). `launch_us` now dominates
+(>95% at both batch sizes) — the synchronous ~400-launches/step at capture-OFF
+is the **next decode-TPOT keystone**: CUDA-graph capture (broken on sm_89,
+`KV_CACHE_AND_GRAPH_CAPTURE.md`) would collapse it; nsys to split launch/kernel
+first (D026 step 4, still open). Varlen kernel (D023) stays scoped to
+continuous-batching / padding-removal, NOT a decode-TPOT win.
+
+**Default stays OFF.** Flipping `RULLUR_BUFFER_POOL` is a separate operator
+decision (exactly like `RULLUR_FUSED_QKV`/`RULLUR_PAGED_KV`/`gpu_max_batch`).
+The paged-KV + `gpu_max_batch` operator-decision framing (D024) is unchanged —
+this fix just makes flipping them actually yield throughput.
+
+**Cost.** $0.050 (cell $0.028 + snapshot $0.0156 + 2 bad-egress probe aborts
+$0.003×2). Within guardrails.

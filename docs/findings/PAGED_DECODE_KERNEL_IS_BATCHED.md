@@ -190,17 +190,27 @@ a denser concurrent-decode workload to show a batch>2 win.
 
 1. ~~Profiling cell~~ — DONE (D026 above; per-step overhead confirmed for
    batch>1, host-path culprit pinned, varlen kernel refuted for decode-TPOT).
-2. **Finer-grained host timing** (cheap local edit + one cell): split `host_us`
-   into reset / prepare_for_decode_batch / upload / set_decode_batch to confirm
-   `prepare_for_decode_batch` is the 5 ms culprit.
-3. **If confirmed**: implement the allocate-at-max_batch-shape fix (S/M) + a
-   batched-decode throughput re-cell to measure the win.
+2. ~~Finer-grained host timing~~ — superseded: the e85489a finer-grained build
+   aborted on bad-egress hosts, so the fine `prepare_us` split was first
+   measured on the **fix** cell `20260625-1245-tl-bufpool-perf` (`eb7e2ab`,
+   which includes the e85489a split) WITH the pool ON — `prepare_us`=201 us at
+   batch=2 confirms the resize loop was the cost (and that it is now cheap).
+3. ~~If confirmed: implement the fix~~ — DONE. The host-path fix landed as
+   **`eb7e2ab`** (env-gated `RULLUR_BUFFER_POOL=1`, default OFF) — the
+   **free-list pool variant** (not the high-water-mark variant named above;
+   simpler, no shape-morph change). Verified GPU run
+   `20260625-1245-tl-bufpool-perf`: batch=2 `host_us` 5025→225 us (22× drop),
+   `prepare_us` ~5000→201 us (~25× drop), batch>1 now 1.76× cheaper per token
+   than batch=1, sharegpt +61% aggregate, probe 4/4 byte-identical, 0
+   regressions. See `docs/findings/DECODE_BATCH_BUFFER_REALLOC.md` (Closed by
+   `eb7e2ab`) + DECISIONS D027.
 4. **nsys on the batch=1 path** to split launch/kernel (the synchronous
-   `run_with_graph` confound) — informs whether CUDA-graph capture (broken on
-   sm_89, `KV_CACHE_AND_GRAPH_CAPTURE.md`) is worth scoping for batch=1 TPOT.
+   `run_with_graph` confound) — `launch_us` now dominates (>95% at both batch
+   sizes post-fix); informs whether CUDA-graph capture (broken on sm_89,
+   `KV_CACHE_AND_GRAPH_CAPTURE.md`) is worth scoping for batch=1 TPOT. OPEN.
 5. **Varlen kernel** (D023) stays queued — scoped to its actual value
    (continuous-batching / padding-removal: mixed prefill+decode in one forward),
-   NOT a decode-TPOT win. Lower priority than the host-path fix.
+   NOT a decode-TPOT win. Lower priority than the (now-closed) host-path fix.
 
 ## Refs
 
