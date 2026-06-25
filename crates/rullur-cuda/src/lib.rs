@@ -382,16 +382,30 @@ impl CudaBackend {
     }
 
     /// Elapsed GPU milliseconds between a `start` and `end` event pair (both
-    /// must have been recorded). Caller ensures `end` was recorded after (and
-    /// the stream has advanced past it — `executor.execute` syncs, so an `end`
-    /// recorded after `run_with_graph` is already complete). Returns the true
-    /// GPU kernel-execution time between the two marks.
+    /// must have been recorded). The `end` event is recorded AFTER
+    /// `run_with_graph` returns — but `executor.execute`'s sync drains the
+    /// stream only up to the kernels; the `end` record (queued after) is still
+    /// PENDING when we reach this call, so `cudaEventElapsedTime` would return
+    /// `cudaErrorNotReady` (silently → kernel_us=0 via the caller's
+    /// `unwrap_or(0.0)`). We therefore `cudaEventSynchronize(end)` first to
+    /// block until the `end` record completes. `start` was recorded before the
+    /// kernels and is already complete (execute synced). Returns the true GPU
+    /// kernel-execution time between the two marks.
     pub fn event_elapsed_ms(
         &self,
         start: ffi::CudaEventT,
         end: ffi::CudaEventT,
     ) -> RullurResult<f32> {
         unsafe {
+            // Wait for the `end` event's record to be processed by the GPU
+            // (it was queued after execute's sync, so it is still pending).
+            let r = ffi::cudaEventSynchronize(end);
+            if r != ffi::CUDA_SUCCESS {
+                return Err(RullurError::Cuda(format!(
+                    "cudaEventSynchronize(end) failed: {}",
+                    r
+                )));
+            }
             let mut ms: f32 = 0.0;
             let r = ffi::cudaEventElapsedTime(&mut ms, start, end);
             if r != ffi::CUDA_SUCCESS {
