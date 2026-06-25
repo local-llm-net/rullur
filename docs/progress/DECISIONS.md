@@ -1540,3 +1540,63 @@ effort.
 attempt's hung-rclone host 34369607, DELETEd). No snapshot rebuild (binary
 `b6039a7` already had the fuse + event-split code). Total D029 ≈ **$0.05**. Within
 guardrails.
+
+## D030 — 2026-06-25 — batch>1 is a REALIZED aggregate throughput win (×3.17 at batch=4); operators flip gpu_max_batch+buffer-pool for throughput; D024 "no-win" superseded (was pre-pool); absolute TPOT gap vs vLLM remains (kernel-efficiency, not launch/fuses)
+
+**Question (D027/D028/D029 follow-on).** D027 showed batch=2 is 1.76× cheaper per
+token post-buffer-pool (per-forward); D028 showed the paged decode kernel is
+batched (scales across batch); D029 closed fuses (≤3%, not a decode-TPOT win).
+But the synthetic/sharegpt bench only sustains batch=1/2 (fuse-ON cell's
+PROF_DECODE: 876 batch=1 + 124 batch=2, ZERO batch=3/4), so the per-forward win was
+never realized as AGGREGATE throughput. D024's "batch4 ≈ batch1 no-win" was PRE-pool
+(confounded by the 45.9% host-resize overhead). Does batch>1 give real AGGREGATE
+throughput post-pool, with a workload dense enough to force batch=4?
+
+**Measurement.** New dense concurrent-decode probe `probe_concurrent_throughput.py`
+(3fa096b, wired into `vast_test_payload.sh` after the identity probe): fires N=4
+long-decode (max_tokens=256, greedy) requests at once → forces the scheduler to
+pack `gpu_max_batch` → compares aggregate tok/s concurrent (batch=N) vs sequential
+(batch=1). Cell `20260625-144719-tl-batch1-thruput` (binary `b6039a7`, src
+`3fa096b`, fuses OFF, `RULLUR_PAGED_KV=1` + `RULLUR_PROFILE_DECODE=1` +
+`RULLUR_BUFFER_POOL=1` + `gpu_max_batch=4`, $0.0294). No binary rebuild (Python+
+shell only; src tarball rebuilt+uploaded free via local `git archive`).
+
+**Result.**
+
+| phase | tokens | wall_s | tok/s |
+|---|---|---|---|
+| sequential (batch=1) | 1024 | 6.43 | 159.3 |
+| concurrent (batch=4) | 1024 | 2.03 | 505.2 |
+| **multiplier** | | | **×3.17 (WIN)** |
+
+The 4 concurrent requests finished in 2.03s vs 6.43s sequential (4× the work in
+0.32× the wall time). The throughput math implies batch=4 kernel ≈ 1.2× batch=1
+(~6.6 ms decode-step vs 5.5 ms, incl. prefill amortization) → 4 requests in 1.2×
+the kernel time → ~3.3× cheaper per token → matches the 3.17× multiplier. The
+paged kernel scales near-linearly to batch=4 (GEMM-bound, fills the 128 SMs) —
+D028's "kernel is batched + parallelized across batch" confirmed at throughput.
+
+**Decision.** **batch>1 is a REALIZED aggregate throughput win — ×3.17 at batch=4.
+Operators SHOULD flip `gpu_max_batch=4` + `RULLUR_BUFFER_POOL=1` for throughput.**
+This decisively supersedes D024's pre-pool "no-win" (the buffer pool D027 +
+per-request decode launch loop D011 step 3 + batched paged kernel D021 together
+deliver real batch>1 throughput once a dense workload forces batch=4). The
+`gpu_max_batch` default stays 1 (a separate operator decision), but D030 now
+provides the data that flipping `gpu_max_batch=4` + `RULLUR_BUFFER_POOL=1` yields
+3.17× aggregate decode throughput on TinyLlama/4090. The default bench
+(synthetic/sharegpt) under-reports batch>1 throughput by ~3× (only sustains
+batch=1/2) — `probe_concurrent_throughput.py` is now the batch>1 throughput gate.
+
+**The absolute TPOT gap vs vLLM remains (~3× slower per-token: rullur 159 tok/s
+batch=1 vs vLLM ~500 tok/s).** This is a KERNEL-EFFICIENCY gap (rullur's ~400 small
+memory-bound GEMV kernels, ~5.5 ms — D028), NOT launch overhead (D028: ~0) and NOT
+fuses (D029: ≤3%). The long-term lever is DEEP kernel fusion (QKV+RoPE+attention
+in one kernel, like vLLM's fused kernels) — L-sized, distinct from the simple
+QKV/MLP GEMM-merge fuses (D018/D019, which D029 showed don't help decode). Next
+throughput increments toward vLLM parity: (1) the varlen kernel (D023 —
+continuous-batching / padding-removal, denser packing, mixed prefill+decode in one
+forward); (2) deep kernel fusion.
+
+**Cost.** $0.0294 (cell, instance 42537603, ~5 min) + $0 (first attempt's offer-gone
+race, offer 38705175 `no_such_ask` create_fail, no instance). Total D030 ≈ $0.03.
+Within guardrails.

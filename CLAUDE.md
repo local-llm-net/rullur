@@ -173,7 +173,22 @@ hand-edit it. The frontmatter schema is defined in `_TEMPLATE.md`.
   sharegpt 6/6 (was 2/6 broken pre-fix), and batch=4 beat batch=1 (synthetic
   TTFT 61.9 vs 85.7 ms, +19% aggregate throughput). The `gpu_max_batch` default
   stays 1 — flipping it is a separate operator decision now that batch>1 decode
-  is correct. The approach is decode-only static batching on the flat
+  is correct. **D030 (2026-06-25) now provides the throughput DATA for that
+  decision: a dense concurrent-decode probe (`probe_concurrent_throughput.py`,
+  run `20260625-144719-tl-batch1-thruput`, binary `b6039a7`, paged+buffer-pool,
+  `gpu_max_batch=4`, fuses OFF) measured batch=4 = **×3.17 aggregate throughput**
+  (505.2 vs 159.3 tok/s) — batch>1 is a REALIZED win, decisively superseding
+  D024's pre-pool "no-win" (which was confounded by the host-resize overhead
+  D027 fixed). The paged kernel scales near-linearly to batch=4 (~1.2× batch=1
+  kernel for 4× the work → GEMM-bound, fills the 128 SMs). The default
+  synthetic/sharegpt bench only sustains batch=1/2 → under-reports batch>1
+  throughput by ~3×; `probe_concurrent_throughput.py` (wired into
+  `vast_test_payload.sh` after the identity probe) is the batch>1 throughput
+  gate. See DECISIONS D030. The absolute TPOT gap vs vLLM remains (~3× slower
+  per-token: rullur 159 tok/s batch=1 vs vLLM ~500) — a KERNEL-EFFICIENCY gap
+  (the ~400 small memory-bound GEMV kernels, ~5.5 ms, D028), NOT launch overhead
+  (D028: ~0) and NOT fuses (D029: ≤3%); the long-term lever is deep kernel
+  fusion (QKV+RoPE+attn in one kernel, like vLLM's) + the varlen kernel (D023).** The approach is decode-only static batching on the flat
   `CudaKVCache` (zero CUDA kernel-signature changes; per-request launch loop
   with `batch_size=1`); the LARGE paged-KV bridge (4D `[layers, blocks,
   block_size, hidden]` layout + `PagedAttentionV2` + zero-copy prefix caching)
