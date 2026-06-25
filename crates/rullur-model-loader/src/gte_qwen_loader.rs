@@ -16,7 +16,7 @@ mod tests {
 
     #[test]
     fn test_gte_qwen_weight_names() {
-        let names = GteQwenWeightNames::new(32, true);
+        let names = GteQwenWeightNames::new(32, true, false);
 
         assert_eq!(names.token_embeddings, "model.embed_tokens.weight");
         assert_eq!(names.final_norm, "model.norm.weight");

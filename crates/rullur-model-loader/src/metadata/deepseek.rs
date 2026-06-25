@@ -35,6 +35,7 @@ impl ModelMetadata {
             routed_scaling_factor: Some(1.0),
             rope_head_dim: Some(64),
             tie_word_embeddings: false,
+            has_attention_bias: false,
             eos_token_id: None,
         }
     }
@@ -65,6 +66,7 @@ impl ModelMetadata {
             routed_scaling_factor: Some(1.0),
             rope_head_dim: Some(64),
             tie_word_embeddings: false,
+            has_attention_bias: false,
             eos_token_id: None,
         }
     }
@@ -100,6 +102,7 @@ impl ModelMetadata {
             routed_scaling_factor: Some(2.5), // V3 uses higher scaling
             rope_head_dim: Some(64),
             tie_word_embeddings: false,
+            has_attention_bias: false,
             eos_token_id: None,
         }
     }

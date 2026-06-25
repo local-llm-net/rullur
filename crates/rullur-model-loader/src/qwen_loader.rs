@@ -26,6 +26,11 @@ pub struct QwenWeightNames {
 
     /// Whether attention biases are used
     pub has_attention_bias: bool,
+
+    /// Whether lm_head is tied to token_embeddings (no on-disk lm_head.weight
+    /// when tied, e.g. Qwen2.5-0.5B). When true, `lm_head` is omitted from the
+    /// name lists (the graph reuses `token_embeddings`).
+    pub tie_word_embeddings: bool,
 }
 
 /// Weight names for a single Qwen layer
@@ -64,7 +69,11 @@ impl QwenWeightNames {
     /// - model.layers.{i}.mlp.down_proj.weight
     /// - model.norm.weight
     /// - lm_head.weight
-    pub fn new(num_layers: usize, has_attention_bias: bool) -> Self {
+    pub fn new(
+        num_layers: usize,
+        has_attention_bias: bool,
+        tie_word_embeddings: bool,
+    ) -> Self {
         let mut layers = Vec::with_capacity(num_layers);
         for layer_idx in 0..num_layers {
             layers.push(QwenLayerWeightNames {
@@ -101,6 +110,7 @@ impl QwenWeightNames {
             final_norm: "model.norm.weight".to_string(),
             lm_head: "lm_head.weight".to_string(),
             has_attention_bias,
+            tie_word_embeddings,
         }
     }
 
@@ -123,7 +133,9 @@ impl QwenWeightNames {
         }
 
         names.push(self.final_norm.as_str());
-        names.push(self.lm_head.as_str());
+        if !self.tie_word_embeddings {
+            names.push(self.lm_head.as_str());
+        }
 
         names
     }
@@ -156,7 +168,9 @@ impl QwenWeightNames {
         }
 
         names.push(self.final_norm.as_str());
-        names.push(self.lm_head.as_str());
+        if !self.tie_word_embeddings {
+            names.push(self.lm_head.as_str());
+        }
 
         names
     }
@@ -176,7 +190,7 @@ mod tests {
 
     #[test]
     fn test_weight_names_no_bias() {
-        let names = QwenWeightNames::new(2, false);
+        let names = QwenWeightNames::new(2, false, false);
 
         assert_eq!(names.token_embeddings, "model.embed_tokens.weight");
         assert_eq!(names.layers.len(), 2);
@@ -195,7 +209,7 @@ mod tests {
 
     #[test]
     fn test_weight_names_with_bias() {
-        let names = QwenWeightNames::new(2, true);
+        let names = QwenWeightNames::new(2, true, false);
 
         assert!(names.layers[0].q_proj_bias.is_some());
         assert_eq!(
@@ -207,7 +221,7 @@ mod tests {
 
     #[test]
     fn test_all_names_count_no_bias() {
-        let names = QwenWeightNames::new(24, false);
+        let names = QwenWeightNames::new(24, false, false);
         let all = names.all_names();
 
         // token_emb + (9 per layer * 24) + final_norm + lm_head = 1 + 216 + 1 + 1 = 219
@@ -217,7 +231,7 @@ mod tests {
 
     #[test]
     fn test_all_names_count_with_bias() {
-        let names = QwenWeightNames::new(24, true);
+        let names = QwenWeightNames::new(24, true, false);
         let all = names.all_names();
 
         // token_emb + (12 per layer * 24) + final_norm + lm_head = 1 + 288 + 1 + 1 = 291
@@ -227,9 +241,15 @@ mod tests {
 
     #[test]
     fn test_qwen2_5_0_5b() {
-        // Qwen2.5-0.5B has 24 layers without attention bias
-        let names = QwenWeightNames::new(24, false);
+        // The REAL Qwen2.5-0.5B checkpoint: tied embeddings + q/k/v attention
+        // bias (72 bias tensors; verified from model.safetensors). The name
+        // list must omit lm_head (tied) and include the 3 biases/layer →
+        // token_emb + 12*24 + final_norm = 1 + 288 + 1 = 290 names, matching
+        // the 290 on-disk tensors. See docs/findings/QWEN_SERVING_BLOCKERS.md.
+        let names = QwenWeightNames::new(24, true, true);
         assert_eq!(names.layers.len(), 24);
-        assert!(!names.has_attention_bias);
+        assert!(names.has_attention_bias);
+        assert!(names.tie_word_embeddings);
+        assert_eq!(names.all_names().len(), 290);
     }
 }

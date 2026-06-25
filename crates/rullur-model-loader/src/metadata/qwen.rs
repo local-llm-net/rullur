@@ -35,7 +35,11 @@ impl ModelMetadata {
             first_moe_layer: None,
             routed_scaling_factor: None,
             rope_head_dim: None,
-            tie_word_embeddings: false,
+            // Qwen2.5-0.5B ships tied embeddings (no on-disk lm_head.weight)
+            // AND q/k/v attention bias (72 bias tensors) — verified from the
+            // local checkpoint. See docs/findings/QWEN_SERVING_BLOCKERS.md.
+            tie_word_embeddings: true,
+            has_attention_bias: true,
             eos_token_id: None,
         }
     }
@@ -63,6 +67,8 @@ impl ModelMetadata {
             routed_scaling_factor: None,
             rope_head_dim: None,
             tie_word_embeddings: false,
+            // Qwen2.5-1.5B also ships q/k/v attention bias (Qwen2 arch).
+            has_attention_bias: true,
             eos_token_id: None,
         }
     }
@@ -90,6 +96,7 @@ impl ModelMetadata {
             routed_scaling_factor: None,
             rope_head_dim: None,
             tie_word_embeddings: false,
+            has_attention_bias: false,
             eos_token_id: None,
         }
     }
@@ -117,6 +124,7 @@ impl ModelMetadata {
             routed_scaling_factor: None,
             rope_head_dim: None,
             tie_word_embeddings: false,
+            has_attention_bias: false,
             eos_token_id: None,
         }
     }
@@ -146,6 +154,7 @@ impl ModelMetadata {
             routed_scaling_factor: None,
             rope_head_dim: None,
             tie_word_embeddings: false,
+            has_attention_bias: false,
             eos_token_id: None,
         }
     }

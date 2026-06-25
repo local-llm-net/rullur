@@ -83,6 +83,16 @@ pub struct ModelMetadata {
     #[serde(default)]
     pub tie_word_embeddings: bool,
 
+    /// Whether the attention q/k/v projections have bias terms.
+    /// Qwen2/Qwen2.5 ship q/k/v bias in the checkpoint regardless of the
+    /// config `attention_bias` field (HF Qwen2Attention creates q/k/v with
+    /// `bias=True` unconditionally; that field only gates `o_proj`). Qwen3 has
+    /// no bias. Derived from the checkpoint at load time (probe for
+    /// `model.layers.0.self_attn.q_proj.bias`), NOT hardcoded — see
+    /// `docs/findings/QWEN_SERVING_BLOCKERS.md` bug 1.
+    #[serde(default)]
+    pub has_attention_bias: bool,
+
     /// End-of-sequence token ID (from config.json eos_token_id)
     #[serde(default)]
     pub eos_token_id: Option<u32>,
@@ -428,6 +438,7 @@ impl ModelMetadata {
             routed_scaling_factor,
             rope_head_dim,
             tie_word_embeddings,
+            has_attention_bias: false,
             eos_token_id,
         })
     }

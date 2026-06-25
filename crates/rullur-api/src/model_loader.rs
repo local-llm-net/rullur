@@ -279,6 +279,7 @@ impl ModelConfig {
                 routed_scaling_factor: None,
                 rope_head_dim: None,
                 tie_word_embeddings: params.tie_word_embeddings,
+                has_attention_bias: false,
                 eos_token_id: None,
             });
         }
@@ -660,7 +661,7 @@ impl ModelLoader {
         tracing::info!("Loading model: {}", self.config.model.name);
 
         // Step 1: Get model metadata
-        let metadata = self.config.get_metadata()?;
+        let mut metadata = self.config.get_metadata()?;
         tracing::info!(
             "Model metadata: {} architecture, {} layers, {} hidden size",
             format!("{:?}", metadata.architecture),
@@ -672,6 +673,7 @@ impl ModelLoader {
         tracing::info!("Loading weights from: {}", self.config.weights.path);
         let model_weights = self.load_weights(&metadata)?;
         tracing::info!("Loaded {} weight tensors", model_weights.len());
+        Self::probe_attention_bias(&mut metadata, &model_weights);
 
         // Step 3: Create backend
         let backend_type = self.config.parse_backend();
@@ -818,6 +820,7 @@ impl ModelLoader {
         let metadata = ModelMetadata::from_hf_config(&config_value).map_err(|e| {
             ApiError::Internal(format!("Failed to parse draft model config: {}", e))
         })?;
+        let mut metadata = metadata;
 
         tracing::info!(
             "Draft model: {:?} architecture, {} layers, {} hidden size",
@@ -829,6 +832,7 @@ impl ModelLoader {
         let weights = ModelWeights::from_safetensors_dir(&dir, metadata.clone()).map_err(|e| {
             ApiError::Internal(format!("Failed to load draft model weights: {}", e))
         })?;
+        Self::probe_attention_bias(&mut metadata, &weights);
 
         let backend = create_backend_from_type(backend_type)?;
         let (graph, weight_tensor_ids) = Self::build_graph_for_metadata(&metadata, 1)?;
@@ -997,6 +1001,7 @@ impl ModelLoader {
 
         let metadata = ModelMetadata::from_hf_config(&config_value)
             .map_err(|e| ApiError::Internal(format!("Failed to parse model config: {}", e)))?;
+        let mut metadata = metadata;
 
         tracing::info!(
             "Detected model: {:?} architecture, {} layers, {} hidden size, {} heads",
@@ -1022,6 +1027,7 @@ impl ModelLoader {
             .map_err(|e| ApiError::Internal(format!("Failed to load model weights: {}", e)))?;
 
         tracing::info!("Loaded {} weight tensors", weights.len());
+        Self::probe_attention_bias(&mut metadata, &weights);
 
         // Step 4: Create backend
         let backend = create_backend_from_type(backend_type)?;
@@ -1173,8 +1179,8 @@ impl ModelLoader {
             }
             ModelArchitecture::Qwen => {
                 let mut builder = GraphBuilder::new();
-                let model = QwenModel::new(metadata.clone(), false);
-                let weight_ids = model.allocate_weights(&mut builder);
+                let model = QwenModel::new(metadata.clone(), metadata.has_attention_bias);
+                let weight_ids = model.allocate_weights(&mut builder, metadata.tie_word_embeddings);
                 let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
                 let input_token = builder.alloc_tensor(input_shape);
                 let logits = model
@@ -1691,7 +1697,7 @@ impl ModelLoader {
                 tracing::warn!("Vision model Qwen2-VL detected. Using Qwen text backbone for graph build. Full multimodal pipeline not yet implemented.");
                 let mut builder = GraphBuilder::new();
                 let model = QwenModel::new(metadata.clone(), false);
-                let weight_ids = model.allocate_weights(&mut builder);
+                let weight_ids = model.allocate_weights(&mut builder, metadata.tie_word_embeddings);
                 let input_shape = TensorShape::new(vec![1, 1], DataType::U32);
                 let input_token = builder.alloc_tensor(input_shape);
                 let logits = model
@@ -2045,6 +2051,25 @@ impl ModelLoader {
         Ok(())
     }
 
+    /// Derive `has_attention_bias` from the checkpoint for Qwen-family models.
+    ///
+    /// Qwen2/Qwen2.5 ship q/k/v bias in the checkpoint regardless of the
+    /// config `attention_bias` field (HF Qwen2Attention creates q/k/v with
+    /// `bias=True` unconditionally; that field only gates `o_proj`). Qwen3 has
+    /// no bias. The graph build + weight-name generation MUST agree on this
+    /// flag or the tensor/name counts diverge, so probe the actual checkpoint
+    /// rather than hardcoding. No-op for non-Qwen arches. See
+    /// `docs/findings/QWEN_SERVING_BLOCKERS.md` bug 1.
+    fn probe_attention_bias(metadata: &mut ModelMetadata, weights: &ModelWeights) {
+        if matches!(metadata.architecture, ModelArchitecture::Qwen)
+            && weights
+                .get("model.layers.0.self_attn.q_proj.bias")
+                .is_some()
+        {
+            metadata.has_attention_bias = true;
+        }
+    }
+
     fn load_weights_for_metadata(
         session: &InferenceSession,
         model_weights: &ModelWeights,
@@ -2117,7 +2142,11 @@ impl ModelLoader {
                     .collect()
             }
             ModelArchitecture::Qwen => {
-                let weight_names = QwenWeightNames::new(metadata.num_layers, false);
+                let weight_names = QwenWeightNames::new(
+                    metadata.num_layers,
+                    metadata.has_attention_bias,
+                    metadata.tie_word_embeddings,
+                );
                 weight_names
                     .all_names()
                     .into_iter()
@@ -2208,7 +2237,11 @@ impl ModelLoader {
                     .collect()
             }
             ModelArchitecture::GteQwen => {
-                let weight_names = GteQwenWeightNames::new(metadata.num_layers, false);
+                let weight_names = GteQwenWeightNames::new(
+                    metadata.num_layers,
+                    metadata.has_attention_bias,
+                    metadata.tie_word_embeddings,
+                );
                 weight_names
                     .all_names()
                     .into_iter()
@@ -2835,6 +2868,7 @@ mod tests {
             routed_scaling_factor: None,
             rope_head_dim: None,
             tie_word_embeddings: true,
+            has_attention_bias: false,
             eos_token_id: None,
         };
         let srcs = super::llama_fused_srcs(&tied, true, false);
@@ -2889,6 +2923,7 @@ mod tests {
             routed_scaling_factor: None,
             rope_head_dim: None,
             tie_word_embeddings: false,
+            has_attention_bias: false,
             eos_token_id: None,
         };
         // total = 1 embed + per_layer*L + 1 final_norm + 1 lm_head (untied).

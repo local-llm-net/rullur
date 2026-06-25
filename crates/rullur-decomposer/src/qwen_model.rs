@@ -16,8 +16,9 @@ pub struct QwenModelWeights {
     /// Final RMS norm weight [hidden_size]
     pub final_norm: TensorId,
 
-    /// LM head weights [hidden_size, vocab_size]
-    pub lm_head: TensorId,
+    /// LM head weights [hidden_size, vocab_size]. If None, tied to
+    /// `token_embeddings` (Qwen2.5-0.5B is tied; no on-disk `lm_head.weight`).
+    pub lm_head: Option<TensorId>,
 }
 
 /// Full Qwen model decomposer
@@ -88,7 +89,12 @@ impl QwenModel {
             seq_len,
         )?;
 
-        // 4. LM head projection
+        // 4. LM head projection. When weights are tied (Qwen2.5-0.5B), reuse
+        // `token_embeddings` ([vocab, hidden]) with `trans_b=true` → [m, vocab];
+        // otherwise use the dedicated `lm_head` ([hidden, vocab], trans_b=false).
+        let lm_weight = weights
+            .lm_head
+            .unwrap_or(weights.token_embeddings);
         let lm_head_output_shape = TensorShape::new(
             vec![batch_size, seq_len, self.metadata.vocab_size],
             DataType::F32,
@@ -98,14 +104,14 @@ impl QwenModel {
         builder.add_op(
             rullur_micro_ops::MicroOpType::Gemm {
                 trans_a: false,
-                trans_b: false,
+                trans_b: weights.lm_head.is_none(),
                 m: batch_size * seq_len,
                 n: self.metadata.vocab_size,
                 k: self.metadata.hidden_size,
                 alpha: 1.0,
                 beta: 0.0,
             },
-            vec![x, weights.lm_head],
+            vec![x, lm_weight],
             vec![logits],
             (2 * batch_size * seq_len * self.metadata.hidden_size * self.metadata.vocab_size)
                 as u64,
@@ -114,8 +120,10 @@ impl QwenModel {
         Ok(logits)
     }
 
-    /// Allocate weights for the full model
-    pub fn allocate_weights(&self, builder: &mut GraphBuilder) -> QwenModelWeights {
+    /// Allocate weights for the full model. When `tied` is true, no separate
+    /// `lm_head` slot is allocated (the tied `token_embeddings` is reused for
+    /// the lm_head projection). Mirrors `GemmaModel::allocate_weights`.
+    pub fn allocate_weights(&self, builder: &mut GraphBuilder, tied: bool) -> QwenModelWeights {
         // Token embeddings
         let token_embeddings_shape = TensorShape::new(
             vec![self.metadata.vocab_size, self.metadata.hidden_size],
@@ -133,12 +141,16 @@ impl QwenModel {
         let final_norm_shape = TensorShape::new(vec![self.metadata.hidden_size], DataType::F32);
         let final_norm = builder.alloc_tensor(final_norm_shape);
 
-        // LM head
-        let lm_head_shape = TensorShape::new(
-            vec![self.metadata.hidden_size, self.metadata.vocab_size],
-            DataType::F32,
-        );
-        let lm_head = builder.alloc_tensor(lm_head_shape);
+        // LM head (None when tied — reused as token_embeddings in decompose_model)
+        let lm_head = if tied {
+            None
+        } else {
+            let lm_head_shape = TensorShape::new(
+                vec![self.metadata.hidden_size, self.metadata.vocab_size],
+                DataType::F32,
+            );
+            Some(builder.alloc_tensor(lm_head_shape))
+        };
 
         QwenModelWeights {
             token_embeddings,
@@ -228,8 +240,10 @@ impl QwenModel {
         // Final norm
         ids.push(weights.final_norm);
 
-        // LM head
-        ids.push(weights.lm_head);
+        // LM head (only when not tied)
+        if let Some(lm_head) = weights.lm_head {
+            ids.push(lm_head);
+        }
 
         ids
     }
@@ -258,7 +272,7 @@ mod tests {
         let model = QwenModel::new(metadata.clone(), false);
         let mut builder = GraphBuilder::new();
 
-        let weights = model.allocate_weights(&mut builder);
+        let weights = model.allocate_weights(&mut builder, false);
 
         // Check we have the right number of layers
         assert_eq!(weights.layers.len(), 24);
@@ -281,7 +295,7 @@ mod tests {
         let model = QwenModel::new(metadata.clone(), true);
         let mut builder = GraphBuilder::new();
 
-        let weights = model.allocate_weights(&mut builder);
+        let weights = model.allocate_weights(&mut builder, false);
 
         // Check biases are present
         assert!(weights.layers[0].q_bias.is_some());
@@ -294,6 +308,29 @@ mod tests {
         // Per layer: attn_norm + q_w + q_b + k_w + k_b + v_w + v_b + o + mlp_norm + gate + up + down = 12
         // Total: token_emb + 12*24 + final_norm + lm_head = 1 + 288 + 1 + 1 = 291
         assert_eq!(weight_ids.len(), 291);
+    }
+
+    #[test]
+    fn test_allocate_weights_tied_with_bias_qwen2_5_0_5b() {
+        // The REAL Qwen2.5-0.5B checkpoint: tied embeddings (no on-disk
+        // lm_head.weight) + q/k/v attention bias (72 bias tensors). The graph
+        // must allocate exactly 290 tensors to match the 290 on-disk tensors
+        // (1 embed + 12*24 layers + 1 final_norm; lm_head is None/tied).
+        let metadata = rullur_model_loader::ModelMetadata::qwen2_5_0_5b();
+        assert!(metadata.tie_word_embeddings);
+        assert!(metadata.has_attention_bias);
+
+        let model = QwenModel::new(metadata.clone(), metadata.has_attention_bias);
+        let mut builder = GraphBuilder::new();
+        let weights = model.allocate_weights(&mut builder, metadata.tie_word_embeddings);
+
+        // lm_head is None (tied → reuse token_embeddings in decompose_model).
+        assert!(weights.lm_head.is_none());
+        assert!(weights.layers[0].q_bias.is_some());
+
+        let weight_ids = model.get_weight_tensor_ids(&weights);
+        // token_emb + 12*24 + final_norm = 1 + 288 + 1 = 290 (no lm_head slot).
+        assert_eq!(weight_ids.len(), 290);
     }
 
     #[test]

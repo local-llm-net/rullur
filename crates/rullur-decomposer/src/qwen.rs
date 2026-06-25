@@ -35,9 +35,9 @@ impl QwenDecomposer {
         k_weight: TensorId,
         v_weight: TensorId,
         o_weight: TensorId,
-        _q_bias: Option<TensorId>,
-        _k_bias: Option<TensorId>,
-        _v_bias: Option<TensorId>,
+        q_bias: Option<TensorId>,
+        k_bias: Option<TensorId>,
+        v_bias: Option<TensorId>,
         batch_size: usize,
         seq_len: usize,
     ) -> Result<TensorId> {
@@ -65,7 +65,21 @@ impl QwenDecomposer {
             (2 * batch_size * seq_len * hidden * hidden) as u64,
         )?;
 
-        // TODO: Add bias if present (requires ElementwiseBinary broadcast support)
+        // Q bias (broadcast add). Qwen2/Qwen2.5 ship q/k/v bias; Qwen3 does
+        // not (the `Option` is None → skip, preserving the no-bias path). The
+        // BiasAdd op + CUDA native arm exist (`micro_op.rs` / `lib.rs:2995`).
+        let q_in = if let Some(q_bias) = q_bias {
+            let q_biased = builder.alloc_tensor(q_proj_shape.clone());
+            builder.add_op(
+                MicroOpType::BiasAdd { size: hidden },
+                vec![q_proj, q_bias],
+                vec![q_biased],
+                (batch_size * seq_len * hidden) as u64,
+            )?;
+            q_biased
+        } else {
+            q_proj
+        };
 
         // K projection (GQA: num_kv_heads KV heads)
         let kv_hidden = num_kv_heads * head_dim;
@@ -87,6 +101,19 @@ impl QwenDecomposer {
             (2 * (batch_size * seq_len * hidden * kv_hidden)) as u64,
         )?;
 
+        let k_in = if let Some(k_bias) = k_bias {
+            let k_biased = builder.alloc_tensor(k_proj_shape.clone());
+            builder.add_op(
+                MicroOpType::BiasAdd { size: kv_hidden },
+                vec![k_proj, k_bias],
+                vec![k_biased],
+                (batch_size * seq_len * kv_hidden) as u64,
+            )?;
+            k_biased
+        } else {
+            k_proj
+        };
+
         // V projection
         let v_proj = builder.alloc_tensor(k_proj_shape.clone());
 
@@ -105,6 +132,19 @@ impl QwenDecomposer {
             (2 * (batch_size * seq_len * hidden * kv_hidden)) as u64,
         )?;
 
+        let v_in = if let Some(v_bias) = v_bias {
+            let v_biased = builder.alloc_tensor(k_proj_shape.clone());
+            builder.add_op(
+                MicroOpType::BiasAdd { size: kv_hidden },
+                vec![v_proj, v_bias],
+                vec![v_biased],
+                (batch_size * seq_len * kv_hidden) as u64,
+            )?;
+            v_biased
+        } else {
+            v_proj
+        };
+
         // RoPE with extended theta (metadata.rope_theta = 1M for Qwen)
         let q_rope = builder.alloc_tensor(q_proj_shape.clone());
         let k_rope = builder.alloc_tensor(k_proj_shape.clone());
@@ -119,7 +159,7 @@ impl QwenDecomposer {
                 head_dim,
                 start_pos: 0,
             },
-            vec![q_proj, k_proj],
+            vec![q_in, k_in],
             vec![q_rope, k_rope],
             (batch_size * seq_len * hidden) as u64,
         )?;
@@ -136,7 +176,7 @@ impl QwenDecomposer {
                 causal: true,
                 num_kv_heads: Some(num_kv_heads),
             },
-            vec![q_rope, k_rope, v_proj],
+            vec![q_rope, k_rope, v_in],
             vec![attn_output],
             (4 * batch_size * num_heads * seq_len * seq_len * head_dim) as u64,
         )?;
