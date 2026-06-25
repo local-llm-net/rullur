@@ -218,7 +218,10 @@ a denser concurrent-decode workload to show a batch>2 win.
    — do NOT scope a capture fix for sm_89 on decode-TPOT grounds. The real
    lever is kernel-time reduction (fuses for memory-traffic, batch>1 for
    GEMV→GEMM). See DECISIONS D028. (The D027 "launch_us dominated by launch
-   overhead → capture is the lever" hypothesis is dead.)
+   overhead → capture is the lever" hypothesis is dead.) **The fuse A/B named
+   here was run (D029, `20260625-142750-tl-fuseddecode-ab`): fuses ON gave only
+   −2.9% / −0.9% kernel_us (batch=1/2) — NOT a meaningful decode-TPOT win; the
+   fuse default stays OFF for throughput.** See DECISIONS D029.
 5. **Varlen kernel** (D023) stays queued — scoped to its actual value
    (continuous-batching / padding-removal: mixed prefill+decode in one forward),
    NOT a decode-TPOT win. Lower priority than the (now-closed) host-path fix.

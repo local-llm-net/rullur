@@ -1481,3 +1481,62 @@ readback — the `host_us` 38us itself is tiny).
 **Cost.** $0.039 (cell) + $0.006 (snapshot) + ~$0.05 (2 prior bad-egress /
 E0716-failed builds + the first `kernel_us=0` cell) ≈ **$0.10** for the D026
 step-4 investigation. Within guardrails.
+
+## D029 — 2026-06-25 — Fused QKV+MLP give ≤3% decode kernel_us (NOT a meaningful decode-TPOT win); fuse default stays OFF for throughput; D028 fuse follow-on closed
+
+**Question (D028 follow-on).** D028 established decode TPOT is GPU-kernel-bound
+(`kernel_us` ≈ `launch_us` ~5.5ms, `launch_overhead_us` ≈ 0) and named "fuses for
+memory-traffic reduction at batch=1" the natural next lever to test. Does enabling
+`RULLUR_FUSED_QKV=1` + `RULLUR_FUSED_MLP=1` (env-gated, default OFF) reduce the
+decode-forward GPU kernel time? The GO threshold: ≥10% kernel_us drop → fuses are
+a decode-TPOT win (flip-consider); ~same → fuses don't help decode (win is
+batch>1/kernel-level).
+
+**Measurement.** Fuse-ON cell `20260625-142750-tl-fuseddecode-ab` (binary
+`b6039a7`, `RULLUR_PAGED_KV=1` + `RULLUR_PROFILE_DECODE=1` + `RULLUR_BUFFER_POOL=1`
++ `RULLUR_FUSED_QKV=1` + `RULLUR_FUSED_MLP=1` + `gpu_max_batch=4`, capture-OFF,
+$0.0497) — config byte-identical to the D028 fuse-OFF baseline except the two fuse
+flags. Loader confirmed fuses active: `Loading 135 LLaMA-fused weight tensors
+(fused_qkv=true, fused_mlp=true)`. 1000 PROF_DECODE lines (876 batch=1, 124
+batch=2). Cross-instance (this cell: 42535026; D028 baseline: 42527591).
+
+**Result (p50 kernel_us, CUDA-event split):**
+
+| batch | fuse-OFF (D028) | fuse-ON (this) | Δ | launch_overhead (ON) |
+|-------|-----------------|----------------|----|----------------------|
+| 1 | 5520 µs | 5361 µs | **−2.9%** | 3 µs (~0) |
+| 2 | 6060 µs | 6003 µs | **−0.9%** | 4 µs (~0) |
+
+**Decision.** **Fuses are NOT a meaningful decode-TPOT win.** The 2.9% / 0.9%
+kernel_us reduction is below the 10% GO threshold and within cross-instance 4090
+noise. `launch_overhead_us` stays ~0 with fuses ON (the ~88 fewer launches/step
+are irrelevant — D028's "launch overhead hidden" holds; launch-count reduction was
+never the mechanism). The fuse default stays OFF for throughput (correctness-
+experiment status unchanged; D018/D019 verified correctness).
+
+A same-instance A/B was **considered and skipped**: it cannot change the decision
+(even a confirmed 3% is below the flip threshold) and ~$0.04 + authoring on a
+measurement that can't change the outcome violates the budget guardrail. The
+theoretical bound explains why the effect is small: at decode batch=1 the QKV
+input-read saving is ~2×8KB/layer = ~0.06% of the ~553MB/step QKV weight traffic
+(total fused vs unfused weight bytes are identical); the only real lever was K/V
+GEMV occupancy (unfused K/V are 2048×512 → low occupancy; fused shares the
+3072-wide Q parallelism), which is marginal — consistent with the measured 2.9%
+and the smaller batch=2 delta (batch=2 GEMVs already more GEMM-like → less
+headroom). The MLP fuse (gate/up already 5632-wide) gives ~0.
+
+**Closes the D028 fuse-decode-TPOT follow-on.** Remaining decode-TPOT levers:
+(1) **batch>1** (GEMV→GEMM, D027 showed 1.76× cheaper per token post-pool) — the
+larger increment is the varlen/paged batch>1 path (D023, still queued, scoped to
+continuous-batching / padding-removal); (2) **kernel-level** persistent/fused work.
+The `FusedQkvProjection::forward_full` Open item (full fused GEMM+split in one
+kernel) is **downgraded**: it saves launch overhead (already ~0) + input-read
+(~0.06%), so its expected decode-TPOT win is marginal — NOT a priority. The real
+kernel-level lever is collapsing the ~400 small memory-bound GEMV kernels into
+fewer larger ones (reduces per-kernel fixed memory-traffic overhead), a larger
+effort.
+
+**Cost.** $0.0497 (cell, instance 42535026, ~9 min) + ~$0.0036 (the first
+attempt's hung-rclone host 34369607, DELETEd). No snapshot rebuild (binary
+`b6039a7` already had the fuse + event-split code). Total D029 ≈ **$0.05**. Within
+guardrails.

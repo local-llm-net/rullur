@@ -221,7 +221,8 @@ hand-edit it. The frontmatter schema is defined in `_TEMPLATE.md`.
 - **Fused MLP `gate_up_proj` is wired into the LLaMA path, env-gated OFF by
   default** (`RULLUR_FUSED_MLP=1` to enable; commit `feae70d`; a **separate**
   flag from `RULLUR_FUSED_QKV`; all four `RULLUR_FUSED_QKV × RULLUR_FUSED_MLP`
-  combos are valid + unit-tested — 201/157/179/137 weights). When set, the
+  combos are valid + unit-tested — 201/157/179/135 weights; 201 = neither
+  fused, 157 = qkv only (−44), 179 = mlp only (−22), 135 = both (−44−22)). When set, the
   decomposer `decompose_transformer_layer_with_fuses` emits one fused GEMM
   `Gemm(input, gate_up_weight, trans_b=true -> [m, 2*intermediate])` + a
   `FusedGateUpProj` split (new CUDA `split_gate_up_kernel_fp32`/`_fp16` /
@@ -303,6 +304,21 @@ hand-edit it. The frontmatter schema is defined in `_TEMPLATE.md`.
   recorded after `run_with_graph` was still PENDING → `cudaErrorNotReady`
   silently → 0 via `unwrap_or`). See `docs/findings/PAGED_DECODE_KERNEL_IS_BATCHED.
   md` step 4 (Closed) + DECISIONS D028 + run `20260625-1339-tl-profdecode-gpu`.
+  **The fuse A/B named here is now run + CLOSED (D029, run
+  `20260625-142750-tl-fuseddecode-ab`, binary `b6039a7`, fuses ON vs the D028
+  fuse-OFF baseline, same binary+config): `kernel_us` p50 dropped only −2.9%
+  (batch=1) / −0.9% (batch=2) — below the 10% GO threshold, within cross-instance
+  noise; `launch_overhead_us` stayed ~0 with fuses ON (the ~88 fewer
+  launches/step are irrelevant — D028's "launch overhead hidden" holds). The
+  input-read saving is ~0.06% of QKV weight traffic (negligible); the only real
+  lever was K/V GEMV occupancy (unfused K/V are 2048×512, low occupancy), which
+  is marginal. **Fuses are NOT a meaningful decode-TPOT win; the fuse default
+  stays OFF for throughput.** The `FusedQkvProjection::forward_full` Open item is
+  downgraded (saves ~0 launch overhead + ~0.06% input-read → marginal, NOT a
+  priority). The remaining decode-TPOT levers are batch>1 (GEMV→GEMM, D027 showed
+  1.76× cheaper per token post-pool) and kernel-level persistent/fused-kernel work
+  (collapse the ~400 small memory-bound GEMV kernels into fewer larger ones).
+  See DECISIONS D029.
 - **Paged-KV bridge is wired into the CUDA path, env-gated OFF by default**
   (`RULLUR_PAGED_KV=1` to enable; a **separate** flag from `RULLUR_FUSED_QKV`/
   `RULLUR_FUSED_MLP`). When set, the decomposer emits `PagedAttentionV2` (one
