@@ -1189,3 +1189,69 @@ gpuemu-validated in isolation before any decomposer/forward/morph change. Scoped
 shape in run `20260625-1143-tl-paged-batch4-perf.md` + D023.
 
 **Cost.** $0.032. Within guardrails.
+
+---
+
+## D025 — 2026-06-25 — paged decode kernel IS batched; D024 mechanism corrected; throughput keystone re-scoped to per-step overhead (profile before building)
+
+**Trigger.** Pre-authoring review of the D023 varlen kernel (the "throughput
+keystone" elevated by D024). Grounding the draft in the existing launch path
+surfaced that D024's mechanism for "paged-batch4 ≈ batch=1" is wrong for the
+paged path. Filed `docs/findings/PAGED_DECODE_KERNEL_IS_BATCHED.md`.
+
+**Confirmed by code reading (airtight chain).** Under `RULLUR_PAGED_KV=1` (the
+D024 config), decode routes: `step_chunked.rs:283` calls `forward_decode` once
+with the whole decode batch → `session_model.rs:1001` `run_with_graph(batch_size)`
+→ the graph's `PagedAttentionV2` op → `lib.rs:741-754` dispatch →
+`execute_paged_attention_v2_native` (`lib.rs:2241`) → `launch_paged_attention_v2_fp32(...,
+batch_size, ...)` **once** (`lib.rs:2511-2528`) → `paged_attention_v2_kernel`
+(`paged_attention.cu:395`) with grid `dim3(batch_size, num_heads)`, Q in shared
+memory, KV split across 8 warps, warp-level online softmax. **The paged decode
+kernel is genuinely batched + parallelized across batch and heads.** For
+TinyLlama (32 heads): batch=1 → 32 blocks (underfills a 4090's 128 SMs);
+batch=4 → 128 blocks (fills it).
+
+**The per-request launch loop is the FLAT path only** —
+`execute_flash_attention_native`'s decode branch (`lib.rs:1936-2016`, the
+`staged_slots` loop, D011 step 3) launches `batch_size=1` N times. That is the
+flat `CudaKVCache` path (`RULLUR_PAGED_KV=0`), NOT the paged path. D024 carried
+the flat-path framing into the paged path.
+
+**D024's conclusion stands; its cause is corrected.** paged-batch4 ≈ paged-batch1
+throughput is real (135.1 vs 142.4 t/s, within cross-instance variance), but
+the cause is **per-step overhead**, not a per-request loop. Evidence: TinyLlama-
+1.1B decode TPOT p50 is **~7 ms** on a 4090 (this run + baselines
+`20260618-1318`/`20260618-2345`); raw attention+GEMM kernel time for a 1.1B
+decode step is sub-ms, so ~7 ms is dominated by per-step overhead — ~400 kernel
+launches/step (22 layers × ~6 kernels × `multi_step_size=3`, capture OFF) +
+host shape-morph / `set_input` / extract-save-KV round-trips. The 1ms step-loop
+sleep (`step_loop.rs:167`) is ~0.33 ms/token with multi_step=3 — not the
+dominant term. In this regime, batch=4's kernel speedup is diluted by the
+fixed overhead floor → aggregate ≈ batch=1.
+
+**Keystone re-scoping.** D024 framed the varlen kernel (D023 L-step) as "the
+only path to ANY batch>1 throughput gain." That justification is void (the
+paged path is already batched). The varlen kernel's real value is the
+continuous-batching / padding-removal win (mixed prefill+decode in one forward,
+no `max_seq_len` padding, fewer host round-trips) — a real but **different**
+win. The throughput keystone is **not uniquely the varlen kernel**; two
+candidate keystones:
+
+1. **Per-step overhead reduction** (likely dominant): fix CUDA-graph capture for
+   the static-shape decode path (the capture bug is the `input_ids` static-buffer
+   collision, `KV_CACHE_AND_GRAPH_CAPTURE.md`; capture-OFF is the current
+   workaround). Collapsing ~400 launches/step into ~1 graph launch is plausibly
+   the single largest TPOT win AND would make the batch>1 kernel speedup visible
+   (no longer diluted by a launch floor). Plus fuse host uploads / keep buffers
+   GPU-resident.
+2. **Varlen mixed prefill+decode kernel** (D023): helps TTFT + concurrent
+   prefill+decode throughput; less direct impact on decode-only TPOT.
+
+**Decision.** **Profile before building.** Do NOT author the varlen kernel on
+the D024 premise. Run a profiling cell (`nsys` around a TinyLlama decode loop,
+paged ON, `gpu_max_batch=1` and `=4`) to split TPOT into kernel-time /
+launch-overhead / host-round-trip, confirm the per-step-overhead hypothesis, and
+rank the two keystones. The varlen kernel (D023) stays queued behind the
+profiling result. No operator default flip for throughput (unchanged from D024).
+
+**Cost.** $0 (code reading + this decision). Profiling cell next (~$0.05).
