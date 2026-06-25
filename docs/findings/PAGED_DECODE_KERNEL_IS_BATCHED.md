@@ -132,17 +132,75 @@ mechanism).
   keystone; per-step overhead reduction (esp. CUDA-graph capture for decode)
   is a competing, possibly larger, keystone.
 
+## Profiling result (D026, 2026-06-25) — hypothesis PARTIALLY confirmed + host-path culprit pinned
+
+Profiling cell `20260625-1216-tl-profdecode` (binary `bb7d13b`, paged ON,
+`gpu_max_batch=4`, full bench, $0.034) with env-gated `RULLUR_PROFILE_DECODE=1`
+split each decode forward into host_us / launch_us / kernel_us. **Bench
+reproduces D024** (synthetic 131.2 t/s, sharegpt 86.4 t/s) — no regression from
+the env-gated instrumentation.
+
+**Per-forward p50 (1000 lines):**
+
+| batch | n | host | launch | kernel | total |
+|-------|---|------|--------|--------|-------|
+| 1 | 876 | 57 us (1.3%) | 5416 us (98.7%) | 0 us | 5.5 ms |
+| 2 | 124 | 5025 us (45.9%) | 5976 us (54.1%) | 0 us | 11.0 ms |
+
+**What it confirmed:**
+- **Per-step overhead dominates batch>1** — host_us is 57 us at batch=1 but
+  **~5.0 ms at batch=2** (45.9% of the forward). The host path, not the kernel,
+  is the batch>1 throughput killer.
+- **Per-forward scales LINEARLY with batch** (5.5→11.0 ms for 1→2) — the direct
+  mechanism for "batch>1 ≈ batch=1" (per-token cost constant → zero throughput
+  gain from batching).
+- **The graph path (launch+kernel) parallelizes SUB-LINEARLY** (5416→5976 us,
+  +0.56 ms for 2× batch) — the paged kernel already handles batch>1 near-
+  constant; the GPU is NOT saturated at batch=1 (32 blocks / 128 SMs). **The
+  varlen kernel is NOT needed for decode-only batch>1 throughput** — positively
+  refuted by measurement (the D024/D025 framing is dead).
+
+**What it refuted / left open:**
+- For **batch=1** the host path is only 1.3%; the synchronous graph execute
+  dominates. The per-step-overhead hypothesis (D025) is a batch>1 phenomenon,
+  not a batch=1 one.
+- **`run_with_graph` is synchronous** — `kernel_us` = 0 (the added
+  `backend.synchronize()` is a no-op; the graph execute already blocks). So
+  `launch_us` is launch-overhead + kernel-execution *combined*; the intended
+  launch/kernel split failed. nsys is needed to split them.
+
+**The host-path culprit (strong candidate, to confirm):** the only host-path
+branch that differs between batch=1 and batch>1 is `prepare_for_decode_batch`
+(`crates/rullur-executor/src/session.rs:482`): `batch<=1` returns early (no
+resize → 57 us); `batch>1` **resizes every activation tensor's batch axis every
+step** (`[1,1,hidden]→[batch,1,hidden]`, device buffer realloc +
+`clear_graph_cache`, with shapes restored to `[1,..]` after each forward then
+re-grown next step). Device alloc/free almost certainly synchronizes the stream
+→ ~5 ms. **Fix (S/M-sized): allocate activation buffers once at
+`[gpu_max_batch, 1, ..]` and slice per batch instead of grow/shrink every
+step** → no per-step realloc/sync → batch>1 would scale sub-linearly (the kernel
+already does) → real throughput gain. Far smaller than the L-sized varlen
+kernel.
+
+**Scheduler never packed >2** (only batch=1/2 observed despite `gpu_max_batch=4`)
+— the bench workloads don't sustain 4 concurrent decode; a throughput cell needs
+a denser concurrent-decode workload to show a batch>2 win.
+
 ## Verification plan (next)
 
-1. **Profiling cell** (no new kernel): `nsys profile` around a TinyLlama decode
-   loop, paged ON, `gpu_max_batch=1` and `=4`. Split TPOT into
-   kernel-time / launch-overhead / host-round-trip. Confirms the hypothesis
-   above (per-step overhead dominates) and ranks the two keystones.
-2. **If launch overhead dominates**: scope a CUDA-graph-capture fix for the
-   static decode shape (the `input_ids` static-buffer collision) — potentially
-   the largest single TPOT win, and it would also make batch>1 throughput win
-   visible (the kernel speedup would no longer be diluted by a launch floor).
-3. **Varlen kernel** (D023) stays queued behind the profiling result.
+1. ~~Profiling cell~~ — DONE (D026 above; per-step overhead confirmed for
+   batch>1, host-path culprit pinned, varlen kernel refuted for decode-TPOT).
+2. **Finer-grained host timing** (cheap local edit + one cell): split `host_us`
+   into reset / prepare_for_decode_batch / upload / set_decode_batch to confirm
+   `prepare_for_decode_batch` is the 5 ms culprit.
+3. **If confirmed**: implement the allocate-at-max_batch-shape fix (S/M) + a
+   batched-decode throughput re-cell to measure the win.
+4. **nsys on the batch=1 path** to split launch/kernel (the synchronous
+   `run_with_graph` confound) — informs whether CUDA-graph capture (broken on
+   sm_89, `KV_CACHE_AND_GRAPH_CAPTURE.md`) is worth scoping for batch=1 TPOT.
+5. **Varlen kernel** (D023) stays queued — scoped to its actual value
+   (continuous-batching / padding-removal: mixed prefill+decode in one forward),
+   NOT a decode-TPOT win. Lower priority than the host-path fix.
 
 ## Refs
 

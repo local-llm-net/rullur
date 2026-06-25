@@ -1255,3 +1255,70 @@ rank the two keystones. The varlen kernel (D023) stays queued behind the
 profiling result. No operator default flip for throughput (unchanged from D024).
 
 **Cost.** $0 (code reading + this decision). Profiling cell next (~$0.05).
+
+---
+
+## D026 — 2026-06-25 — decode profiling cell: host path (not kernel) is the batch>1 throughput killer; varlen kernel refuted as decode-TPOT keystone
+
+**The D025 "profile before building" cell.** Ran `RULLUR_PROFILE_DECODE=1`
+(`bb7d13b`) on TinyLlama 4090, paged ON, `gpu_max_batch=4`, full bench (run
+`20260625-1216-tl-profdecode`, instance 42511911, $0.030 + snapshot $0.004).
+1000 `PROF_DECODE` lines split each decode forward into host_us /
+launch_us / kernel_us. Bench reproduces D024 (synthetic 131.2 t/s, sharegpt 86.4
+t/s) — no regression from the env-gated instrumentation.
+
+**Data (p50):**
+
+| batch | n | host | launch | kernel | total |
+|-------|---|------|--------|--------|-------|
+| 1 | 876 | 57 us (1.3%) | 5416 us (98.7%) | 0 us | 5.5 ms |
+| 2 | 124 | 5025 us (45.9%) | 5976 us (54.1%) | 0 us | 11.0 ms |
+
+**Five findings (data-backed):**
+
+1. **`run_with_graph` is synchronous** — `kernel_us` = 0 at both batch sizes (the
+   added `backend.synchronize()` is a no-op; the graph execute already blocks).
+   So `launch_us` is launch-overhead + kernel-execution *combined*; the intended
+   split failed. Total per-forward wall is still valid. nsys needed to split
+   launch/kernel (queued).
+2. **Per-forward scales LINEARLY with batch** (5.5→11.0 ms for 1→2) — the direct
+   mechanism for "batch>1 ≈ batch=1 throughput": per-token cost is constant, so
+   batching yields zero gain.
+3. **The graph path (launch+kernel) parallelizes SUB-LINEARLY** (5416→5976 us,
+   +0.56 ms for 2× batch). The paged `paged_attention_v2_kernel` handles batch>1
+   near-constant — the GPU is NOT the bottleneck, NOT saturated at batch=1 (32
+   blocks / 128 SMs). **The varlen kernel is NOT needed for decode-only batch>1
+   throughput.** D024's "only path to batch>1 throughput" (voided in D025) is now
+   positively refuted by measurement.
+4. **The throughput killer is the HOST path at batch>1** — `host_us` 57 us
+   (batch=1) → ~5.0 ms (batch=2). The only host-path branch that differs is
+   `prepare_for_decode_batch` (`session.rs:482`): `batch<=1` returns early (no
+   resize); `batch>1` **resizes every activation tensor's batch axis every step**
+   (`[1,1,hidden]→[batch,1,hidden]`, device realloc + `clear_graph_cache`, shapes
+   restored then re-grown each step) → ~5 ms (device alloc/free syncs the
+   stream). Strong candidate; to confirm with finer-grained host timing.
+5. **Scheduler never packed >2** (only batch=1/2 observed despite
+   `gpu_max_batch=4`) — bench workloads don't sustain 4 concurrent decode.
+
+**Keystone (supersedes D025's two-candidate framing):**
+- Decode-only batch>1 throughput keystone = **eliminate the per-step
+  `prepare_for_decode_batch` resize at batch>1** — allocate activation buffers
+  once at `[gpu_max_batch, 1, ..]` and slice per batch (no per-step realloc/sync).
+  **S/M-sized host-path fix**, far smaller than the L-sized varlen kernel.
+  Expected to make batch>1 scale sub-linearly (the kernel already does) → real
+  throughput gain.
+- The **varlen kernel (D023)** stays scoped to its actual value (continuous-
+  batching / padding-removal: mixed prefill+decode in one forward), NOT a
+  decode-TPOT win. Still valid, lower priority than the host-path fix.
+- **Batch=1 TPOT** (5.5 ms, graph-dominated, synchronous): launch/kernel split
+  unresolved (kernel_us=0 confound). nsys needed to decide if CUDA-graph capture
+  (broken on sm_89) is worth scoping for batch=1 TPOT.
+
+**Next.** (1) Finer-grained host timing (split host_us into
+reset/prepare/upload/set_decode_batch) to confirm `prepare_for_decode_batch` is
+the 5 ms culprit — cheap local edit + one cell. (2) If confirmed, implement the
+allocate-at-max_batch-shape fix (S/M) + batched-decode throughput re-cell. (3)
+nsys on the batch=1 path to split launch/kernel. No operator default flip
+(unchanged).
+
+**Cost.** $0.034 (cell $0.030 + snapshot $0.004). Within guardrails.
