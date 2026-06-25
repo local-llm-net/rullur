@@ -1138,3 +1138,54 @@ matches the "iterate, don't one-shot sweep" rule.
 
 **Cost.** A/B ~$0.06 (orphaned probe instance ~10 min @ $0.335 + redundant
 $0.0002). Within guardrails.
+
+## D024 — 2026-06-25 — Paged-batch4 perf cell: batch>1 is correctness-ONLY today (per-request launch loop, no throughput win); throughput keystone = the varlen decode kernel (D023 L-step); operator-default-flip reframed
+
+**Context.** D022 proved paged batch>1 decode **correct** (probe PASS 4/4). This
+run measures its **throughput** — the operator-decision data for flipping
+`RULLUR_PAGED_KV`/`gpu_max_batch` defaults.
+
+**Verification (GPU).** Run `20260625-1143-tl-paged-batch4-perf` (TinyLlama, 4090,
+binary `68e6e71`, `RULLUR_PAGED_KV=1` + `gpu_max_batch=4`, full bench +
+batched-decode probe). Cell `SUCCESS rc=0`, $0.032. Probe PASS 4/4
+(`n_mismatches=0`), 5/5 synthetic + 6/6 sharegpt, 0 errors/reshape/out-of-slots.
+Throughput:
+- synthetic: TTFT 85.6 ms, TPOT 7.35 ms, **aggregate 135.1 t/s**
+- sharegpt: TTFT 59.0 ms, TPOT 16.9 ms, **aggregate 84.0 t/s**
+
+**vs paged batch1** (`20260623-2321`, `6e44f4e`): synth 142.4 t/s, sharegpt
+95.5 t/s, TPOT 7.0 ms. **paged-batch4 does NOT beat paged-batch1 on aggregate
+throughput** (synth ≈ parity; sharegpt -12%, within cross-instance variance +
+concurrency queueing); sharegpt TPOT inflates 7.0→16.9 ms.
+
+**Root cause.** D011's batch>1 decode is a **per-request launch loop**
+(`batch_size=1` launched N times, CLAUDE.md invariant) — NOT a true batched
+kernel. N requests run serially per step → no parallelism gain + launch
+overhead. Same shape as flat-batch4's TPOT 15.55 ms (`20260622-1851`). The
+launch loop is a **correctness scaffold**, not a perf path.
+
+**No regression:** paged-batch4 single-request latency matches the verified
+baseline (TTFT 85.6 / TPOT 7.35 / 135.1 t/s vs `20260618-2345` 85.1 / 7.83 /
+121) — paged ON + batch4 does not regress single-request serving.
+
+**Decision.**
+1. **Operator-default-flip reframed:** flipping `RULLUR_PAGED_KV=1` +
+   `gpu_max_batch>1` today yields **correctness-under-concurrency** (concurrent
+   requests no longer serialize-reject / log-flood — a legitimate robustness
+   reason, given `3beec3f` + `68e6e71`), but **NOT throughput**. Do NOT flip
+   expecting a throughput win.
+2. **Throughput keystone = the varlen decode kernel** (D023's L-step). The
+   continuous-batching varlen prefix-attention kernel isn't just a
+   padding-removal win — it's the **only** path to ANY batch>1 throughput gain;
+   the per-request launch loop caps aggregate at ~batch1 regardless of
+   `gpu_max_batch`. This **raises** the varlen kernel's priority from "parity
+   item" to "throughput keystone."
+3. No operator default flip recommended until the varlen kernel lands a
+   measured throughput win. `RULLUR_PAGED_KV` / `gpu_max_batch` defaults stay
+   at OFF / 1.
+
+**Next.** D023's first slice: the varlen prefix-attention kernel (CUDA + ffi),
+gpuemu-validated in isolation before any decomposer/forward/morph change. Scoped
+shape in run `20260625-1143-tl-paged-batch4-perf.md` + D023.
+
+**Cost.** $0.032. Within guardrails.
