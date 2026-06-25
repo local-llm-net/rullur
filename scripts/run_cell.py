@@ -159,6 +159,7 @@ def create_instance(offer: dict, label: str, onstart_b64: str,
                     enable_cuda_graph: bool = False,
                     gpu_max_batch: int = 0,
                     enable_fused_qkv: bool = False,
+                    enable_fused_mlp: bool = False,
                     enable_paged_kv: bool = False,
                     enable_paged_debug: bool = False,
                     enable_profile_decode: bool = False,
@@ -193,6 +194,15 @@ def create_instance(offer: dict, label: str, onstart_b64: str,
     # inherits it regardless of vast.ai env propagation into nested shells.
     if enable_fused_qkv:
         env["RULLUR_FUSED_QKV"] = "1"
+    # Fused-proj MLP (gate_up_proj, #22 follow-on / D019): a SEPARATE flag from
+    # RULLUR_FUSED_QKV (all four QKV×MLP combos are valid). 1 fused GEMM + 1
+    # split instead of 2 gate/up GEMMs. Default off — byte-identical. The D028
+    # decode-TPOT hypothesis: at batch=1 the fused GEMV reads the input once +
+    # weights contiguously (less memory traffic) AND collapses 2 GPU kernel
+    # startups into 1 (launch overhead is hidden per D028, but GPU-side
+    # kernel-startup fixed cost is not). Measure via kernel_us.
+    if enable_fused_mlp:
+        env["RULLUR_FUSED_MLP"] = "1"
     # Paged-KV experiment (#24): route CUDA attention through the 4D paged KV
     # cache + PagedAttentionV2 + block tables + scatter kernel. Default off —
     # the verified FlashAttention over the flat CudaKVCache path stays
@@ -315,6 +325,7 @@ def build_onstart(*, run_id: str, cell_id: str, hf_name: str, gpu_tier: str,
                   enable_cuda_graph: bool = False,
                   gpu_max_batch: int = 0,
                   enable_fused_qkv: bool = False,
+                  enable_fused_mlp: bool = False,
                   enable_paged_kv: bool = False,
                   enable_paged_debug: bool = False,
                   enable_profile_decode: bool = False,
@@ -332,6 +343,14 @@ def build_onstart(*, run_id: str, cell_id: str, hf_name: str, gpu_tier: str,
         'RULLUR_FUSED_QKV="1"'
         if enable_fused_qkv
         else 'RULLUR_FUSED_QKV=""'
+    )
+    # Fused MLP (gate_up_proj, D019): SEPARATE flag from RULLUR_FUSED_QKV (all
+    # four combos valid + unit-tested). Same empty-when-off pattern. Read at
+    # graph-build time in LlamaModel::new. Default off keeps the 2-GEMM path.
+    fused_mlp_env = (
+        'RULLUR_FUSED_MLP="1"'
+        if enable_fused_mlp
+        else 'RULLUR_FUSED_MLP=""'
     )
     # Paged-KV (#24): same empty-when-off pattern so the export line is a
     # harmless no-op; `RULLUR_PAGED_KV="1"` when on. Read at graph-build time in
@@ -552,6 +571,9 @@ export {cuda_graph_env}
 # Fused-proj QKV experiment (#18): default off (empty) keeps the verified
 # 3-Gemm LLaMA path; on wires FusedQKVProj + split_qkv into the live path.
 export {fused_qkv_env}
+# Fused MLP (gate_up_proj, D019): default off (empty) keeps the verified 2-GEMM
+# path; on wires FusedGateUpProj + split_gate_up. Separate from QKV.
+export {fused_mlp_env}
 # Paged-KV experiment (#24): default off (empty) keeps the verified
 # FlashAttention path; on routes attention through the 4D paged KV cache.
 export {paged_kv_env}
@@ -615,6 +637,10 @@ def main() -> int:
     ap.add_argument("--enable-fused-qkv", action="store_true",
                     help="Set RULLUR_FUSED_QKV=1 — wire FusedQKVProj + split_qkv into the "
                          "live LLaMA path (1 GEMM + 1 split vs 3 Q/K/V GEMMs). Default off.")
+    ap.add_argument("--enable-fused-mlp", action="store_true",
+                    help="Set RULLUR_FUSED_MLP=1 — wire FusedGateUpProj + split_gate_up into the "
+                         "live LLaMA path (1 GEMM + 1 split vs 2 gate/up GEMMs). Separate flag "
+                         "from --enable-fused-qkv; all 4 QKV×MLP combos valid. Default off.")
     ap.add_argument("--enable-paged-kv", action="store_true",
                     help="Set RULLUR_PAGED_KV=1 — route CUDA attention through the 4D paged "
                          "KV cache + PagedAttentionV2 + block tables (#24). Default off.")
@@ -655,6 +681,7 @@ def main() -> int:
         enable_cuda_graph=args.enable_cuda_graph,
         gpu_max_batch=args.gpu_max_batch,
         enable_fused_qkv=args.enable_fused_qkv,
+        enable_fused_mlp=args.enable_fused_mlp,
         enable_paged_kv=args.enable_paged_kv,
         enable_paged_debug=args.paged_debug,
         enable_profile_decode=args.profile_decode,
@@ -682,6 +709,7 @@ def main() -> int:
                           enable_cuda_graph=args.enable_cuda_graph,
                           gpu_max_batch=args.gpu_max_batch,
                           enable_fused_qkv=args.enable_fused_qkv,
+                          enable_fused_mlp=args.enable_fused_mlp,
                           enable_paged_kv=args.enable_paged_kv,
                           enable_paged_debug=args.paged_debug,
                           enable_profile_decode=args.profile_decode,
