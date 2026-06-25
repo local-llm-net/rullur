@@ -409,6 +409,22 @@ run_grid() {
                         --base-url http://localhost:8000 --model "${model}" \
                         --concurrency "${RULLUR_GPU_MAX_BATCH}" \
                         --output "${RESULTS_DIR}/${safe_model}_rullur_decodebatch_probe.json" || true
+
+                    # D030 concurrent-throughput probe: fire N long-decode requests
+                    # at once (forces the scheduler to pack gpu_max_batch into one
+                    # batch — the synthetic/sharegpt bench only sustains batch=1/2,
+                    # so the batch>1 per-forward win D027 measured is NOT realized
+                    # as aggregate throughput by the default bench). Compares
+                    # aggregate tok/s concurrent (batch=N) vs sequential (batch=1)
+                    # → the batch>1 throughput multiplier. Decisive for whether
+                    # operators should flip gpu_max_batch+buffer-pool for throughput
+                    # (the vLLM-parity throughput milestone) or whether the varlen
+                    # kernel D023 is the needed increment. Stdlib-only.
+                    echo "--- rullur concurrent-throughput probe (gpu_max_batch=${RULLUR_GPU_MAX_BATCH}) ---"
+                    run_step "rullur_concurrent_thruput_probe" python3 ./scripts/probe_concurrent_throughput.py \
+                        --base-url http://localhost:8000 --model "${model}" \
+                        --concurrency "${RULLUR_GPU_MAX_BATCH}" --max-tokens 256 \
+                        --output "${RESULTS_DIR}/${safe_model}_rullur_concurrent_thruput.json" || true
                 fi
 
                 # Final readiness probe so we see post-bench fallback counts
