@@ -2,11 +2,19 @@
 
 ## Status
 
-**Closed by `68e6e71`** (pending GPU re-verify PASS 4/4 — root cause found and
-fixed; the fix uploaded the paged per-step state from the decode-only entry
-point that the CUDA build always routes through). `RULLUR_PAGED_KV` stays
-env-gated OFF; `gpu_max_batch` default stays 1 until re-verified, then flipping
-both is a separate operator decision.
+**Closed by `68e6e71`** — **verified GPU** (run
+`20260625-0808-tl-paged-batch4-reverify`, TinyLlama, 4090, binary
+`rullur-cuda-release-68e6e71.tar.gz`): `verify_batched_decode.py` probe **PASS
+4/4** (token-identical sequential batch=1 vs concurrent batch=4), 0 reshape, 0
+`out of slots`, 0 `ERROR rullur`, 0 `WHERE2`, 0 `Host copy size mismatch`,
+0 panic. The diagnostic dumps confirmed the fix mechanically: `PAGED_UPLOAD_DEBUG`
+fired 5× (was 0 before) and the device `PAGED_DEBUG` readback showed fresh,
+distinct, per-request `seq_lens` growing each step
+(`[16,17,20,17]→[17,18,21,18]→[18,19,22,19]→[19,20,23,20]→[20,21,24,21]`,
+vs the frozen `[13,0,0,0]` before) with distinct `block_tables` per request.
+Temp diagnostics removed in `ed3d2c3`. `RULLUR_PAGED_KV` stays env-gated OFF;
+`gpu_max_batch` default stays 1 — flipping both is now an **unblocked operator
+decision** (exactly like `RULLUR_FUSED_QKV`/`RULLUR_FUSED_MLP`).
 
 Opened by GPU run `20260624-1540-tl-paged-batch4-verify` (TinyLlama, 4090,
 binary `05143b8`); the f3d3bdc diagnostic dump (instance 42402473) localized

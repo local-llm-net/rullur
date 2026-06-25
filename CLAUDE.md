@@ -293,11 +293,28 @@ hand-edit it. The frontmatter schema is defined in `_TEMPLATE.md`.
   `PAGED_KUT_FIXED` toggle reproduces it). The default stays OFF; flipping it is
   a separate operator decision (exactly like the fuses/`gpu_max_batch`). See
   `docs/findings/PAGED_KV_EXECUTION_DISCONNECT.md` (**Closed by `6e44f4e`**) +
-  DECISIONS D021. Follow-ons (Open, out of v1 scope): variable-length
-  multi-request batching (`gpu_max_batch>1` with per-request `seq_lens` +
-  batched `block_tables`), prefix-cache-hit cell (radix block reuse — scatter
-  must not overwrite refcounted shared blocks), FP16/BF16 paged path, Llama-3
-  head_dim=128 ((128,16)/(128,32) template), `use_split_kv` benchmarking.
+  DECISIONS D021. **Paged batch>1 decode is now CORRECT** —
+  `docs/findings/PAGED_BATCH_DECODE_CONTAMINATION.md` (**Closed by `68e6e71`**,
+  verified GPU run `20260625-0808-tl-paged-batch4-reverify`: probe PASS 4/4,
+  0 errors; DECISIONS D022). The contamination root cause was that
+  `SessionBackedModel::forward_decode()` — the decode entry the CUDA build
+  always routes through (`use_cuda_graphs = is_cuda()`, independent of
+  `RULLUR_DISABLE_CUDA_GRAPH`) — lacked the paged upload (`set_input(2)
+  block_tables` / `set_input(3) seq_lens`) that `forward()` has, so the
+  `PagedAttentionV2` op read stale `block_tables`/`seq_lens` frozen at the
+  last prefill upload → garbage → `\nWHERE2.` stuck loop at batch>1. Fix:
+  extracted `upload_paged_state(batch, block_tables, seq_lens, total_seq_len)`
+  called from **both** `forward()` and `forward_decode()` (no-op when paged
+  off → default path byte-identical); temp diagnostics removed (`ed3d2c3`).
+  This also fixes batch=1 paged decode — D021's `AMBIG_fpnoise_shared_prefix`
+  / `n_same=0/5` verdict was the milder, self-consistent off-by-one form of the
+  same bug (frozen seq_lens = own request's prefill value), misread as FP-noise.
+  Follow-ons (Open, out of v1 scope): variable-length (no-padding)
+  multi-request batching, prefix-cache-hit cell (radix block reuse — scatter
+  must not overwrite refcounted shared blocks), FP16/BF16 paged decode, Llama-3
+  head_dim=128 ((128,16)/(128,32) template), `use_split_kv` benchmarking, and a
+  re-run of `run_paged_kv_ab.py` to confirm batch=1 paged now agrees more
+  cleanly with the flat `FlashAttention` path (the D021 reconciliation).
 - `rullur-vulkan` is excluded from the Cargo workspace by design (shaderc-sys/ash
   not reconciled) — expected, not a bug.
 

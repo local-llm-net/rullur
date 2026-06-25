@@ -995,3 +995,85 @@ refcounted shared blocks), FP16/BF16 paged path, Llama-3 head_dim=128,
 
 **Cost:** snapshot ~$0.05 + A/B $0.0675 + regression $0.0288 (+ $0.0615 lost to
 the `poll_marker` crash, fixed) = ~$0.21 total. Within guardrails.
+
+---
+
+## D022 — 2026-06-25 — Paged batch>1 decode contamination fixed: forward_decode now uploads paged state (68e6e71); verified probe PASS 4/4 on TinyLlama 4090; D021's batch>1 follow-on closed
+
+**Context.** D021 landed the paged-KV bridge (`RULLUR_PAGED_KV`, default OFF)
+verified at batch=1, and explicitly deferred variable-length multi-request
+batching (`gpu_max_batch>1`) as an Open follow-on. The first batch>1 verify
+(run `20260624-1540-tl-paged-batch4-verify`, binary `05143b8`) found decode
+**contamination**: concurrent batch=4 decode collapsed to a `\nWHERE2.` stuck
+loop (probe FAIL 4/4), while batch=1 was the deterministic reference. The crash
+class was already fixed by `05143b8`; this was a correctness bug at batch>1 only.
+
+**Root cause (found via the f3d3bdc device+host diagnostic dump).**
+`SessionBackedModel::forward_decode()` (`session_model.rs:926`) — the decode
+entry point the serving loop routes through on the CUDA build — **lacked the
+paged upload block** (`set_input(2) block_tables` / `set_input(3) seq_lens`)
+that `forward()` (`:706`) has. `use_cuda_graphs = backend.backend_type().is_cuda()`
+(`construction.rs`, since the Initial commit `3df016d`) is unconditionally true
+on the CUDA build, **independent of `RULLUR_DISABLE_CUDA_GRAPH`** (which only
+controls `set_graph_capture_enabled` — whether capture is attempted, not which
+method runs). So `step_chunked.rs` selected `forward_decode` for every decode
+step; its `PagedAttentionV2` op's `block_tables`/`seq_lens` device buffers were
+never re-uploaded → frozen at the last **prefill** upload (one request's
+`seq_lens=[13,0,0,0]` + `block_tables=[30,31,32,33]`) → the paged kernel read a
+single-request prefill state for a 4-request decode batch → garbage attention →
+stuck loop. Empirical proof: the host-side `PAGED_UPLOAD_DEBUG` (which lived
+INSIDE `forward()`'s upload block) **never fired** (`count=0`) while the
+device `PAGED_DEBUG` readback fired at batch=4 with the frozen prefill
+`seq_lens` — confirming decode used `forward_decode` (no upload), not `forward`.
+
+**D021 reconciliation.** `forward_decode` has lacked the upload since the
+Initial commit, so D021's batch=1 paged verify (`89ea2e8`) ALSO routed batch=1
+decode through the upload-less `forward_decode`. D021's verdict was
+`AMBIG_fpnoise_shared_prefix` with **`n_same=0/5`** (not byte-identical to the
+flat `FlashAttention` control), read at the time as FP-noise from the different
+decode kernel. The stale-seq_lens mechanism refrates it: at batch=1 the frozen
+`seq_lens[0]`/`block_tables[0]` are the **same request's** prefill values
+(self-consistent, off-by-one — the read sees a context that never grows past
+`prompt_len`), producing the "varied-but-repetitive structured" output D021
+misread as FP-noise. So D021's `n_diverge_from_char0=0` held (byte-identical
+prefill) but its `n_same=0/5` was the contamination signature. The fix resolves
+**both** batch=1 and batch>1.
+
+**Fix (`68e6e71`).** Extract the upload into
+`SessionBackedModel::upload_paged_state(batch, block_tables, seq_lens,
+total_seq_len)` and call it from **both** `forward()` (replacing the inlined
+block) and `forward_decode()` (new call after `set_input(1)`). This eliminates
+the asymmetry permanently — the paged per-step state is uploaded regardless of
+which decode entry the scheduler picks. No-op when `self.paged_kv == false`, so
+the default unpaged path stays byte-identical. Temp diagnostics removed in
+`ed3d2c3` (`PAGED_UPLOAD_DEBUG`, device `PAGED_DEBUG`, `PAGED_HOST_DEBUG`;
+`RULLUR_PAGED_DEBUG` now read by no code — the `run_cell.py --paged-debug` flag
+is a harmless no-op export).
+
+**Verification (GPU):** run `20260625-0808-tl-paged-batch4-reverify` (TinyLlama,
+4090, binary `rullur-cuda-release-68e6e71.tar.gz`, auto-picked newest in B2),
+`RULLUR_PAGED_KV=1` + `RULLUR_GPU_MAX_BATCH=4` + `--skip-bench`. The
+`verify_batched_decode.py` probe (4 fixed greedy temperature=0 raw prompts,
+`max_tokens=48`, SEQUENTIAL batch=1 vs CONCURRENT batch=4):
+- **Verdict PASS 4/4** — token-identical sequential vs concurrent.
+- `PAGED_UPLOAD_DEBUG` fired **5×** (was 0): `set_input(3) seq_lens` →
+  `TensorId(204)`, `sl_flat` growing
+  `[16,17,20,17]→[17,18,21,18]→[18,19,22,19]→[19,20,23,20]→[20,21,24,21]`.
+- Device `PAGED_DEBUG` `seq_lens` fresh, distinct, growing per request
+  (identical to host) vs the frozen `[13,0,0,0]` before; `block_tables` distinct
+  per request (`[30-33]`/`[17-20]`/`[21-25]`/`[26-29]`), no overlap.
+- 0 reshape, 0 `out of slots`, 0 `ERROR rullur`, 0 `WHERE2`, 0
+  `Host copy size mismatch`, 0 panic. Config correct (22/32/4/64). `SUCCESS rc=0`.
+
+**Decision.** Paged batch>1 decode contamination **Closed by `68e6e71`**
+(finding `PAGED_BATCH_DECODE_CONTAMINATION.md` → verified; D021's batch>1
+follow-on closed). `RULLUR_PAGED_KV` stays OFF; `gpu_max_batch` default stays
+1 — flipping both is now an **unblocked operator decision** (exactly like the
+fuses). Follow-ons (Open, out of v1 scope): variable-length (no-padding)
+multi-request batching, prefix-cache-hit cell (radix block reuse — scatter
+must not overwrite refcounted shared blocks), FP16/BF16 paged decode, Llama-3
+head_dim=128, `use_split_kv` benchmarking, and a re-run of `run_paged_kv_ab.py`
+to confirm batch=1 paged now agrees more cleanly with the flat path (the D021
+reconciliation).
+
+**Cost:** snapshot $0.013 + verify $0.044 = ~$0.057 total. Within guardrails.
