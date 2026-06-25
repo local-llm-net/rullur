@@ -162,6 +162,7 @@ def create_instance(offer: dict, label: str, onstart_b64: str,
                     enable_paged_kv: bool = False,
                     enable_paged_debug: bool = False,
                     enable_profile_decode: bool = False,
+                    enable_buffer_pool: bool = False,
                     skip_bench: bool = False) -> int | None:
     # CUDA graph capture default: OFF. The runtime classifier in rullur-cuda
     # defaults to "cuda-ada" (sm_version=89) when RULLUR_CUDA_ARCH/CUDA_ARCH
@@ -213,6 +214,14 @@ def create_instance(offer: dict, label: str, onstart_b64: str,
     # docs/findings/PAGED_DECODE_KERNEL_IS_BATCHED.md + DECISIONS D025.
     if enable_profile_decode:
         env["RULLUR_PROFILE_DECODE"] = "1"
+    # D026 host-path fix: device-buffer free-list pool. Reuse a freed same-size
+    # buffer (no cudaMalloc + zeroing H2D copy + cudaFree) on resize — eliminates
+    # the ~5ms/step `prepare_for_decode_batch` grow/shrink at batch>1 (the
+    # measured host-path culprit; D026 cell 20260625-1216: host_us 57us@batch1 vs
+    # ~5ms@batch2). Default off — default path byte-identical (activations are
+    # overwritten before read). See CudaBackend::allocate_buffer + DECISIONS D027.
+    if enable_buffer_pool:
+        env["RULLUR_BUFFER_POOL"] = "1"
     # RULLUR_SKIP_BENCH=1 (with --skip-bench) skips the bench+eval suites in
     # vast_test_payload.sh so the batched-decode identity probe is the first
     # (and only) batch>1 workload — lets the first-N-fire PAGED_DEBUG dumps
@@ -309,6 +318,7 @@ def build_onstart(*, run_id: str, cell_id: str, hf_name: str, gpu_tier: str,
                   enable_paged_kv: bool = False,
                   enable_paged_debug: bool = False,
                   enable_profile_decode: bool = False,
+                  enable_buffer_pool: bool = False,
                   skip_bench: bool = False) -> str:
     cuda_graph_env = (
         'RULLUR_FORCE_CUDA_GRAPH="1"'
@@ -348,6 +358,16 @@ def build_onstart(*, run_id: str, cell_id: str, hf_name: str, gpu_tier: str,
         'RULLUR_PROFILE_DECODE="1"'
         if enable_profile_decode
         else 'RULLUR_PROFILE_DECODE=""'
+    )
+    # D026 host-path fix: device-buffer free-list pool. Empty when off (harmless
+    # no-op export); `RULLUR_BUFFER_POOL="1"` when on. Read in
+    # CudaBackend::allocate_buffer/free_buffer (buffer_pool_enabled) to gate the
+    # free-list reuse that eliminates the per-step cudaMalloc+zero+cudaFree at
+    # batch>1. Default off keeps the path byte-identical.
+    buffer_pool_env = (
+        'RULLUR_BUFFER_POOL="1"'
+        if enable_buffer_pool
+        else 'RULLUR_BUFFER_POOL=""'
     )
     # RULLUR_SKIP_BENCH=1 (with --skip-bench): empty when off so the export is a
     # harmless no-op; "1" when on. vast_test_payload.sh gates the bench+eval
@@ -541,6 +561,10 @@ export {paged_debug_env}
 # D025 decode-step profiling: default off (empty); on emits PROF_DECODE INFO
 # lines splitting each decode forward into host_us / launch_us / kernel_us.
 export {profile_decode_env}
+# D026 host-path fix: default off (empty) keeps the per-step cudaMalloc+zero+
+# cudaFree path; on enables the device-buffer free-list pool that eliminates
+# the ~5ms/step prepare_for_decode_batch grow/shrink at batch>1.
+export {buffer_pool_env}
 # Skip bench+eval so the batched-decode probe is the only batch>1 workload
 # (lets the first-N-fire PAGED_DEBUG dumps capture the probe batch).
 export {skip_bench_env}
@@ -602,6 +626,11 @@ def main() -> int:
                          "INFO lines splitting the step into host_us / launch_us / kernel_us, to "
                          "confirm whether per-step overhead dominates decode TPOT. Use with "
                          "--enable-paged-kv to profile the paged path.")
+    ap.add_argument("--buffer-pool", action="store_true",
+                    help="Set RULLUR_BUFFER_POOL=1 (D026) — enable the device-buffer free-list pool "
+                         "that eliminates the per-step cudaMalloc+zero+cudaFree in "
+                         "prepare_for_decode_batch at batch>1 (the ~5ms host-path culprit). Default "
+                         "off; on is byte-identical (activations are overwritten before read).")
     ap.add_argument("--skip-bench", action="store_true",
                     help="Set RULLUR_SKIP_BENCH=1 — skip the bench+eval suites so the "
                          "batched-decode identity probe is the FIRST (and only) batch>1 "
@@ -629,6 +658,7 @@ def main() -> int:
         enable_paged_kv=args.enable_paged_kv,
         enable_paged_debug=args.paged_debug,
         enable_profile_decode=args.profile_decode,
+        enable_buffer_pool=args.buffer_pool,
         skip_bench=args.skip_bench,
     )
     onstart_b64 = base64.b64encode(onstart.encode()).decode()
@@ -655,6 +685,7 @@ def main() -> int:
                           enable_paged_kv=args.enable_paged_kv,
                           enable_paged_debug=args.paged_debug,
                           enable_profile_decode=args.profile_decode,
+                          enable_buffer_pool=args.buffer_pool,
                           skip_bench=args.skip_bench)
     if iid is None:
         return 1

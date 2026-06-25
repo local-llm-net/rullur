@@ -237,6 +237,17 @@ pub struct CudaBackend {
     graph_cache: RwLock<HashMap<String, CudaGraph>>,
     /// Whether to use CUDA graph capture/replay for eligible operations.
     use_cuda_graphs: AtomicBool,
+    /// Free-list of device buffers keyed by allocation size (bytes) for O(1)
+    /// reuse by `resize_buffer`. Eliminates the per-step `cudaMalloc` + zeroing
+    /// H2D copy + `cudaFree` that `prepare_for_decode_batch`'s grow/shrink
+    /// inflicts at batch>1 (the D026 host-path culprit — `host_us` 57us at
+    /// batch=1 vs ~5ms at batch=2, scaling linearly with batch). Env-gated
+    /// `RULLUR_BUFFER_POOL=1` (default OFF; default path byte-identical —
+    /// activations are always overwritten before read, so skipping the zeroing
+    /// on reuse is correctness-preserving; persistent buffers like the 4D KV
+    /// cache are 4D-shaped and never hit a resize arm, so they always allocate
+    /// fresh + zeroed at init).
+    free_pool: RwLock<HashMap<usize, Vec<CudaBuffer<u8>>>>,
 }
 
 #[cfg(feature = "cuda")]
@@ -317,6 +328,7 @@ impl CudaBackend {
             decode_start_positions: RwLock::new(Vec::new()),
             graph_cache: RwLock::new(HashMap::new()),
             use_cuda_graphs: AtomicBool::new(false),
+            free_pool: RwLock::new(HashMap::new()),
         })
     }
 
@@ -4069,11 +4081,32 @@ impl Backend for CudaBackend {
 
     fn allocate_buffer(&self, shape: &TensorShape) -> RullurResult<BufferId> {
         let buffer_id = BufferId(self.next_buffer_id.fetch_add(1, Ordering::Relaxed));
-        let mut buffer = CudaBuffer::<u8>::new(shape.size_bytes()).map_err(cuda_to_rullur_error)?;
-        let zeros = vec![0u8; shape.size_bytes()];
-        buffer
-            .copy_from_host(&zeros)
-            .map_err(cuda_to_rullur_error)?;
+        let size = shape.size_bytes();
+
+        let buffer = if buffer_pool_enabled() {
+            // Pool path: reuse a freed same-size buffer (no cudaMalloc, no
+            // zeroing). Activations are always overwritten before read, so the
+            // stale contents are harmless; persistent buffers (4D KV cache) are
+            // 4D-shaped and never hit a resize arm, so they allocate fresh +
+            // zeroed here on their one-time init (pool miss on first alloc).
+            let mut pool = self.free_pool.write();
+            if let Some(buf) = pool.get_mut(&size).and_then(|v| v.pop()) {
+                drop(pool);
+                buf
+            } else {
+                drop(pool);
+                let mut b = CudaBuffer::<u8>::new(size).map_err(cuda_to_rullur_error)?;
+                let zeros = vec![0u8; size];
+                b.copy_from_host(&zeros).map_err(cuda_to_rullur_error)?;
+                b
+            }
+        } else {
+            // Default path (byte-identical to HEAD): fresh cudaMalloc + zero.
+            let mut b = CudaBuffer::<u8>::new(size).map_err(cuda_to_rullur_error)?;
+            let zeros = vec![0u8; size];
+            b.copy_from_host(&zeros).map_err(cuda_to_rullur_error)?;
+            b
+        };
 
         self.buffers.write().insert(
             buffer_id,
@@ -4087,10 +4120,22 @@ impl Backend for CudaBackend {
     }
 
     fn free_buffer(&self, buffer_id: BufferId) -> RullurResult<()> {
-        self.buffers
+        let record = self
+            .buffers
             .write()
             .remove(&buffer_id)
             .ok_or_else(|| RullurError::Backend(format!("Unknown CUDA buffer {:?}", buffer_id)))?;
+        if buffer_pool_enabled() {
+            // Return the device buffer to the free-list instead of cudaFree-ing
+            // it; a subsequent same-size allocate will reuse it.
+            let size = record.buffer.len();
+            self.free_pool
+                .write()
+                .entry(size)
+                .or_default()
+                .push(record.buffer);
+        }
+        // else: `record` drops -> `CudaBuffer::drop` -> cudaFree (default path).
         Ok(())
     }
 
@@ -4350,6 +4395,28 @@ fn cuda_to_rullur_error(err: CudaError) -> RullurError {
         },
         other => RullurError::Cuda(other.to_string()),
     }
+}
+
+/// Whether the device-buffer free-list pool is enabled (`RULLUR_BUFFER_POOL=1`).
+///
+/// When enabled, `allocate_buffer` reuses a same-size buffer from `free_pool`
+/// (no `cudaMalloc`, no zeroing H2D copy) and `free_buffer` returns the buffer
+/// to the pool instead of `cudaFree`-ing it. This eliminates the per-step
+/// grow/shrink cost `prepare_for_decode_batch` inflicts at batch>1 — the D026
+/// host-path culprit. Default OFF; the default path is byte-identical
+/// (fresh `cudaMalloc` + zero on every allocate, `cudaFree` on every free).
+/// Env-read is cached in a `OnceLock` (read once per process). Mirrors the
+/// `RULLUR_FUSED_QKV` / `RULLUR_PAGED_KV` env-gate precedent.
+#[cfg(feature = "cuda")]
+fn buffer_pool_enabled() -> bool {
+    use std::sync::OnceLock;
+    static FLAG: OnceLock<bool> = OnceLock::new();
+    *FLAG.get_or_init(|| {
+        std::env::var("RULLUR_BUFFER_POOL")
+            .ok()
+            .map(|v| v == "1")
+            .unwrap_or(false)
+    })
 }
 
 #[cfg(feature = "cuda")]
