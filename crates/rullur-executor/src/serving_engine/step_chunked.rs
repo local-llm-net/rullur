@@ -270,63 +270,6 @@ impl<M: ServableModel> ServingEngine<M> {
                     }
                 }
 
-                // --- DEBUG: dump the host-side per-request decode-batch state on
-                //     the first N batch>1 decode steps, BEFORE forward(). The
-                //     device-side dump (lib.rs RULLUR_PAGED_DEBUG) showed (on the
-                //     FIRST batch>1) seq_lens=[10,0,0,0] + block_tables[1]=[] at
-                //     batch=2 — i.e. request 1 has seq_len 0 + no blocks. That
-                //     first batch>1 may be a stray degenerate request batched with
-                //     a real one, NOT the real contamination batch (the probe's
-                //     48-step \nWHERE2. loop hits the 4 real probe requests in a
-                //     LATER batch). So dump the first 5 batch>1 decode events to
-                //     capture both the stray batch and the real probe batch. Per-
-                //     request: id, prompt_tokens.len, gen.len, max_tokens,
-                //     initial_seq_len, block_table Some/None+len. See
-                //     PAGED_BATCH_DECODE_CONTAMINATION.
-                if decode_batch_size > 1
-                    && std::env::var("RULLUR_PAGED_DEBUG")
-                        .ok()
-                        .as_deref()
-                        .map(|v| v == "1")
-                        .unwrap_or(false)
-                {
-                    static HOST_DUMPED: std::sync::atomic::AtomicUsize =
-                        std::sync::atomic::AtomicUsize::new(0);
-                    let n = HOST_DUMPED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    if n < 5 {
-                        eprintln!(
-                            "[PAGED_HOST_DEBUG] #{} step_idx={} decode_batch_size={} host seq_lens.len={} seq_lens={:?} host block_tables.len={}",
-                            n,
-                            step_idx,
-                            decode_batch_size,
-                            seq_lens.len(),
-                            seq_lens,
-                            block_tables.len()
-                        );
-                        for (i, &(bidx, initial)) in active_decode.iter().enumerate() {
-                            let req = &batch.decode_requests[bidx];
-                            let gen_len = self
-                                .generated_tokens
-                                .lock()
-                                .get(&req.id)
-                                .map(|v| v.len())
-                                .unwrap_or(0);
-                            let bt = self.block_allocator.get_block_table(req.id);
-                            eprintln!(
-                                "[PAGED_HOST_DEBUG] req[{}] id={:?} prompt_tokens.len={} gen.len={} max_tokens={} initial_seq_len={} block_table={} (len {})",
-                                i,
-                                req.id,
-                                req.prompt_tokens.len(),
-                                gen_len,
-                                req.max_tokens,
-                                initial,
-                                if bt.is_some() { "Some" } else { "None" },
-                                bt.map(|b| b.len()).unwrap_or(0)
-                            );
-                        }
-                    }
-                }
-
                 let input_array = Array2::from_shape_vec((decode_batch_size, 1), input_ids)
                     .map_err(|e| {
                         RullurError::Backend(format!("Failed to create decode input array: {}", e))

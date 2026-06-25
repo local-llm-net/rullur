@@ -667,37 +667,6 @@ impl SessionBackedModel {
             rullur_core::RullurError::Backend(format!("Failed to set seq_lens: {}", e))
         })?;
 
-        // --- TEMP diagnostic (PAGED_BATCH_DECODE_CONTAMINATION): log, at the
-        // set_input(2/3) call site, the TensorIds + exact bytes uploaded for
-        // the first 5 batch>1 steps. Paired with the device-side
-        // RULLUR_PAGED_DEBUG readback in lib.rs. REMOVE after the fix is verified.
-        if batch > 1
-            && std::env::var("RULLUR_PAGED_DEBUG")
-                .ok()
-                .as_deref()
-                .map(|v| v == "1")
-                .unwrap_or(false)
-        {
-            static UP_DUMPED: std::sync::atomic::AtomicUsize =
-                std::sync::atomic::AtomicUsize::new(0);
-            let un = UP_DUMPED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            if un < 5 {
-                let in_ids = self.session.input_ids();
-                let bt_first8: Vec<u32> = bt_flat.iter().take(8).copied().collect();
-                eprintln!(
-                    "[PAGED_UPLOAD_DEBUG] #{} batch={} max_batch={} set_input(2) tensor={:?} bt_bytes.len={} bt_flat first8={:?} | set_input(3) tensor={:?} sl_bytes.len={} sl_flat={:?}",
-                    un,
-                    batch,
-                    max_batch,
-                    in_ids.get(2).copied(),
-                    bt_bytes.len(),
-                    bt_first8,
-                    in_ids.get(3).copied(),
-                    sl_bytes.len(),
-                    sl_flat,
-                );
-            }
-        }
         drop(graph);
         Ok(())
     }
