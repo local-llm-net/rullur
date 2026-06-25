@@ -204,10 +204,21 @@ a denser concurrent-decode workload to show a batch>2 win.
    than batch=1, sharegpt +61% aggregate, probe 4/4 byte-identical, 0
    regressions. See `docs/findings/DECODE_BATCH_BUFFER_REALLOC.md` (Closed by
    `eb7e2ab`) + DECISIONS D027.
-4. **nsys on the batch=1 path** to split launch/kernel (the synchronous
-   `run_with_graph` confound) — `launch_us` now dominates (>95% at both batch
-   sizes post-fix); informs whether CUDA-graph capture (broken on sm_89,
-   `KV_CACHE_AND_GRAPH_CAPTURE.md`) is worth scoping for batch=1 TPOT. OPEN.
+4. ~~**nsys on the batch=1 path** to split launch/kernel~~ — DONE via CUDA events
+   (no nsys needed). `7a9e542`+`b6039a7` added a CUDA-event pair around
+   `run_with_graph` in `forward_decode`; `cudaEventElapsedTime` yields true GPU
+   kernel-execution time (`kernel_us`), and `launch_overhead_us = launch_us −
+   kernel_us`. Verified GPU run `20260625-1339-tl-profdecode-gpu` (TinyLlama,
+   4090, `b6039a7`): batch=1 `launch_us` p50=5514us, `kernel_us` p50=5520us,
+   **`launch_overhead_us` p50=0**; batch=2 launch=6055us, kernel=6060us,
+   overhead=0. **The GPU is busy essentially the entire `launch_us`** — decode
+   TPOT is GPU-kernel-bound, NOT launch-bound. The ~5.5ms is ~400 small
+   memory-bound GEMV kernels (batch=1, seq=1). **CUDA-graph capture is REFUTED
+   as a decode-TPOT lever** (launch overhead is already hidden behind GPU work)
+   — do NOT scope a capture fix for sm_89 on decode-TPOT grounds. The real
+   lever is kernel-time reduction (fuses for memory-traffic, batch>1 for
+   GEMV→GEMM). See DECISIONS D028. (The D027 "launch_us dominated by launch
+   overhead → capture is the lever" hypothesis is dead.)
 5. **Varlen kernel** (D023) stays queued — scoped to its actual value
    (continuous-batching / padding-removal: mixed prefill+decode in one forward),
    NOT a decode-TPOT win. Lower priority than the (now-closed) host-path fix.

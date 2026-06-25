@@ -1383,3 +1383,101 @@ this fix just makes flipping them actually yield throughput.
 
 **Cost.** $0.050 (cell $0.028 + snapshot $0.0156 + 2 bad-egress probe aborts
 $0.003×2). Within guardrails.
+
+---
+
+## D028 — 2026-06-25 — Decode TPOT is GPU-kernel-bound, not launch-bound; CUDA-graph capture refuted as a decode-TPOT lever (D026 step 4)
+
+### The question (carried from D027)
+
+D027 (the buffer-pool fix) left `launch_us` dominating (>95% at both batch
+sizes), but it was **confounded**: `run_with_graph` is synchronous
+(`executor.execute` calls `backend.synchronize()` at executor.rs:143), so the
+prior `kernel_us` measured 0 — it timed a no-op `synchronize()` (the PROF_DECODE
+doc comment claiming `run_with_graph` returns immediately was wrong; it blocks).
+So `launch_us` = host launch issuance + GPU kernel execution, combined and
+inseparable. The open question: is `launch_us` dominated by host launch overhead
+(~400 launches/step at capture-OFF, ~5-10us each ≈ 2-4ms) or by GPU kernel
+execution? This gates whether CUDA-graph capture (broken on sm_89,
+`KV_CACHE_AND_GRAPH_CAPTURE.md`) is worth scoping — capture collapses launch
+overhead, NOT kernel time, so it only pays off if launch overhead dominates.
+
+### The measurement (`7a9e542` + `cd89d54` + `b6039a7`)
+
+Added a CUDA-event pair around `run_with_graph` in `forward_decode`
+(`session_model.rs`): record `evt_start` before, `evt_end` after (execute
+already syncs, so `evt_end` lands once the GPU is idle).
+`cudaEventElapsedTime` = true GPU kernel-execution time (`kernel_us`), host
+launch overhead excluded. New field `launch_overhead_us = launch_us − kernel_us`.
+Profiling-only (`RULLUR_PROFILE_DECODE=1`), default off → byte-identical.
+
+Two fixes were required to make it actually measure (the first cell
+`20260625-131954` shipped `kernel_us=0` for 875/876 lines):
+1. `cd89d54` — E0716: bind the `backend` ref to a `let` before the downcast (the
+   temporary `&dyn Backend` was freed mid-statement).
+2. `b6039a7` — the real bug: `cudaEventElapsedTime` returned `cudaErrorNotReady`
+   because `evt_end` (recorded AFTER `run_with_graph` returns) was still PENDING
+   — execute's sync drains the stream only up to the kernels; the `evt_end`
+   record queued after is not yet processed, and `unwrap_or(0.0)` silently turned
+   `NotReady` into `kernel_us=0`. (The one nonzero line was the slow ~10ms first
+   forward, where the GPU caught up and recorded `evt_end` before the host
+   reached the ElapsedTime call.) Fix: `cudaEventSynchronize(end)` before
+   `cudaEventElapsedTime` (near-instant — the stream is empty post-sync, so the
+   end record is the only pending op). After `t_launch` is captured → `launch_us`
+   not inflated.
+
+### The result (verified GPU run `20260625-1339-tl-profdecode-gpu`, TinyLlama, 4090, `b6039a7`, pool+paged+prof ON, gpu_max_batch=4)
+
+PROF_DECODE (1000 lines: 876 batch=1, 124 batch=2), p50:
+
+| batch | host_us | launch_us | kernel_us | launch_overhead_us |
+|-------|---------|-----------|-----------|--------------------|
+| 1 | 38 | 5514 | **5520** | **0** |
+| 2 | 138 | 6055 | **6060** | **0** |
+
+**`kernel_us` ≈ `launch_us` at both batch sizes — the GPU is busy essentially
+the entire `launch_us`. `launch_overhead_us` ≈ 0** (median; cold first forward
+13us, all warm forwards ~0-1us). The host issues launches while the GPU is still
+executing the previous ones — the GPU never goes idle waiting on the host — so
+launch overhead is fully **hidden behind GPU work**. The ~5.5ms/forward is
+~entirely GPU kernel execution: ~22 layers × ~6 kernels/layer ×
+`multi_step_size=3` ≈ ~400 small **memory-bound** GEMV kernels (decode batch=1,
+seq=1 → each ~13us GPU).
+
+Correctness byte-identical (probe PASS 4/4, 0 regressions across all grep
+patterns). TPOT p50 6.91ms (synthetic) / 7.19ms (sharegpt) = kernel ~5.5ms (~80%)
++ ~1.4ms per-step host/scheduling (sampling + step-loop sleep + output
+readback — the `host_us` 38us itself is tiny).
+
+### The decision
+
+1. **CUDA-graph capture is REFUTED as a decode-TPOT lever.** D027's hypothesis
+   ("`launch_us` dominated by launch overhead → capture is the lever") is dead —
+   launch overhead is already hidden. Do NOT scope a capture fix for sm_89 on
+   decode-TPOT grounds. (Capture may still matter for other workloads that
+   starve the GPU, but not this decode path.)
+2. **The decode path is GPU-kernel-bound at both batch sizes.** This **closes**
+   the D025/D026/D027 per-step-overhead investigation: batch>1 host-path killer
+   (D027, `eb7e2ab`) + batch=1 launch/kernel split (this, `b6039a7`) together
+   show the decode path is now GPU-kernel-bound. The remaining ~1.4ms TPOT gap
+   above `kernel_us` is small and not a launch-overhead problem.
+3. **The next decode-TPOT keystone is kernel-time reduction**, ranked:
+   - **Fuses** (`RULLUR_FUSED_QKV`/`RULLUR_FUSED_MLP`, env-gated, exist, D018/
+     D019 verified correctness): at batch=1 the 3 Q/K/V GEMVs each re-read the
+     input + weights separately; a fused QKV GEMV reads the input ONCE and
+     weights contiguously → less memory traffic → faster on the memory-bound
+     decode path. The win is **memory-traffic reduction, NOT launch-count
+     reduction** (launch count is irrelevant — overhead is hidden). A
+     fused-QKV+MLP decode-TPOT cell is the natural next measurement.
+   - **batch>1** (GEMV→GEMM, compute-bound, faster per-element): already shown
+     (D027: batch=2 1.76× cheaper per token post-pool). The varlen/paged batch>1
+     path (D023) is the larger increment.
+   - **Kernel-level**: persistent/fused kernels collapsing the ~400 small
+     launches into fewer larger ones (reduces per-kernel fixed memory-traffic
+     overhead). Larger effort.
+4. The `kernel_us` CUDA-event metric is now reliable for future profiling
+   (after the two fixes); keep `RULLUR_PROFILE_DECODE` env-gated default-off.
+
+**Cost.** $0.039 (cell) + $0.006 (snapshot) + ~$0.05 (2 prior bad-egress /
+E0716-failed builds + the first `kernel_us=0` cell) ≈ **$0.10** for the D026
+step-4 investigation. Within guardrails.

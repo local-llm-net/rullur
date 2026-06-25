@@ -278,6 +278,31 @@ hand-edit it. The frontmatter schema is defined in `_TEMPLATE.md`.
   (CUDA-graph capture, broken on sm_89). The default stays OFF; flipping it is a
   separate operator decision (exactly like `RULLUR_PAGED_KV`/`gpu_max_batch`).
   See `docs/findings/DECODE_BATCH_BUFFER_REALLOC.md` + DECISIONS D027.
+- **Decode TPOT is GPU-kernel-bound, NOT launch-bound** (D028, `b6039a7`,
+  verified GPU run `20260625-1339-tl-profdecode-gpu`, TinyLlama 4090). D027's
+  "`launch_us` dominates" was confounded — `run_with_graph` is synchronous
+  (`executor.execute` syncs at executor.rs:143), so the prior `kernel_us` was 0
+  (a no-op `synchronize()`). `7a9e542`+`b6039a7` added a CUDA-event pair around
+  `run_with_graph` in `forward_decode` (`RULLUR_PROFILE_DECODE=1`, default off,
+  byte-identical): `cudaEventElapsedTime` = true GPU kernel time (`kernel_us`),
+  `launch_overhead_us = launch_us − kernel_us`. Result (p50): batch=1
+  `launch_us`=5514us, `kernel_us`=5520us, **`launch_overhead_us`=0**; batch=2
+  launch=6055us, kernel=6060us, overhead=0. **The GPU is busy essentially the
+  entire `launch_us`** — the ~5.5ms/forward is ~400 small memory-bound GEMV
+  kernels (batch=1, seq=1); host launch overhead is fully hidden behind GPU
+  work (the host issues launches while the GPU runs the previous ones — the GPU
+  never starves). **This REFUTES the D027 hypothesis that CUDA-graph capture is
+  the decode-TPOT lever** (capture collapses launch overhead, which is already
+  ~0) — do NOT scope a capture fix for sm_89 on decode-TPOT grounds. The real
+  lever is **kernel-time reduction**: fuses (`RULLUR_FUSED_QKV`/`RULLUR_MLP` —
+  memory-traffic reduction at batch=1, NOT launch-count reduction) and batch>1
+  (GEMV→GEMM). TPOT p50 6.9ms = kernel ~5.5ms (80%) + ~1.4ms per-step
+  host/scheduling. Two fixes were needed to make the event split work: `cd89d54`
+  (E0716 — bind `backend` to a `let` before downcast) and `b6039a7`
+  (`cudaEventSynchronize(end)` before `cudaEventElapsedTime` — the `end` event
+  recorded after `run_with_graph` was still PENDING → `cudaErrorNotReady`
+  silently → 0 via `unwrap_or`). See `docs/findings/PAGED_DECODE_KERNEL_IS_BATCHED.
+  md` step 4 (Closed) + DECISIONS D028 + run `20260625-1339-tl-profdecode-gpu`.
 - **Paged-KV bridge is wired into the CUDA path, env-gated OFF by default**
   (`RULLUR_PAGED_KV=1` to enable; a **separate** flag from `RULLUR_FUSED_QKV`/
   `RULLUR_FUSED_MLP`). When set, the decomposer emits `PagedAttentionV2` (one
