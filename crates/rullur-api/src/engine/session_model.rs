@@ -955,6 +955,7 @@ impl ServableModel for SessionBackedModel {
             }
             backend.begin_forward_pass()?;
         }
+        let t_after_reset = prof.then(Instant::now);
 
         // Grow decode activation buffers to [batch, 1, ...] BEFORE the
         // host->device copy below (same resize-before-set_input rule as the
@@ -974,6 +975,7 @@ impl ServableModel for SessionBackedModel {
                     e
                 ))
             })?;
+        let t_after_prepare = prof.then(Instant::now);
 
         // Set input token IDs (now into the correctly-sized [batch, 1] buffer)
         let input_bytes: Vec<u8> = input_ids.iter().flat_map(|&id| id.to_le_bytes()).collect();
@@ -1045,10 +1047,20 @@ impl ServableModel for SessionBackedModel {
             let t_kernel = Instant::now();
             let n = PROF_DECODE_COUNT.fetch_add(1, Ordering::Relaxed);
             if n < 1000 {
+                // Finer-grained host split (D026): reset = reset_request_state
+                // loop + begin_forward_pass; prepare = prepare_for_decode_batch
+                // (the batch>1 resize suspect); upload = set_input + upload_paged
+                // _state + set_rope_start_pos + set_decode_batch_state.
+                let t0 = t0.unwrap();
+                let t_ar = t_after_reset.unwrap();
+                let t_ap = t_after_prepare.unwrap();
                 tracing::info!(
-                    "PROF_DECODE batch={} host_us={} launch_us={} kernel_us={}",
+                    "PROF_DECODE batch={} reset_us={} prepare_us={} upload_us={} host_us={} launch_us={} kernel_us={}",
                     batch_size,
-                    t_host.duration_since(t0.unwrap()).as_micros(),
+                    t_ar.duration_since(t0).as_micros(),
+                    t_ap.duration_since(t_ar).as_micros(),
+                    t_host.duration_since(t_ap).as_micros(),
+                    t_host.duration_since(t0).as_micros(),
                     t_launch.duration_since(t_host).as_micros(),
                     t_kernel.duration_since(t_launch).as_micros()
                 );

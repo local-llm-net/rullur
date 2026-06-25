@@ -20,7 +20,9 @@ import re
 from statistics import mean, median
 
 _LINE = re.compile(
-    r"PROF_DECODE batch=(\d+) host_us=(\d+) launch_us=(\d+) kernel_us=(\d+)"
+    r"PROF_DECODE batch=(\d+)"
+    r"(?: reset_us=(\d+))?(?: prepare_us=(\d+))?(?: upload_us=(\d+))?"
+    r" host_us=(\d+) launch_us=(\d+) kernel_us=(\d+)"
 )
 
 
@@ -52,30 +54,50 @@ def main():
         fh = open(args.log, errors="replace")
     else:
         fh = sys.stdin
-    buckets = {}  # batch -> {"host":[],"launch":[],"kernel":[]}
+    buckets = {}  # batch -> {region: [us]}
     n_lines = 0
+    has_fine = False
     for line in fh:
         m = _LINE.search(line)
         if not m:
             continue
         b = int(m.group(1))
-        h, l, k = int(m.group(2)), int(m.group(3)), int(m.group(4))
-        d = buckets.setdefault(b, {"host": [], "launch": [], "kernel": [], "total": []})
+        # groups: 2=reset 3=prepare 4=upload 5=host 6=launch 7=kernel
+        reset, prepare, upload = m.group(2), m.group(3), m.group(4)
+        h, l, k = int(m.group(5)), int(m.group(6)), int(m.group(7))
+        if reset is not None:
+            has_fine = True
+        d = buckets.setdefault(
+            b,
+            {
+                "host": [], "launch": [], "kernel": [], "total": [],
+                "reset": [], "prepare": [], "upload": [],
+            },
+        )
         d["host"].append(h)
         d["launch"].append(l)
         d["kernel"].append(k)
         d["total"].append(h + l + k)
+        if reset is not None:
+            d["reset"].append(int(reset))
+            d["prepare"].append(int(prepare))
+            d["upload"].append(int(upload))
         n_lines += 1
     if fh is not sys.stdin:
         fh.close()
     if not buckets:
         print("no PROF_DECODE lines found")
         return
-    print(f"parsed {n_lines} PROF_DECODE lines across {len(buckets)} batch size(s)\n")
+    fine = "(fine host split: reset/prepare/upload)" if has_fine else "(coarse: host only)"
+    print(f"parsed {n_lines} PROF_DECODE lines across {len(buckets)} batch size(s) {fine}\n")
     for b in sorted(buckets):
         d = buckets[b]
         print(f"=== batch={b} (n={len(d['host'])}) ===")
-        for region in ("host", "launch", "kernel", "total"):
+        regions = ("reset", "prepare", "upload") if has_fine else ()
+        regions = regions + ("host", "launch", "kernel", "total")
+        for region in regions:
+            if not d[region]:
+                continue
             st = stats(d[region])
             print(
                 f"  {region:7s} min={st['min']:6d} p50={st['p50']:6d} "
@@ -83,11 +105,14 @@ def main():
             )
         # share of total (mean)
         tm = stats(d["total"])["mean"] or 1
-        hm, lm, km = stats(d["host"])["mean"], stats(d["launch"])["mean"], stats(d["kernel"])["mean"]
-        print(
-            f"  share   host={hm * 100 / tm:5.1f}%  launch={lm * 100 / tm:5.1f}%  "
-            f"kernel={km * 100 / tm:5.1f}%  (of mean total {tm} us)"
-        )
+        def sh(r):
+            v = stats(d[r])["mean"]
+            return f"{r}={v * 100 / tm:5.1f}%"
+        parts = []
+        if has_fine:
+            parts += [sh("reset"), sh("prepare"), sh("upload")]
+        parts += [sh("host"), sh("launch"), sh("kernel")]
+        print(f"  share   {'  '.join(parts)}  (of mean total {tm} us)")
         # per-token decode: multi_step_size=3 -> 3 forwards/token. Approx
         # per-token TPOT contribution = total_mean/3 (if multi_step=3).
         print(f"  approx TPOT/step (total_mean) = {tm} us = {tm/1000:.2f} ms")
