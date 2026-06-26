@@ -124,3 +124,39 @@ may differ. That must be checked as part of this fix.
 - `docs/findings/QWEN_SERVING_BLOCKERS.md` (the 3 load/serve + 1 chat-template
   blockers, all CLOSED — this finding is the correctness successor).
 - Run `20260626-1350-qwen25-reverify` (the raw-greedy probe result).
+
+## Update (2026-06-27): 2nd bug narrowed to the RoPE CONVENTION
+
+The `trans_b` fix (`59d1920`) was verified correct but insufficient (run
+`20260626-2129`: output moved from `:numel` gap-tokens → real-but-incoherent
+vocab; D033). Local investigation of the remaining bug found a **strong,
+specific lead: rullur's RoPE uses the interleaved (GPT-J/NeoX) convention, but
+HF Qwen2 uses rotate_half.**
+
+Evidence (code, no GPU):
+- `rope_kernel.cu:66-87` rotates **adjacent pairs** `(2j, 2j+1)` with
+  `y0=x0·cos−x1·sin; y1=x0·sin+x1·cos`. `precompute_rope_cache_fp32:157` indexes
+  `cos[dim_pair]` for pair `j` — internally consistent interleaved RoPE.
+- HF Qwen2/LLaMA `rotate_half` rotates element `j` with `j+head_dim/2` using
+  `freq[j]`. **Different rotation**; rullur pairs `(2j,2j+1)`, HF pairs
+  `(j, j+32)`.
+- **No loader permutes q/k weights** to reconcile the two (grep: no
+  `permute`/`interleave` in the loaders). llama.cpp-style models permute q/k at
+  load to use interleaved kernels; rullur does not.
+- **Why LLaMA "works" anyway:** no run ever did a **strict HF-logit compare** —
+  every "verified" claim (incl. TinyLlama) is synthetic 5/5 liveness +
+  coherent-*looking* text. A wrong-but-self-consistent RoPE can still yield
+  fluent text on a 1.1B model; Qwen2.5-0.5B (smaller, q/k bias, different
+  weights) tips it into visible garbage. This is the G2 "strict HF-logit parity
+  never executed" gap biting.
+
+**Decisive test authored (no GPU spend, runs on a cheap CPU cell):**
+`gpuemu/diff_qwen_forward.py` — loads the real Qwen weights and runs the full
+forward TWICE (RoPE `halves` vs `interleaved`), greedy-decodes each, and prints
+the decoded text. If `halves` is coherent and `interleaved` is garbage, the RoPE
+convention IS the bug. `gpuemu/gpuemu_qwen_forward_onstart.sh` drives it.
+
+**If confirmed, the fix is one of:** (a) a `rotate_half` RoPE kernel variant
+(emit it for Qwen/LLaMA-HF models), or (b) permute q/k weights at load to the
+interleaved layout (llama.cpp-style). Option (a) also retroactively fixes
+LLaMA's latent HF-parity gap; option (b) is per-model. Decision pending.
