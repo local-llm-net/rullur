@@ -6,6 +6,11 @@ file is the project guide for any agent or subagent working in the repo.
 
 ## Roadmap — what to trust and what to ignore
 
+- **Start here for the big picture:** `docs/STATE_OF_THE_PROJECT.md` — the
+  honest, evidence-grounded map (what's verified, the perf arc, the vLLM gap,
+  v1 gate status, honest divergences). Reconciled against the GPU runs, not the
+  optimistic framing. Its companion `docs/findings/FAILURE_CATALOG.md` is the
+  reusable engineering-lessons catalog (every real bug + its transferable lesson).
 - **Active source of truth:** `docs/roadmap/PRODUCTION_PLAN_SINGLE_NODE_CUDA.md`
   (12-week, E0–E7) + `docs/roadmap/PRODUCTION_STATUS.md` (living weekly status)
   + the per-lane `docs/roadmap/swimlanes/*.md`.
