@@ -2,13 +2,21 @@
 
 ## Status
 
-**Load/serve: CLOSED by `428ac99`** (3 blockers) **+ `b849e26`** (a 4th,
-chat-template, blocker found by the verify cell). **Correctness: PENDING a
-re-verify cell** on a `b849e26` snapshot. GPU-verified to load + serve (run
-`20260625-1558-qwen25-serve-verify`, 4090: 290/290 weights, synthetic 5/5 +
-sharegpt 6/6, 0 errors), but the correctness eval scored 0/8 with degenerate
-output — root-caused to the chat-template fallback (blocker 4, fixed by
-`b849e26`) and not yet re-verified. See DECISIONS D031 + the run file.
+**Load/serve + chat-template: CLOSED** (`428ac99` 3 blockers + `b849e26`
+chat-template). **Forward correctness: still broken — moved to
+[`QWEN_FORWARD_NUMERICS.md`](QWEN_FORWARD_NUMERICS.md).**
+
+The re-verify cell (`20260626-1350-qwen25-reverify`, 4090, binary `45dea4d`
+with the chat-template fix compiled in) ran the **raw-greedy `/v1/completions`
+probe** (no chat template) and proved the garbage is a **forward-numerics bug,
+NOT the chat template**: raw greedy output is `:numel:numel…` for trivial
+prompts; correctness eval still 0/8 even with the ChatML fix active. So all four
+blockers in this finding are genuinely fixed (Qwen loads + serves cleanly,
+chat template now correct), but the model forward is numerically wrong — the
+leading hypothesis is the GEMM `trans_b` convention mismatch (Qwen declares
+weights `[in,out]`+`trans_b:false` vs LLaMA's HF-correct `[out,in]`+`trans_b:true`).
+That correctness work is tracked in the new finding. See DECISIONS D031 + the
+two run files.
 
 The CLAUDE.md / `RULLUR_LLAMA_ONLY.md` framing "Gemma/Qwen are still
 blocked at the loader (no codepath wired)" was **stale doc drift** — the loader

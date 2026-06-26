@@ -65,13 +65,22 @@ file is the project guide for any agent or subagent working in the repo.
   repetition) due to a **4th blocker**: the chat-template detector had no `qwen`
   arm → `/v1/chat/completions` fell back to LLaMA-2 `[INST]` framing for a
   ChatML model (fixed by `b849e26`, + `scripts/probe_raw_greedy.py`, a raw
-  `/v1/completions` no-chat-template probe to make the next cell decisive). A
-  re-verify cell on a `b849e26` snapshot is the gate for "3rd verified family";
-  until then Qwen is **serves-but-correctness-pending**. The BiasAdd CUDA arm
-  had never been GPU-exercised before this (LLaMA + Phi-3 don't use it), so a
-  forward-numerics bug isn't ruled out until the raw probe runs. See
-  `docs/findings/QWEN_SERVING_BLOCKERS.md` + DECISIONS D031. Gemma is still
-  blocked at the loader. `docs/CURRENT_STATUS.md` was removed as stale.
+  `/v1/completions` no-chat-template probe). **The re-verify cell ran
+  (`20260626-1350-qwen25-reverify`, binary `45dea4d`) and Qwen is NOT correct:
+  the raw-greedy probe (no chat template) is ALSO degenerate (`:numel:numel…`
+  for "The capital of France is"), so the garbage is a FORWARD-NUMERICS bug, not
+  the chat template.** Qwen **serves but is numerically wrong** — load/serve +
+  chat-template are CLOSED, forward correctness is OPEN. Leading hypothesis
+  (code-confirmed, GPU A/B pending): the GEMM `trans_b` convention — Qwen
+  declares projection weights `[in,out]`+`trans_b:false` (`qwen_model.rs:170`,
+  `qwen.rs`) vs LLaMA's HF-correct `[out,in]`+`trans_b:true`
+  (`llama_model.rs:598`); HF ships `[out,in]`, so Qwen loads transposed bytes
+  (the byte-count check can't catch a transpose). **This is the same trap as
+  `PHI3_GEMM_TRANSPOSE_CONVENTION.md`, so Phi-3's coherent-but-HF-unverified
+  output is now suspect too** (raw-greedy-probe it). See
+  `docs/findings/QWEN_FORWARD_NUMERICS.md` + `QWEN_SERVING_BLOCKERS.md` +
+  DECISIONS D031/D032. Gemma is still blocked at the loader.
+  `docs/CURRENT_STATUS.md` was removed as stale.
 
 ## Findings must reflect HEAD
 

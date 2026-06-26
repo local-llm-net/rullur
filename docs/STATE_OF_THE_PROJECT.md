@@ -16,10 +16,14 @@ see the companion [`docs/findings/FAILURE_CATALOG.md`](findings/FAILURE_CATALOG.
 
 - **The hard inference engineering for the single-node CUDA LLaMA slice is done
   and GPU-proven.** rullur serves real LLM traffic on a 4090 end-to-end.
-- **Two model families are genuinely verified end-to-end on CUDA: LLaMA-family
-  (TinyLlama-1.1B, SmolLM2-1.7B) and Phi-3-mini.** A third, **Qwen2.5-0.5B,
-  loads + serves but its correctness is one re-verify cell away** (chat-template
-  fix shipped, raw-greedy probe pending). Gemma is still blocked at the loader.
+- **Two model families are verified to *serve* end-to-end on CUDA: LLaMA-family
+  (TinyLlama-1.1B, SmolLM2-1.7B, HF-logit-verified) and Phi-3-mini (serves; HF
+  parity unverified — see the `trans_b` caveat below).** A third, **Qwen2.5-0.5B,
+  loads + serves but is numerically WRONG** — its forward produces garbage
+  logits (GPU-confirmed via a raw no-chat-template probe, run `20260626-1350`).
+  Leading cause: a GEMM `trans_b` convention mismatch shared with Phi-3, which
+  puts **Phi-3's own HF-correctness in question**. Gemma is still blocked at the
+  loader. See `docs/findings/QWEN_FORWARD_NUMERICS.md`.
 - **v1 is NOT sign-off ready** — but what blocks it is **validation plumbing**
   (a GPU CI runner, a datacenter-lane benchmark, a Llama-3.1-8B run, one
   structured-output serving pass), **not** more feature build-out. Of 7 release
@@ -42,7 +46,7 @@ see the companion [`docs/findings/FAILURE_CATALOG.md`](findings/FAILURE_CATALOG.
 |---|---|---|
 | CUDA serves LLaMA end-to-end over HTTP | ✅ verified | `d09e520`, TinyLlama synthetic 5/5, TTFT p50 78 ms (run `20260618-1318`) |
 | CUDA serves Phi-3 end-to-end | ✅ verified | `bfb0555`, synthetic 5/5, 599 output tokens, 0 reshape errors (run `20260618-2100`) |
-| CUDA serves Qwen2.5 (load+serve) | ⚠️ serves, correctness pending | `428ac99`+`b849e26`, 290/290 weights, synthetic 5/5 + sharegpt 6/6, but eval 0/8 → chat-template fix shipped, raw-greedy re-verify pending (run `20260625-1558`) |
+| CUDA serves Qwen2.5 (load+serve) | ⚠️ serves but **numerically WRONG** | `428ac99`+`b849e26` load/serve+chat-template CLOSED (290/290 weights, 5/5+6/6), but the raw-greedy probe (no chat template) is degenerate → a **forward-numerics bug** (leading cause: GEMM `trans_b` convention). Run `20260626-1350`; `QWEN_FORWARD_NUMERICS.md` |
 | Gemma | ❌ blocked at loader | — |
 | Batched decode correct (gpu_max_batch>1) | ✅ verified | `de4868c`/`68e6e71`, probe PASS 4/4 token-identical |
 | Paged-KV attention (4D cache, PagedAttentionV2) | ✅ correct, env-gated OFF | `6e44f4e`+`68e6e71`, batch=1 and batch=4 both PASS |

@@ -1650,3 +1650,47 @@ output ⇒ a Qwen forward-numerics bug to bisect (BiasAdd/RoPE/decode). Qwen bec
 the **3rd verified family** only after a clean re-verify on a `b849e26` snapshot.
 The default `gpu_max_batch`/fuse/paged flags are untouched (the Qwen fix is
 orthogonal — bias is always-on for Qwen, not env-gated).
+
+## D032 — 2026-06-26 — Qwen2.5 serves but its FORWARD is numerically wrong (not the chat template); leading cause = GEMM trans_b convention; raw-greedy probe was decisive
+
+**Question (D031 follow-on).** D031 left Qwen correctness PENDING: the verify
+cell's 0/8 eval was root-caused to a chat-template `[INST]` fallback (fixed
+`b849e26`), but every quality signal used `/v1/chat/completions`, so a
+forward-numerics bug could not be ruled out. The `b849e26` change added
+`probe_raw_greedy.py` (raw `/v1/completions`, no chat template) precisely to
+disambiguate. Does Qwen's forward produce correct logits once the chat template
+is fixed?
+
+**Measurement (run `20260626-1350-qwen25-reverify`, binary `45dea4d` =
+chat-template fix compiled in, 4090, $0.058 incl. 1 bad-egress snapshot retry).**
+Load/serve PASS again (290/290 weights, synthetic 5/5 + sharegpt 6/6, 0 errors,
+chat-template WARN gone). But the **raw-greedy probe is also degenerate**:
+"The capital of France is" → `:numel.onResume far:numel…`; eval still 0/8. **The
+chat template was a real bug but NOT the cause of the garbage — there is a
+genuine Qwen forward-numerics bug.**
+
+**Decision.**
+1. **Qwen is NOT the 3rd verified family.** It serves but is incorrect. The 3
+   load/serve fixes (`428ac99`) + the chat-template fix (`b849e26`) are all still
+   correct; the forward is the remaining problem.
+2. **The raw-greedy probe paid for itself** — it separated chat-template from
+   forward-numerics in one $0.045 cell. This validates the
+   "isolate the template before trusting any quality signal" lesson
+   (`FAILURE_CATALOG.md` §2.7) and the general "serves ≠ serves correctly"
+   discipline. Keep the raw probe in the payload for every new family.
+3. **Leading hypothesis (code-confirmed, GPU A/B pending): the GEMM `trans_b`
+   convention.** Qwen declares projection weights `[in,out]` + `trans_b:false`
+   (`qwen_model.rs:170`, `qwen.rs` 7×false); LLaMA (correct) declares `[out,in]`
+   + `trans_b:true` (`llama_model.rs:598`, the HF convention). HF ships
+   `*_proj.weight` as `[out,in]`, so Qwen loads transposed bytes into an
+   opposite-orientation tensor — the byte-count check can't catch a transpose.
+   This is the **same trap documented for Phi-3**
+   (`PHI3_GEMM_TRANSPOSE_CONVENTION.md`), which means **Phi-3's coherent-but-
+   HF-unverified output is now suspect** and must be raw-greedy-probed too.
+4. Filed `docs/findings/QWEN_FORWARD_NUMERICS.md` with the hypothesis + a
+   bisection plan: prove locally first via the **gpuemu** oracle (run one q_proj
+   both ways vs an HF reference — no GPU spend), then switch Qwen to the LLaMA
+   convention (option 1) or load-time-transpose (option 2), then re-verify with
+   the gate = raw-greedy returns coherent English. `QWEN_SERVING_BLOCKERS.md`
+   load/serve + chat-template marked CLOSED; correctness tracked in the new
+   finding.
