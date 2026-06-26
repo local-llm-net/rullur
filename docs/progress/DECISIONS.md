@@ -1694,3 +1694,37 @@ genuine Qwen forward-numerics bug.**
    the gate = raw-greedy returns coherent English. `QWEN_SERVING_BLOCKERS.md`
    load/serve + chat-template marked CLOSED; correctness tracked in the new
    finding.
+
+## D033 — 2026-06-26 — Qwen trans_b fix is correct + landed but INSUFFICIENT; a 2nd forward bug remains (gap-tokens→real-but-incoherent); bisect with gpuemu before more GPU spend
+
+**Context (D032 follow-on).** D032 proved Qwen's forward was numerically wrong
+and identified the GEMM `trans_b` convention (weights declared `[in,out]`+
+`trans_b:false` vs HF `[out,in]`). The user chose to fix Qwen + Phi-3 together
+(`59d1920`) and verify both in one cycle.
+
+**Measurement (run `20260626-2129-qwen25-transb-verify`, binary `59d1920`,
+4090, $0.043).** The fix took effect and PARTIALLY improved the output: Qwen's
+raw-greedy output moved from `:numel`/gap-token garbage (argmax in the unused
+32015+ padding gap) to **real-but-incoherent vocabulary** (`);}`, `++){`,
+`consulate`). eval still 0/8. The declared weight shapes now match the HF
+safetensors header EXACTLY for every Qwen weight (verified).
+
+**Decision.**
+1. **The `trans_b` fix is correct and is kept** — the gap-token signature is
+   gone, proving the lm_head + embedding path is now numerically right. It was
+   necessary but not sufficient.
+2. **A 2nd, independent forward bug remains** in the transformer body (it
+   corrupts the hidden state before the now-correct lm_head). Local code-reading
+   ruled out: weight layout (matches HF), bias shapes (`[896]`/`[128]` match
+   HF), RoPE + FlashAttention args (byte-identical to verified LLaMA), bias-add
+   order, and the norm/residual layer flow (identical pre-norm structure to
+   LLaMA). The two remaining Qwen-specific suspects vs the verified LLaMA path:
+   the q/k/v **bias-add** (BiasAdd CUDA arm, never independently GPU-verified)
+   and a bf16→f32 weight-conversion interaction.
+3. **No more GPU spend until the bug is localized.** The Phi-3 verify cell was
+   NOT launched (Phi shares the body → would just reconfirm broken, wasting the
+   6 GB pull). The efficient next step is the **gpuemu** GPU-less oracle: run one
+   Qwen layer op-by-op vs an HF reference, find the first diverging op. This
+   mirrors how the paged-KV warp-max bug was found (D021).
+4. Qwen + Phi correctness both remain OPEN, gated on the gpuemu bisection.
+   `QWEN_FORWARD_NUMERICS.md` updated; the bisection is the next /dev-loop unit.

@@ -8,9 +8,9 @@
 
 ## Status board
 
-- Total runs: **37**
-- Status: fail: 8 | partial: 5 | pass: 24
-- Total logged GPU spend: **$2.95**
+- Total runs: **38**
+- Status: fail: 8 | partial: 6 | pass: 24
+- Total logged GPU spend: **$3.00**
 - Date range: 2026-06-12 .. 2026-06-26
 
 ## Runs (most recent first)
@@ -18,6 +18,7 @@
 | Date | Run | Engine | Model | GPU | Status | Cost | Findings | Tags |
 |------|-----|--------|-------|-----|--------|------|----------|------|
 | 2026-06-26 | [20260626-1350-qwen25-reverify](runs/20260626-1350-qwen25-reverify.md) | rullur | Qwen/Qwen2.5-0.5B | RTX-4090 (sm_89) | fail | $0.06 | QWEN_SERVING_BLOCKERS.md, QWEN_FORWARD_NUMERICS.md, PHI3_GEMM_TRANSPOSE_CONVENTION.md | qwen, correctness, raw-greedy-probe, forward-numerics, trans_b, gemm-convention |
+| 2026-06-26 | [20260626-2129-qwen25-transb-verify](runs/20260626-2129-qwen25-transb-verify.md) | rullur | Qwen/Qwen2.5-0.5B | RTX-4090 (sm_89) | partial | $0.04 | QWEN_FORWARD_NUMERICS.md | qwen, correctness, trans_b, gemm-convention, raw-greedy-probe, second-bug |
 | 2026-06-25 | [20260625-0808-tl-paged-batch4-reverify](runs/20260625-0808-tl-paged-batch4-reverify.md) | rullur | TinyLlama-1.1B-Chat-v1.0 | RTX-4090 (sm_89) | pass | $0.04 | PAGED_BATCH_DECODE_CONTAMINATION.md, PAGED_KV_EXECUTION_DISCONNECT.md | paged-kv, batch-decode, contamination-fix, gpu-max-batch, d022 |
 | 2026-06-25 | [20260625-1128-tl-pagedkv-batch1-reverify](runs/20260625-1128-tl-pagedkv-batch1-reverify.md) | rullur | TinyLlama/TinyLlama-1.1B-Chat-v1.0 | RTX-4090 (sm_89) | pass | $0.06 | PAGED_KV_EXECUTION_DISCONNECT.md, PAGED_BATCH_DECODE_CONTAMINATION.md | paged-kv, ab, batch1, d021-reconciliation, fp-noise, gpu-max-batch |
 | 2026-06-25 | [20260625-1143-tl-paged-batch4-perf](runs/20260625-1143-tl-paged-batch4-perf.md) | rullur | TinyLlama/TinyLlama-1.1B-Chat-v1.0 | RTX-4090 (sm_89) | pass | $0.03 | PAGED_KV_EXECUTION_DISCONNECT.md, PAGED_BATCH_DECODE_CONTAMINATION.md | paged-kv, batch-decode, perf, throughput, operator-decision, gpu-max-batch |
