@@ -2,14 +2,33 @@
 
 ## Status
 
-**Open.** Qwen2.5-0.5B loads + serves cleanly (290/290 weights, synthetic 5/5,
-sharegpt 6/6, 0 errors — see `QWEN_SERVING_BLOCKERS.md`, all CLOSED) but produces
-**numerically wrong logits** → degenerate output. GPU-confirmed by run
-`20260626-1350-qwen25-reverify` (4090, binary `45dea4d`): the raw-greedy
-`/v1/completions` probe (NO chat template) returns `:numel:numel…` garbage for
-trivial greedy prompts ("The capital of France is" → `:numel.onResume far…`),
-and the correctness eval scores 0/8. This **rules out the chat template** (fixed
-in `b849e26`) as the cause — there is a real forward-numerics bug.
+**Fix implemented; GPU verification pending.** Root cause **proven locally**
+(safetensors header + stdlib index-math, no GPU): Qwen declared projection
+weights `[in,out]` + `trans_b:false` while HF ships `[out,in]`, so the raw-byte
+loader read every weight transposed → garbage. Fixed by declaring weights
+`[out,in]` + `trans_b:true` (the verified LLaMA convention) across the Qwen
+decomposer (`qwen_model.rs` + `qwen.rs`, all 8 GEMMs incl. lm_head). **The same
+bug + fix was extended to Phi-3** (`phi_model.rs` + `phi.rs`) — Phi declared the
+identical transposed layout, so its prior "serves coherent text" was
+**numerically wrong-but-coherent-looking**, never HF-verified. A snapshot +
+re-verify cell covering BOTH Qwen and Phi-3 (raw-greedy probe must return
+coherent English) is the remaining gate. `phi4`/`phi3_vision` share the same
+latent bug but are deferred (not serveable/verifiable this cycle).
+
+The bug was originally GPU-confirmed by run `20260626-1350-qwen25-reverify`
+(4090, binary `45dea4d`): the raw-greedy `/v1/completions` probe (NO chat
+template) returned `:numel:numel…` for trivial prompts ("The capital of France
+is" → `:numel.onResume far…`), eval 0/8 — ruling out the chat template (fixed
+`b849e26`) and proving a forward-numerics bug.
+
+### Local proof (no GPU)
+
+HF `model.safetensors` header for Qwen2.5-0.5B: `k_proj.weight` shape
+`[128, 896]` = `[kv_hidden, hidden]` = `[out, in]` (standard `nn.Linear`).
+rullur declared the tensor `[896, 128]` = `[in, out]` and raw-copied the bytes,
+so a `trans_b:false` GEMM read them with the wrong stride. A 2×3 worked example:
+HF reference `x@W^T = [10, 20]`; the old layout computed `[10, 11]` (scrambled);
+the fix (`[out,in]`+`trans_b:true`) computes `[10, 20]` ✓.
 
 ## How we know it's the forward, not the prompt framing
 

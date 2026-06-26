@@ -96,7 +96,7 @@ impl PhiModel {
         builder.add_op(
             rullur_micro_ops::MicroOpType::Gemm {
                 trans_a: false,
-                trans_b: false,
+                trans_b: true,
                 m: batch_size * seq_len,
                 n: self.metadata.vocab_size,
                 k: self.metadata.hidden_size,
@@ -136,8 +136,11 @@ impl PhiModel {
         let final_norm = builder.alloc_tensor(final_norm_shape);
 
         // LM head
+        // `[vocab, hidden]` = `[out, in]` (HF layout) → projected with
+        // `trans_b: true`, matching the LLaMA convention. See
+        // docs/findings/QWEN_FORWARD_NUMERICS.md.
         let lm_head_shape = TensorShape::new(
-            vec![self.metadata.hidden_size, self.metadata.vocab_size],
+            vec![self.metadata.vocab_size, self.metadata.hidden_size],
             DataType::F32,
         );
         let lm_head = builder.alloc_tensor(lm_head_shape);
@@ -156,15 +159,23 @@ impl PhiModel {
         let intermediate = self.metadata.intermediate_size;
         let kv_hidden = self.metadata.num_kv_heads * (hidden / self.metadata.num_heads);
 
+        // Weights declared `[out, in]` (HF `nn.Linear` storage) + consumed with
+        // `trans_b: true`, matching the verified LLaMA path. The fused qkv_proj
+        // `[q_out+k_out+v_out, in]` / gate_up_proj `[2*intermediate, in]` are
+        // sliced by the loader along the OUTER (output) dim, so each slice is
+        // already an `[out, in]` sub-matrix — no loader change needed. The old
+        // `[in, out]` + `trans_b: false` read every HF weight transposed →
+        // numerically wrong (coherent-looking but unverified). See
+        // docs/findings/QWEN_FORWARD_NUMERICS.md (the same trap, proven on Qwen).
         let attn_norm_shape = TensorShape::new(vec![hidden], DataType::F32);
         let q_weight_shape = TensorShape::new(vec![hidden, hidden], DataType::F32);
-        let k_weight_shape = TensorShape::new(vec![hidden, kv_hidden], DataType::F32);
+        let k_weight_shape = TensorShape::new(vec![kv_hidden, hidden], DataType::F32);
         let v_weight_shape = k_weight_shape.clone();
         let o_weight_shape = q_weight_shape.clone();
         let mlp_norm_shape = attn_norm_shape.clone();
-        let gate_weight_shape = TensorShape::new(vec![hidden, intermediate], DataType::F32);
+        let gate_weight_shape = TensorShape::new(vec![intermediate, hidden], DataType::F32);
         let up_weight_shape = gate_weight_shape.clone();
-        let down_weight_shape = TensorShape::new(vec![intermediate, hidden], DataType::F32);
+        let down_weight_shape = TensorShape::new(vec![hidden, intermediate], DataType::F32);
 
         PhiLayerWeights {
             attn_norm_weight: builder.alloc_tensor(attn_norm_shape),

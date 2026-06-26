@@ -89,9 +89,10 @@ impl QwenModel {
             seq_len,
         )?;
 
-        // 4. LM head projection. When weights are tied (Qwen2.5-0.5B), reuse
-        // `token_embeddings` ([vocab, hidden]) with `trans_b=true` → [m, vocab];
-        // otherwise use the dedicated `lm_head` ([hidden, vocab], trans_b=false).
+        // 4. LM head projection. Both the tied `token_embeddings` and the
+        // dedicated `lm_head` are declared `[vocab, hidden]` = `[out, in]`
+        // (HF layout), so the projection is always `x @ W^T` (`trans_b: true`),
+        // matching the LLaMA convention. See docs/findings/QWEN_FORWARD_NUMERICS.md.
         let lm_weight = weights
             .lm_head
             .unwrap_or(weights.token_embeddings);
@@ -104,7 +105,7 @@ impl QwenModel {
         builder.add_op(
             rullur_micro_ops::MicroOpType::Gemm {
                 trans_a: false,
-                trans_b: weights.lm_head.is_none(),
+                trans_b: true,
                 m: batch_size * seq_len,
                 n: self.metadata.vocab_size,
                 k: self.metadata.hidden_size,
@@ -141,12 +142,14 @@ impl QwenModel {
         let final_norm_shape = TensorShape::new(vec![self.metadata.hidden_size], DataType::F32);
         let final_norm = builder.alloc_tensor(final_norm_shape);
 
-        // LM head (None when tied — reused as token_embeddings in decompose_model)
+        // LM head (None when tied — reused as token_embeddings in decompose_model).
+        // Declared `[vocab, hidden]` = `[out, in]` (HF layout) so the projection
+        // is `x @ W^T` (trans_b: true), matching token_embeddings + the LLaMA path.
         let lm_head = if tied {
             None
         } else {
             let lm_head_shape = TensorShape::new(
-                vec![self.metadata.hidden_size, self.metadata.vocab_size],
+                vec![self.metadata.vocab_size, self.metadata.hidden_size],
                 DataType::F32,
             );
             Some(builder.alloc_tensor(lm_head_shape))
@@ -166,15 +169,23 @@ impl QwenModel {
         let intermediate = self.metadata.intermediate_size;
         let kv_hidden = self.metadata.num_kv_heads * (hidden / self.metadata.num_heads);
 
+        // Weights are declared `[out, in]` (HF's `nn.Linear` storage layout)
+        // and consumed with `trans_b: true` (`x @ W^T`), matching the verified
+        // LLaMA path. HF ships `*_proj.weight` as `[out_features, in_features]`;
+        // the loader raw-copies the bytes, so the declared shape MUST match the
+        // on-disk `[out, in]` layout or the GEMM reads the weight transposed
+        // (the old `[in, out]` + `trans_b: false` did exactly that → garbage,
+        // see docs/findings/QWEN_FORWARD_NUMERICS.md). Square q/o are layout-
+        // agnostic; k/v/gate/up/down are the ones that were scrambled.
         let attn_norm_shape = TensorShape::new(vec![hidden], DataType::F32);
         let q_weight_shape = TensorShape::new(vec![hidden, hidden], DataType::F32);
-        let k_weight_shape = TensorShape::new(vec![hidden, kv_hidden], DataType::F32);
+        let k_weight_shape = TensorShape::new(vec![kv_hidden, hidden], DataType::F32);
         let v_weight_shape = k_weight_shape.clone();
         let o_weight_shape = q_weight_shape.clone();
         let mlp_norm_shape = attn_norm_shape.clone();
-        let gate_weight_shape = TensorShape::new(vec![hidden, intermediate], DataType::F32);
+        let gate_weight_shape = TensorShape::new(vec![intermediate, hidden], DataType::F32);
         let up_weight_shape = gate_weight_shape.clone();
-        let down_weight_shape = TensorShape::new(vec![intermediate, hidden], DataType::F32);
+        let down_weight_shape = TensorShape::new(vec![hidden, intermediate], DataType::F32);
 
         // Bias shapes (if enabled)
         let q_bias_shape = TensorShape::new(vec![hidden], DataType::F32);
@@ -331,6 +342,35 @@ mod tests {
         let weight_ids = model.get_weight_tensor_ids(&weights);
         // token_emb + 12*24 + final_norm = 1 + 288 + 1 = 290 (no lm_head slot).
         assert_eq!(weight_ids.len(), 290);
+    }
+
+    #[test]
+    fn test_weight_shapes_are_out_in_hf_layout() {
+        // Regression guard for QWEN_FORWARD_NUMERICS.md: projection weights must
+        // be declared `[out, in]` (HF `nn.Linear` storage) so the raw-byte
+        // loader + `trans_b: true` GEMM read them correctly. The old
+        // `[in, out]` + `trans_b: false` read HF weights transposed → garbage.
+        let metadata = rullur_model_loader::ModelMetadata::qwen2_5_0_5b();
+        let hidden = metadata.hidden_size; // 896
+        let kv_hidden = metadata.num_kv_heads * (hidden / metadata.num_heads); // 128
+        let intermediate = metadata.intermediate_size; // 4864
+
+        let model = QwenModel::new(metadata.clone(), metadata.has_attention_bias);
+        let mut builder = GraphBuilder::new();
+        let weights = model.allocate_weights(&mut builder, metadata.tie_word_embeddings);
+        let l0 = &weights.layers[0];
+
+        let g = builder.graph_mut();
+        let dims = |id| g.tensor_shapes.get(&id).unwrap().dims.clone();
+        // k/v: [out=kv_hidden, in=hidden]  (HF ships k_proj.weight as [128, 896])
+        assert_eq!(dims(l0.k_weight), vec![kv_hidden, hidden]);
+        assert_eq!(dims(l0.v_weight), vec![kv_hidden, hidden]);
+        // gate/up: [out=intermediate, in=hidden]; down: [out=hidden, in=intermediate]
+        assert_eq!(dims(l0.gate_weight), vec![intermediate, hidden]);
+        assert_eq!(dims(l0.up_weight), vec![intermediate, hidden]);
+        assert_eq!(dims(l0.down_weight), vec![hidden, intermediate]);
+        // q/o are square — layout-agnostic, kept [hidden, hidden]
+        assert_eq!(dims(l0.q_weight), vec![hidden, hidden]);
     }
 
     #[test]

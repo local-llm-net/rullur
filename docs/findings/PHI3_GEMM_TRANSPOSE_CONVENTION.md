@@ -2,6 +2,23 @@
 
 ## Status
 
+**RESOLVED — it was a real numerics bug; fix implemented, GPU verify pending.**
+The "which convention is correct vs HF" question is now answered definitively
+(see [[QWEN_FORWARD_NUMERICS]]): Phi's `trans_b:false` over `[in,out]`-declared
+weights read HF's `[out,in]` weights **transposed → numerically wrong**. Phi-3's
+prior "serves coherent text" was wrong-but-coherent-looking, never HF-verified —
+the same bug just proven on Qwen (whose raw-greedy output was outright garbage).
+**Fixed** by declaring Phi weights `[out,in]` + `trans_b:true` (the LLaMA
+convention) in `phi_model.rs` + `phi.rs`; the fused `qkv_proj`/`gate_up_proj`
+loader needs **no change** (its byte-slices along the output dim already produce
+`[out,in]` sub-matrices). Awaiting the same snapshot + re-verify cell as Qwen
+(raw-greedy probe must return coherent English). The fused-QKV follow-on is now
+unblocked — under `trans_b:true` the fused Phi path matches the LLaMA fuse.
+
+---
+
+### Original framing (retained for history)
+
 **Open** — design-blocked, not a crash. The #18 follow-on "Phi-3 fused-QKV
 path" was assumed (in the #18 plan + `FUSED_QKV_PROJ_WIREUP.md` follow-ons +
 CLAUDE.md) to be a **trivial verbatim fill** (qkv_proj is already fused on

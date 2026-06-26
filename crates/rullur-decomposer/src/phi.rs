@@ -54,7 +54,7 @@ impl PhiDecomposer {
         builder.add_op(
             MicroOpType::Gemm {
                 trans_a: false,
-                trans_b: false,
+                trans_b: true,
                 m: batch_size * seq_len,
                 n: hidden,
                 k: hidden,
@@ -74,7 +74,7 @@ impl PhiDecomposer {
         builder.add_op(
             MicroOpType::Gemm {
                 trans_a: false,
-                trans_b: false,
+                trans_b: true,
                 m: batch_size * seq_len,
                 n: kv_hidden,
                 k: hidden,
@@ -92,7 +92,7 @@ impl PhiDecomposer {
         builder.add_op(
             MicroOpType::Gemm {
                 trans_a: false,
-                trans_b: false,
+                trans_b: true,
                 m: batch_size * seq_len,
                 n: kv_hidden,
                 k: hidden,
@@ -147,7 +147,7 @@ impl PhiDecomposer {
         builder.add_op(
             MicroOpType::Gemm {
                 trans_a: false,
-                trans_b: false,
+                trans_b: true,
                 m: batch_size * seq_len,
                 n: hidden,
                 k: hidden,
@@ -185,7 +185,7 @@ impl PhiDecomposer {
         builder.add_op(
             MicroOpType::Gemm {
                 trans_a: false,
-                trans_b: false,
+                trans_b: true,
                 m: batch_size * seq_len,
                 n: intermediate,
                 k: hidden,
@@ -203,7 +203,7 @@ impl PhiDecomposer {
         builder.add_op(
             MicroOpType::Gemm {
                 trans_a: false,
-                trans_b: false,
+                trans_b: true,
                 m: batch_size * seq_len,
                 n: intermediate,
                 k: hidden,
@@ -232,7 +232,7 @@ impl PhiDecomposer {
         builder.add_op(
             MicroOpType::Gemm {
                 trans_a: false,
-                trans_b: false,
+                trans_b: true,
                 m: batch_size * seq_len,
                 n: hidden,
                 k: intermediate,
