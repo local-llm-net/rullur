@@ -448,6 +448,36 @@ mod tests {
     }
 
     #[test]
+    fn test_rope_is_rotate_half_not_interleaved() {
+        // Lock the HF rotate_half convention (Qwen2/LLaMA): element j pairs with
+        // j+head_dim/2, NOT adjacent (2j,2j+1). Regression guard for D034 /
+        // QWEN_FORWARD_NUMERICS.md. head_dim=4, pos=1, theta=10000, x=[1,2,3,4].
+        let head_dim = 4;
+        let q = Array2::from_shape_vec((1, head_dim), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        let k = q.clone();
+        let (q_out, _) = rope_f32(q.view(), k.view(), 10000.0, head_dim, 1, 1, head_dim, 1);
+
+        // rotate_half: half=2; pairs (0,2) and (1,3).
+        // freq[0]=1, freq[1]=1/10000^(2/4)=0.01; pos=1.
+        let (c0, s0) = (1.0f32.cos(), 1.0f32.sin());
+        let (c1, s1) = (0.01f32.cos(), 0.01f32.sin());
+        let expect = [
+            1.0 * c0 - 3.0 * s0, // out[0] = x0*cos - x2*sin
+            2.0 * c1 - 4.0 * s1, // out[1] = x1*cos - x3*sin
+            3.0 * c0 + 1.0 * s0, // out[2] = x2*cos + x0*sin
+            4.0 * c1 + 2.0 * s1, // out[3] = x3*cos + x1*sin
+        ];
+        for (i, e) in expect.iter().enumerate() {
+            assert!(
+                (q_out[[0, i]] - e).abs() < 1e-5,
+                "rope[{i}] = {} expected {} (rotate_half) — kernel may have regressed to interleaved",
+                q_out[[0, i]],
+                e
+            );
+        }
+    }
+
+    #[test]
     fn test_fused_qkv_split() {
         // MHA: batch*seq = 2, q=k=v=4, so QKV cols = 12
         let qkv = Array2::from_shape_vec(

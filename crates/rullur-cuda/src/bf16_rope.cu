@@ -29,28 +29,34 @@ __global__ void bf16_rope_kernel(
         const int seq = (idx / (num_heads * (head_dim / 2))) % seq_len;
         const int batch = idx / (seq_len * num_heads * (head_dim / 2));
 
+        // HF rotate_half (Qwen2/LLaMA): pair (j, j+half), not (2j, 2j+1). The
+        // old interleaved pairing produced numerically-wrong logits for HF
+        // checkpoints (DECISIONS D034 / QWEN_FORWARD_NUMERICS.md). `dim2` only
+        // ranges over [0, head_dim/2), and full RoPE has rotary_dim==head_dim,
+        // so the rotary-pass-through branch is dead here; kept defensive.
+        const int half = rotary_dim / 2;
         const int base = ((batch * seq_len + seq) * num_heads + head) * head_dim;
-        const int pair_idx = base + dim2 * 2;
+        const int idx0 = base + dim2;
+        const int idx1 = base + dim2 + half;
 
-        float x0 = __bfloat162float(input[pair_idx]);
-        float x1 = __bfloat162float(input[pair_idx + 1]);
-
-        // Only rotate the first rotary_dim dimensions; pass through the rest
-        if (dim2 >= rotary_dim / 2) {
-            output[pair_idx] = __float2bfloat16(x0);
-            output[pair_idx + 1] = __float2bfloat16(x1);
+        if (dim2 >= half) {
+            output[idx0] = input[idx0];
             continue;
         }
 
-        const int cache_idx = seq * (rotary_dim / 2) + dim2;
+        float x0 = __bfloat162float(input[idx0]);
+        float x1 = __bfloat162float(input[idx1]);
+
+        const int cache_idx = seq * half + dim2;
         float cos_val = __bfloat162float(cos_cache[cache_idx]);
         float sin_val = __bfloat162float(sin_cache[cache_idx]);
 
+        // rotate_half: y0 = x0*cos - x1*sin ; y1 = x1*cos + x0*sin
         float y0 = x0 * cos_val - x1 * sin_val;
-        float y1 = x0 * sin_val + x1 * cos_val;
+        float y1 = x1 * cos_val + x0 * sin_val;
 
-        output[pair_idx] = __float2bfloat16(y0);
-        output[pair_idx + 1] = __float2bfloat16(y1);
+        output[idx0] = __float2bfloat16(y0);
+        output[idx1] = __float2bfloat16(y1);
     }
 }
 

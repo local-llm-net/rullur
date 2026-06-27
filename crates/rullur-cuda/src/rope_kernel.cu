@@ -53,38 +53,38 @@ __global__ void rope_forward_fp32(
     const int head_dim,
     const int rotary_dim
 ) {
-    // Each thread handles one head dimension pair
+    // HF "rotate_half" RoPE (Qwen2 / LLaMA): rotate element j with element
+    // j + rotary_dim/2 (the two HALVES of the rotary block), NOT adjacent pairs
+    // (2j, 2j+1) — the latter is the GPT-J/NeoX "interleaved" convention, which
+    // rullur shipped by mistake and which produces numerically-wrong logits for
+    // HF-checkpoint models (confirmed: Qwen `:numel`/`10000…` garbage; the
+    // rotate_half port decodes "The capital of France is Paris…"). See
+    // docs/findings/QWEN_FORWARD_NUMERICS.md + DECISIONS D034.
     const int batch_idx = blockIdx.z;
     const int seq_idx = blockIdx.y;
     const int head_idx = blockIdx.x;
-    const int dim_pair = threadIdx.x;  // 0 to head_dim/2 - 1
+    const int j = threadIdx.x;  // 0 .. rotary_dim/2 - 1
 
-    if (dim_pair >= head_dim / 2) return;
+    const int half = rotary_dim / 2;
+    if (j >= half) return;
 
-    // Calculate input/output indices
     const int base_idx = ((batch_idx * seq_len + seq_idx) * num_heads + head_idx) * head_dim;
-    const int idx0 = base_idx + dim_pair * 2;
-    const int idx1 = idx0 + 1;
+    const int idx0 = base_idx + j;          // first-half element
+    const int idx1 = base_idx + j + half;   // matching second-half element
 
-    // Load input values
     const float x0 = input[idx0];
     const float x1 = input[idx1];
 
-    // Only rotate the first rotary_dim dimensions; pass through the rest
-    if (dim_pair >= rotary_dim / 2) {
-        output[idx0] = x0;
-        output[idx1] = x1;
-        return;
-    }
-
-    // Load cos/sin from cache
-    const int cache_idx = seq_idx * (rotary_dim / 2) + dim_pair;
+    const int cache_idx = seq_idx * half + j;
     const float cos_val = cos_cache[cache_idx];
     const float sin_val = sin_cache[cache_idx];
 
-    // Apply rotation
+    // rotate_half: out[j] = x0*cos - x1*sin ; out[j+half] = x1*cos + x0*sin
     output[idx0] = x0 * cos_val - x1 * sin_val;
-    output[idx1] = x0 * sin_val + x1 * cos_val;
+    output[idx1] = x1 * cos_val + x0 * sin_val;
+    // NB: assumes rotary_dim == head_dim (full RoPE — Qwen/LLaMA/Phi). Partial
+    // RoPE (rotary_dim < head_dim) routes through partial_rope_kernels.cu and
+    // would also need the [rotary_dim, head_dim) tail copied through here.
 }
 
 /**
@@ -101,34 +101,29 @@ __global__ void rope_forward_fp16(
     const int head_dim,
     const int rotary_dim
 ) {
+    // HF rotate_half (see rope_forward_fp32 above): pair (j, j+half), not (2j,2j+1).
     const int batch_idx = blockIdx.z;
     const int seq_idx = blockIdx.y;
     const int head_idx = blockIdx.x;
-    const int dim_pair = threadIdx.x;
+    const int j = threadIdx.x;
 
-    if (dim_pair >= head_dim / 2) return;
+    const int half = rotary_dim / 2;
+    if (j >= half) return;
 
     const int base_idx = ((batch_idx * seq_len + seq_idx) * num_heads + head_idx) * head_dim;
-    const int idx0 = base_idx + dim_pair * 2;
-    const int idx1 = idx0 + 1;
+    const int idx0 = base_idx + j;
+    const int idx1 = base_idx + j + half;
 
     const __half x0 = input[idx0];
     const __half x1 = input[idx1];
 
-    // Only rotate the first rotary_dim dimensions; pass through the rest
-    if (dim_pair >= rotary_dim / 2) {
-        output[idx0] = x0;
-        output[idx1] = x1;
-        return;
-    }
-
-    const int cache_idx = seq_idx * (rotary_dim / 2) + dim_pair;
+    const int cache_idx = seq_idx * half + j;
     const __half cos_val = cos_cache[cache_idx];
     const __half sin_val = sin_cache[cache_idx];
 
-    // Using __hfma for fused multiply-add
+    // rotate_half: out[j] = x0*cos - x1*sin ; out[j+half] = x1*cos + x0*sin
     output[idx0] = __hsub(__hmul(x0, cos_val), __hmul(x1, sin_val));
-    output[idx1] = __hadd(__hmul(x0, sin_val), __hmul(x1, cos_val));
+    output[idx1] = __hadd(__hmul(x1, cos_val), __hmul(x0, sin_val));
 }
 
 /**

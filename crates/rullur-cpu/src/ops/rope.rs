@@ -24,38 +24,43 @@ pub fn rope_f32(
     let mut q_out = q.to_owned();
     let mut k_out = k.to_owned();
 
+    // HF "rotate_half" RoPE (Qwen2/LLaMA): rotate element j with element
+    // j + rotary_dim/2 (the two halves), NOT adjacent pairs (2j, 2j+1). The old
+    // interleaved (GPT-J/NeoX) pairing is numerically wrong for HF checkpoints —
+    // see docs/findings/QWEN_FORWARD_NUMERICS.md + DECISIONS D034 (the CUDA
+    // kernels were fixed in the same change to keep CPU/CUDA consistent).
+    let half = rotary_dim.min(head_dim) / 2;
     for pos_idx in 0..seq_len {
         let pos = (start_pos + pos_idx) as f32;
 
         for h in 0..num_q_heads {
             let h_off = h * head_dim;
-            for d in (0..rotary_dim.min(head_dim)).step_by(2) {
-                let freq_idx = d as f32 / rotary_dim as f32;
-                let freq = 1.0 / theta.powf(freq_idx);
+            for j in 0..half {
+                // freq for pair j matches the old `d = 2j` indexing: 2j/rotary_dim.
+                let freq = 1.0 / theta.powf((2 * j) as f32 / rotary_dim as f32);
                 let angle = pos * freq;
                 let cos_val = angle.cos();
                 let sin_val = angle.sin();
 
-                let q_0 = q_out[[pos_idx, h_off + d]];
-                let q_1 = q_out[[pos_idx, h_off + d + 1]];
-                q_out[[pos_idx, h_off + d]] = q_0 * cos_val - q_1 * sin_val;
-                q_out[[pos_idx, h_off + d + 1]] = q_0 * sin_val + q_1 * cos_val;
+                let q_0 = q_out[[pos_idx, h_off + j]];
+                let q_1 = q_out[[pos_idx, h_off + j + half]];
+                q_out[[pos_idx, h_off + j]] = q_0 * cos_val - q_1 * sin_val;
+                q_out[[pos_idx, h_off + j + half]] = q_1 * cos_val + q_0 * sin_val;
             }
         }
 
         for h in 0..num_kv_heads {
             let h_off = h * head_dim;
-            for d in (0..rotary_dim.min(head_dim)).step_by(2) {
-                let freq_idx = d as f32 / rotary_dim as f32;
-                let freq = 1.0 / theta.powf(freq_idx);
+            for j in 0..half {
+                let freq = 1.0 / theta.powf((2 * j) as f32 / rotary_dim as f32);
                 let angle = pos * freq;
                 let cos_val = angle.cos();
                 let sin_val = angle.sin();
 
-                let k_0 = k_out[[pos_idx, h_off + d]];
-                let k_1 = k_out[[pos_idx, h_off + d + 1]];
-                k_out[[pos_idx, h_off + d]] = k_0 * cos_val - k_1 * sin_val;
-                k_out[[pos_idx, h_off + d + 1]] = k_0 * sin_val + k_1 * cos_val;
+                let k_0 = k_out[[pos_idx, h_off + j]];
+                let k_1 = k_out[[pos_idx, h_off + j + half]];
+                k_out[[pos_idx, h_off + j]] = k_0 * cos_val - k_1 * sin_val;
+                k_out[[pos_idx, h_off + j + half]] = k_1 * cos_val + k_0 * sin_val;
             }
         }
     }
