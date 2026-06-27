@@ -239,6 +239,12 @@ def create_instance(offer: dict, label: str, onstart_b64: str,
     # degenerate empty-prompt concurrent requests.
     if skip_bench:
         env["RULLUR_SKIP_BENCH"] = "1"
+    # RULLUR_DUMP_ACTIVATIONS pass-through (diagnostic, D035): if the driver's own
+    # env sets it, forward it to the instance so the serving `rullur serve` logs
+    # per-op DUMP_ACT lines on the first forward. No CLI flag — set it in the
+    # shell before invoking run_cell.py. Default unset => no-op.
+    if os.environ.get("RULLUR_DUMP_ACTIVATIONS"):
+        env["RULLUR_DUMP_ACTIVATIONS"] = "1"
     payload = {
         "client_id": "me",
         "image": "pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel",
