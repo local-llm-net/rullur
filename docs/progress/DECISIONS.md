@@ -1763,3 +1763,35 @@ needing no cell. Result, "The capital of France is", greedy:
    kernel for all RoPE models, vs a per-model convention selector), and (b)
    vast.ai credit must be restored for the final GPU serve-verify (though the
    numpy differential already serves as the correctness reference at $0).
+
+## D035 — 2026-06-27 — rotate_half RoPE fix is CORRECT but a 3rd Qwen bug remains; numpy oracle exhausted, need on-device dump; do not burn more blind cells
+
+**Context (D034 follow-on).** D034 confirmed ($0, numpy) that Qwen's 2nd bug is
+the RoPE convention (interleaved vs rotate_half). The user chose to fix the shared
+kernel to rotate_half (CPU + CUDA fp32/fp16/bf16, `430bc57`), validated locally
+(the kernel index math = HF rotate_half exactly; new CPU regression test; 115
+tests pass).
+
+**Measurement (run `20260627-2033-qwen-rope-verify`, binary `430bc57`, 4090,
+$0.051).** SURPRISE: the rotate_half fix took effect (output changed from
+`" 10000000000"` to a different garbage) but Qwen is STILL incoherent, eval 0/8 —
+NOT the predicted " Paris". This contradicts the local proof.
+
+**Decision.**
+1. **The rotate_half fix is correct and KEPT** — it's a real, proven bug fix
+   (interleaved RoPE is wrong for HF checkpoints; both the math and an
+   index-for-index kernel port confirm rotate_half; the cache is consistent). It
+   is **necessary but not sufficient**: a 3rd bug remains in the live forward.
+2. **The contradiction is real, not a careless error**: numpy-rotate_half → " Paris";
+   my-kernel ≡ rotate_half (proven); live-binary-with-my-kernel → garbage. The only
+   reconciliation is that the live forward applies RoPE to a tensor LAYOUT the
+   numpy model doesn't capture (numpy reshapes to [seq,heads,head_dim], so it's
+   BLIND to a Q/K-layout bug), or a 2nd transform runs. Leading suspect: the
+   kernel's head-major `base_idx` layout assumption vs the QKV-GEMM output layout.
+3. **Stop blind cells. The numpy oracle is exhausted** (it fixes the layout, so it
+   cannot see a layout bug). The decisive next step is an **on-device activation
+   dump** (Q-post-RoPE + L0 attn/mlp to B2 for one forward), diffed op-by-op vs the
+   numpy reference → the first diverging live op IS the 3rd bug. This needs a Rust
+   debug-hook + 1 snapshot + 1 cheap cell (~$0.06).
+4. Qwen correctness remains OPEN; the trans_b + rotate_half fixes are both correct
+   and landed. LLaMA re-verify deferred until the 3rd bug is understood.

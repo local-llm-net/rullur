@@ -160,3 +160,27 @@ convention IS the bug. `gpuemu/gpuemu_qwen_forward_onstart.sh` drives it.
 (emit it for Qwen/LLaMA-HF models), or (b) permute q/k weights at load to the
 interleaved layout (llama.cpp-style). Option (a) also retroactively fixes
 LLaMA's latent HF-parity gap; option (b) is per-model. Decision pending.
+
+## Update (2026-06-27, run 20260627-2033): rotate_half fix is correct but STILL a 3rd bug
+
+The rotate_half RoPE fix (`430bc57`) was GPU-verified and the result is
+SURPRISING: Qwen raw-greedy output CHANGED (kernel took effect) but is STILL
+garbage (`/\n\n /)!!!! 性的 billionaires consulate`), not the predicted " Paris".
+
+This is a genuine contradiction, carefully checked:
+- numpy rotate_half forward → " Paris. It is the largest city in Europe…" (re-confirmed).
+- the new CUDA kernel provably equals HF rotate_half (index-for-index port,
+  head_dim=64, theta=1e6: max|kernel−ref|=0.0; cache unchanged + consistent).
+- the live binary running that kernel → garbage.
+
+Reconciliation: the live forward must apply RoPE to a tensor LAYOUT that differs
+from the numpy model (which reshapes q to [seq, n_heads, head_dim] and so is
+blind to a layout bug), OR a 2nd transform runs. Leading suspect: the kernel's
+Q/K memory-layout assumption (`base_idx=((b*seq+s)*num_heads+head)*head_dim`,
+head-major contiguous head_dim) vs the actual QKV-GEMM output layout — orthogonal
+to the rotate_half-vs-interleaved axis.
+
+**The rotate_half fix is kept** (proven-correct, necessary-not-sufficient). Next:
+on-device activation dump (Q-post-RoPE + L0 activations to B2 for one forward),
+diff vs the numpy reference op-by-op → first diverging op = the 3rd bug. The
+numpy oracle is exhausted (it fixes the layout, so it can't see a layout bug).
