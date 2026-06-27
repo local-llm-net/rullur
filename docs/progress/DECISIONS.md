@@ -1728,3 +1728,38 @@ safetensors header EXACTLY for every Qwen weight (verified).
    mirrors how the paged-KV warp-max bug was found (D021).
 4. Qwen + Phi correctness both remain OPEN, gated on the gpuemu bisection.
    `QWEN_FORWARD_NUMERICS.md` updated; the bisection is the next /dev-loop unit.
+
+## D034 — 2026-06-27 — Qwen 2nd bug CONFIRMED = RoPE convention (interleaved vs rotate_half); proven $0 locally via uv venv; LLaMA implicated; vast.ai out of credit
+
+**Question (D033 follow-on).** D033 narrowed the 2nd Qwen forward bug (real-but-
+incoherent output after the trans_b fix) to a strong hypothesis: rullur's RoPE
+kernel is interleaved (GPT-J/NeoX, rotates adjacent pairs (2j,2j+1)) but HF Qwen2
+uses rotate_half (rotates j with j+head_dim/2), with no q/k permutation to
+reconcile. A GPU-less numpy differential (`gpuemu/diff_qwen_forward.py`) was
+authored to confirm.
+
+**Measurement (run `20260627-0023-qwen-rope-differential`, LOCAL, $0).** vast.ai
+returned `insufficient_credit` on every cell launch — but `uv` is on the dev host,
+so the pure-numpy differential ran locally in a uv venv (numpy + tokenizers),
+needing no cell. Result, "The capital of France is", greedy:
+- **rotate_half RoPE => " Paris. It is the largest city in Europe and the third"** (COHERENT)
+- **interleaved RoPE => " 10000000000"** (degenerate, matches the live garbage)
+
+**Decision.**
+1. **CONFIRMED: the 2nd Qwen bug is the RoPE convention.** `rope_kernel.cu`
+   (+ `bf16_rope.cu`, the fp16 variants, and `precompute_rope_cache_*`) implement
+   interleaved RoPE; Qwen2/LLaMA need rotate_half. This is the last Qwen blocker —
+   with correct RoPE, rullur's forward produces coherent Qwen text, so the
+   trans_b fix (`59d1920`) + load/serve fixes were all correct.
+2. **LLaMA is implicated.** The shared kernel means TinyLlama's RoPE is also
+   interleaved-when-it-should-be-rotate_half. LLaMA "works" only because its
+   strict HF-logit parity was never checked (synthetic-liveness + coherent-LOOKING
+   text; a wrong-but-consistent RoPE reads fluent on 1.1B). The G2 gap, concretely
+   identified. The fix corrects a latent LLaMA bug → changes verified-LLaMA output.
+3. **The uv-venv local-oracle pattern is a major workflow win** — any pure-numpy
+   gpuemu differential can run $0 locally, sidestepping both GPU cost AND the
+   out-of-credit account. (Memory said "no numpy locally" but uv provides it.)
+4. **Two things now block closing Qwen:** (a) a fix-scope decision (rotate_half
+   kernel for all RoPE models, vs a per-model convention selector), and (b)
+   vast.ai credit must be restored for the final GPU serve-verify (though the
+   numpy differential already serves as the correctness reference at $0).
