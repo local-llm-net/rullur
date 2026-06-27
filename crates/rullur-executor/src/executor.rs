@@ -147,6 +147,10 @@ impl Executor {
         // i.e. the 3rd Qwen bug. See DECISIONS D035 / QWEN_FORWARD_NUMERICS.md.
         let dump = std::env::var("RULLUR_DUMP_ACTIVATIONS").is_ok()
             && !DUMP_DONE.swap(true, std::sync::atomic::Ordering::SeqCst);
+        if dump {
+            // Startup confirmation so we can verify the env reached this process.
+            eprintln!("DUMP_ACT armed: dumping first {} ops of the first forward", 40.min(end - start));
+        }
 
         // Execute only the specified range of micro-ops
         for (i, micro_op) in graph.ops[start..end].iter().enumerate() {
@@ -177,7 +181,11 @@ impl Executor {
                                 .split([' ', '{', '('])
                                 .next()
                                 .unwrap_or(&dbg);
-                            tracing::info!(
+                            // eprintln! (not tracing) so the line ALWAYS reaches
+                            // stderr regardless of the serving log-level filter
+                            // (the executor crate's tracing INFO was filtered out
+                            // in the first dump cell). The payload captures stderr.
+                            eprintln!(
                                 "DUMP_ACT op={} idx={} out_tid={:?} dims={:?} norm={:.6} head={:?}",
                                 op_name,
                                 start + i,
