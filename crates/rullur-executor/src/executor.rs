@@ -4,7 +4,13 @@ use parking_lot::RwLock;
 use rullur_core::{Backend, BufferId, BufferMap, MicroOpTrait, Result, RullurError, TensorId};
 use rullur_decomposer::ComputeGraph;
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+
+/// One-shot guard so the RULLUR_DUMP_ACTIVATIONS diagnostic dumps only the
+/// FIRST forward (the prefill we compare against the numpy reference), not every
+/// subsequent decode step. See execute_range.
+static DUMP_DONE: AtomicBool = AtomicBool::new(false);
 
 /// Executor for compute graphs
 pub struct Executor {
@@ -133,10 +139,57 @@ impl Executor {
             buffer_map.insert(*tensor_id, *buffer_id);
         }
 
+        // Activation-dump diagnostic (RULLUR_DUMP_ACTIVATIONS=1, first call only).
+        // After each op, read its first output buffer back to host and log the
+        // op type + L2 norm + first 6 values. Diff this op-by-op against the
+        // numpy reference (gpuemu/diff_qwen_forward.py prints L0 norms) to find
+        // the FIRST live op that diverges from the coherent reference forward —
+        // i.e. the 3rd Qwen bug. See DECISIONS D035 / QWEN_FORWARD_NUMERICS.md.
+        let dump = std::env::var("RULLUR_DUMP_ACTIVATIONS").is_ok()
+            && !DUMP_DONE.swap(true, std::sync::atomic::Ordering::SeqCst);
+
         // Execute only the specified range of micro-ops
-        for micro_op in &graph.ops[start..end] {
+        for (i, micro_op) in graph.ops[start..end].iter().enumerate() {
             let op_trait: &dyn MicroOpTrait = micro_op;
             self.backend.execute_micro_op(op_trait, &buffer_map)?;
+
+            if dump && (start + i) < 40 {
+                self.backend.synchronize().ok();
+                if let Some(&out_tid) = micro_op.outputs.first() {
+                    if let (Some(&buf), Some(shape)) =
+                        (buffer_map.get(&out_tid), graph.tensor_shapes.get(&out_tid))
+                    {
+                        let n = shape.size_bytes();
+                        let mut bytes = vec![0u8; n];
+                        if self.backend.copy_device_to_host(buf, &mut bytes).is_ok() {
+                            // Interpret as f32 (the serving forward is F32).
+                            let floats: Vec<f32> = bytes
+                                .chunks_exact(4)
+                                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                                .collect();
+                            let norm: f64 =
+                                floats.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>().sqrt();
+                            let head: Vec<f32> = floats.iter().take(6).copied().collect();
+                            // Short op name: the Debug variant up to the first
+                            // '{'/'(' (drops the field payload).
+                            let dbg = format!("{:?}", micro_op.op_type);
+                            let op_name = dbg
+                                .split([' ', '{', '('])
+                                .next()
+                                .unwrap_or(&dbg);
+                            tracing::info!(
+                                "DUMP_ACT op={} idx={} out_tid={:?} dims={:?} norm={:.6} head={:?}",
+                                op_name,
+                                start + i,
+                                out_tid,
+                                shape.dims,
+                                norm,
+                                head
+                            );
+                        }
+                    }
+                }
+            }
         }
 
         // Synchronize backend

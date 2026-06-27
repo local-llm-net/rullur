@@ -170,6 +170,9 @@ def forward(weights, tokens, cfg, *, rope_mode):
         else (lambda t: apply_rope_interleaved(t, cos_h, sin_h))
     op_norms = {}
 
+    nrm = lambda a: float(np.linalg.norm(a))
+    if True:
+        op_norms["L_-1_embeddings"] = nrm(x)
     for L in range(cfg.n_layers):
         p = f"model.layers.{L}."
         h = rmsnorm(x, g(p + "input_layernorm.weight").astype(np.float64))
@@ -180,13 +183,24 @@ def forward(weights, tokens, cfg, *, rope_mode):
         q = q.reshape(seq, cfg.n_heads, cfg.head_dim)
         k = k.reshape(seq, cfg.n_kv_heads, cfg.head_dim)
         v = v.reshape(seq, cfg.n_kv_heads, cfg.head_dim)
+        if L == 0:
+            # Per-op L0 norms to diff vs the live DUMP_ACT lines op-by-op.
+            op_norms["L0_attn_norm"] = nrm(h)
+            op_norms["L0_q_proj+bias"] = nrm(q)
+            op_norms["L0_k_proj+bias"] = nrm(k)
+            op_norms["L0_v_proj+bias"] = nrm(v)
         q = rope(q)
         k = rope(k)
+        if L == 0:
+            op_norms["L0_q_rope"] = nrm(q)
+            op_norms["L0_k_rope"] = nrm(k)
         attn = gqa_attention(q, k, v, cfg.n_heads, cfg.n_kv_heads)
+        if L == 0:
+            op_norms["L0_attn_pre_oproj"] = nrm(attn)
         attn = attn @ g(p + "self_attn.o_proj.weight").astype(np.float64).T
         x = x + attn
         if L == 0:
-            op_norms["L0_attn_out"] = float(np.linalg.norm(attn))
+            op_norms["L0_attn_out"] = nrm(attn)
         # MLP (SwiGLU)
         h2 = rmsnorm(x, g(p + "post_attention_layernorm.weight").astype(np.float64))
         gate = h2 @ g(p + "mlp.gate_proj.weight").astype(np.float64).T
