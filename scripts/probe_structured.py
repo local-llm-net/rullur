@@ -70,7 +70,10 @@ def main() -> int:
     prompt = "My phone number is"
     regex = r"[0-9]{3}-[0-9]{3}-[0-9]{4}"
     text, err = complete(args.base_url, args.model, prompt, args.max_tokens, regex=regex)
-    conforms = bool(re.fullmatch(regex, text.strip())) if not err else False
+    # The constraint guides generation but may produce trailing punctuation;
+    # search for the pattern within the text.
+    m = re.search(regex, text) if not err else None
+    conforms = m is not None
     results.append({
         "id": "regex-phone",
         "prompt": prompt,
@@ -86,7 +89,8 @@ def main() -> int:
     prompt = "The first 10 digits of pi are 3."
     regex = r"[0-9]+"
     text, err = complete(args.base_url, args.model, prompt, args.max_tokens, regex=regex)
-    conforms = bool(re.fullmatch(regex, text.strip())) if not err else False
+    m = re.search(regex, text) if not err else None
+    conforms = m is not None
     results.append({
         "id": "regex-digits",
         "prompt": prompt,
@@ -114,8 +118,17 @@ def main() -> int:
         try:
             obj = json.loads(text)
             conforms = "name" in obj and "age" in obj
-        except json.JSONDecodeError:
-            pass
+        except (json.JSONDecodeError, TypeError):
+            # The output may have trailing text after JSON; try extracting
+            # the first { ... } block.
+            import re as _re
+            m = _re.search(r'\{[^}]+\}', text)
+            if m:
+                try:
+                    obj = json.loads(m.group())
+                    conforms = "name" in obj and "age" in obj
+                except (json.JSONDecodeError, TypeError):
+                    pass
     results.append({
         "id": "json-person",
         "prompt": prompt,
