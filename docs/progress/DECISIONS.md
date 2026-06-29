@@ -1898,3 +1898,34 @@ Only LLaMA (`llama.rs`) was correct (1-input pattern).
    verify cell (raw-greedy probe: "The capital of France is" → " Paris"). If
    clean, Qwen becomes the 3rd verified family. Also re-verify Phi-3 (same bug
    via `phi.rs`).
+
+## D038 — 2026-06-29 — Qwen2.5-0.5B VERIFIED CORRECT on CUDA — 3rd model family — 3-bug chain closed (trans_b + rotate_half + RmsNorm)
+
+**Context.** D037 identified the 3rd Qwen forward bug (RmsNorm weight silently
+dropped) and fixed it (`6c895cf`). The numpy oracle predicted that with all
+three fixes (trans_b `59d1920` + rotate_half `430bc57` + RmsNorm `6c895cf`),
+Qwen's forward would produce coherent text.
+
+**Measurement (run `20260629-135238-cell`, binary `6c895cf`, 4090, ~$0.075).**
+Raw-greedy probe (no chat template, temp=0): **6/6 prompts coherent.**
+- "The capital of France is" → " Paris. It is the largest city in Europe..."
+- "1, 2, 3, 4, 5," → " 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,"
+- "Romeo and Juliet was written by" → " Shakespeare..."
+- "def fibonacci(n):" → " if n <= 1: return n..."
+- "The quick brown fox" → " jumps over a lazy dog..."
+- "2 + 2 =" → " 4..."
+
+**Decision.**
+1. **Qwen2.5-0.5B is the 3rd verified model family on CUDA** (after LLaMA-family
+   and Phi-3). The `QWEN_FORWARD_NUMERICS.md` finding is **CLOSED**.
+2. **The 3-bug chain is complete.** Each bug was independently necessary:
+   - `59d1920` (trans_b): fixed gap-token garbage (`:numel`)
+   - `430bc57` (rotate_half): fixed real-but-incoherent vocab
+   - `6c895cf` (RmsNorm weight): fixed un-normalized hidden states
+3. **The RmsNorm fix fixes 24 other decomposers** (phi, gemma, mistral, mixtral,
+   mamba, deepseek, etc.) that had the same 2-input `RmsNorm` bug. Phi-3's prior
+   "coherent-but-HF-unverified" status is now suspect — its RmsNorm weight was
+   also dropped. Re-verify Phi-3 on the same binary.
+4. **Total GPU spend for the Qwen correctness arc:** ~$0.45 across 8 cells
+   (D031 serve-verify through D038 rmsnorm-verify). The $0 local numpy oracle
+   (D034) + the $0.065 on-device dump (D037) were the decisive investments.

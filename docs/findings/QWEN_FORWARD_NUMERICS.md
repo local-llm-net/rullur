@@ -2,18 +2,15 @@
 
 ## Status
 
-**Fix implemented; GPU verification pending.** Root cause **proven locally**
-(safetensors header + stdlib index-math, no GPU): Qwen declared projection
-weights `[in,out]` + `trans_b:false` while HF ships `[out,in]`, so the raw-byte
-loader read every weight transposed → garbage. Fixed by declaring weights
-`[out,in]` + `trans_b:true` (the verified LLaMA convention) across the Qwen
-decomposer (`qwen_model.rs` + `qwen.rs`, all 8 GEMMs incl. lm_head). **The same
-bug + fix was extended to Phi-3** (`phi_model.rs` + `phi.rs`) — Phi declared the
-identical transposed layout, so its prior "serves coherent text" was
-**numerically wrong-but-coherent-looking**, never HF-verified. A snapshot +
-re-verify cell covering BOTH Qwen and Phi-3 (raw-greedy probe must return
-coherent English) is the remaining gate. `phi4`/`phi3_vision` share the same
-latent bug but are deferred (not serveable/verifiable this cycle).
+**CLOSED by `6c895cf` (RmsNorm fix), verified GPU run `20260629-135238-cell`.**
+Three bugs fixed in sequence:
+1. GEMM `trans_b` convention (`59d1920`) — CLOSED
+2. RoPE interleaved → rotate_half (`430bc57`) — CLOSED
+3. RmsNorm weight silently dropped (`6c895cf`) — CLOSED
+
+Qwen2.5-0.5B raw-greedy probe returns coherent English (" Paris. It is the
+largest city in Europe...") for all 6 test prompts. Qwen is the 3rd verified
+model family on CUDA.
 
 The bug was originally GPU-confirmed by run `20260626-1350-qwen25-reverify`
 (4090, binary `45dea4d`): the raw-greedy `/v1/completions` probe (NO chat
