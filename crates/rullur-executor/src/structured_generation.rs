@@ -378,11 +378,14 @@ impl StructuredGenerator {
     }
 
     /// Get tokens valid for JSON schema constraint
-    fn get_json_valid_tokens(&self, _schema: &JsonValue, partial: &str) -> Vec<u32> {
+    fn get_json_valid_tokens(&self, schema: &JsonValue, partial: &str) -> Vec<u32> {
         let mut valid = Vec::new();
 
         // Determine what's valid based on JSON parsing state
         let json_state = self.analyze_json_state(partial);
+
+        // Extract required fields and property types from the schema
+        let schema_info = Self::parse_json_schema(schema);
 
         for token_id in 0..self.vocab.size() as u32 {
             if let Some(token_str) = self.vocab.id_to_str(token_id) {
@@ -390,12 +393,123 @@ impl StructuredGenerator {
 
                 // Check if appending this token maintains valid JSON
                 if self.is_valid_json_continuation(&candidate, &json_state) {
+                    // If the JSON is now complete (depth 0, not in string),
+                    // also validate against the schema
+                    let new_state = self.analyze_json_state(&candidate);
+                    if new_state.depth == 0 && !new_state.in_string {
+                        if let Ok(obj) = serde_json::from_str::<JsonValue>(&candidate) {
+                            if !Self::validate_json_schema(&obj, &schema_info) {
+                                continue;
+                            }
+                        }
+                    }
                     valid.push(token_id);
                 }
             }
         }
 
         valid
+    }
+
+    /// Parse a JSON schema to extract type info for validation
+    fn parse_json_schema(schema: &JsonValue) -> JsonSchemaInfo {
+        let mut info = JsonSchemaInfo {
+            schema_type: schema
+                .get("type")
+                .and_then(|v| v.as_str())
+                .map(String::from),
+            required: Vec::new(),
+            properties: std::collections::HashMap::new(),
+        };
+
+        if let Some(required) = schema.get("required").and_then(|v| v.as_array()) {
+            for r in required {
+                if let Some(s) = r.as_str() {
+                    info.required.push(s.to_string());
+                }
+            }
+        }
+
+        if let Some(props) = schema.get("properties").and_then(|v| v.as_object()) {
+            for (key, val) in props {
+                let prop_type = val
+                    .get("type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("any")
+                    .to_string();
+                info.properties.insert(key.clone(), prop_type);
+            }
+        }
+
+        info
+    }
+
+    /// Validate a parsed JSON value against a schema info
+    fn validate_json_schema(obj: &JsonValue, info: &JsonSchemaInfo) -> bool {
+        // Check top-level type
+        if let Some(ref st) = info.schema_type {
+            match st.as_str() {
+                "object" => {
+                    if !obj.is_object() {
+                        return false;
+                    }
+                }
+                "array" => {
+                    if !obj.is_array() {
+                        return false;
+                    }
+                }
+                "string" => {
+                    if !obj.is_string() {
+                        return false;
+                    }
+                }
+                "integer" => {
+                    if !obj.is_i64() && !obj.is_u64() {
+                        return false;
+                    }
+                }
+                "number" => {
+                    if !obj.is_number() {
+                        return false;
+                    }
+                }
+                "boolean" => {
+                    if !obj.is_boolean() {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Check required fields and property types for objects
+        if let Some(obj_map) = obj.as_object() {
+            for req in &info.required {
+                if !obj_map.contains_key(req) {
+                    return false;
+                }
+            }
+
+            for (key, val) in obj_map {
+                if let Some(prop_type) = info.properties.get(key) {
+                    let type_ok = match prop_type.as_str() {
+                        "string" => val.is_string(),
+                        "integer" => val.is_i64() || val.is_u64(),
+                        "number" => val.is_number(),
+                        "boolean" => val.is_boolean(),
+                        "object" => val.is_object(),
+                        "array" => val.is_array(),
+                        "any" | _ => true,
+                    };
+                    if !type_ok {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        true
     }
 
     /// Analyze current JSON parsing state
@@ -566,14 +680,16 @@ impl StructuredGenerator {
 
         match &self.constraint {
             ConstraintType::Regex(regex) => regex.is_match(output),
-            ConstraintType::JsonSchema(_) => {
-                // Complete if it's valid JSON and depth is 0
-                if serde_json::from_str::<JsonValue>(output).is_ok() {
+            ConstraintType::JsonSchema(schema) => {
+                // Complete if it's valid JSON, depth is 0, and it conforms to the schema
+                if let Ok(obj) = serde_json::from_str::<JsonValue>(output) {
                     let state = self.analyze_json_state(output);
-                    state.depth == 0 && !state.in_string
-                } else {
-                    false
+                    if state.depth == 0 && !state.in_string {
+                        let schema_info = Self::parse_json_schema(schema);
+                        return Self::validate_json_schema(&obj, &schema_info);
+                    }
                 }
+                false
             }
             ConstraintType::Choice(choices) => {
                 // Complete if the output exactly matches one of the choices
@@ -664,6 +780,13 @@ struct JsonState {
     expecting_value: bool,
     expecting_colon: bool,
     depth: i32,
+}
+
+/// Parsed JSON schema info for validation during constrained generation
+struct JsonSchemaInfo {
+    schema_type: Option<String>,
+    required: Vec<String>,
+    properties: std::collections::HashMap<String, String>,
 }
 
 /// Convenience wrapper for JSON-structured generation
