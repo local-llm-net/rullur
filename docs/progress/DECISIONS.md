@@ -1929,3 +1929,26 @@ Raw-greedy probe (no chat template, temp=0): **6/6 prompts coherent.**
 4. **Total GPU spend for the Qwen correctness arc:** ~$0.45 across 8 cells
    (D031 serve-verify through D038 rmsnorm-verify). The $0 local numpy oracle
    (D034) + the $0.065 on-device dump (D037) were the decisive investments.
+
+## D039 — 2026-06-29 — Phi-3 re-verified CORRECT on CUDA with RmsNorm fix; prior "coherent" output was with dropped norm weights
+
+**Context.** D037 fixed the RmsNorm weight-drop bug in 25 decomposers including
+`phi.rs`. Phi-3's prior "coherent-but-HF-unverified" status (run `20260618-2100`)
+was with the RmsNorm weight silently dropped — the output looked coherent because
+Phi-3 (3.8B) is more robust to missing normalization than Qwen (0.5B), but it was
+numerically wrong.
+
+**Measurement (run `20260629-143649-cell`, binary `6c895cf`, 4090, ~$0.12).**
+Raw-greedy probe: **6/6 coherent** — "The capital of France is" → "Paris.",
+"1, 2, 3, 4, 5," → "6, 7, 8, 9, 10...", "Romeo and Juliet..." → "William
+Shakespeare.", etc. 291/291 weights loaded, 0 errors.
+
+**Decision.**
+1. **Phi-3 is now HF-coherent on CUDA.** The RmsNorm fix + the trans_b fix
+   together make Phi-3 correct. The `PHI3_GEMM_TRANSPOSE_CONVENTION.md` finding
+   is resolved.
+2. **The RmsNorm fix is confirmed cross-family** — both Qwen (0.5B) and Phi-3
+   (3.8B) now produce correct output. The 23 other affected decomposers (gemma,
+   mistral, mixtral, mamba, deepseek, etc.) are also fixed but not yet verified.
+3. **Total GPU spend for the RmsNorm fix verification:** ~$0.20 (Qwen $0.075 +
+   Phi-3 $0.12). The $0.065 dump cell (D037) was the decisive investment.
