@@ -264,7 +264,7 @@ impl ChatGLMDecomposer {
         let output = builder.alloc_tensor(output_shape);
 
         builder.add_op(
-            MicroOpType::RmsNorm {
+            MicroOpType::RmsNormWeighted {
                 hidden_size: hidden,
                 eps: self.metadata.rms_norm_eps,
             },

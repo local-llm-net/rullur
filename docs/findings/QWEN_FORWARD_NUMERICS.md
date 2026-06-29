@@ -197,23 +197,28 @@ the 3rd bug.** The kernel's `base_idx = ((b*seq+s)*num_heads+head)*head_dim`
 equals `(b*seq+s)*hidden + head*head_dim` since `hidden = num_heads*head_dim` —
 the same contiguous `[batch,seq,hidden]` layout the GEMM produces.
 
-### Remaining suspects (the 3rd bug is in a GPU op the numpy oracle doesn't replicate)
+### FOUND (2026-06-29, on-device dump, run 20260629-130004): the 3rd bug is RmsNorm weight silently dropped
 
-The numpy oracle computes all ops in fp64 with naive implementations. The live
-binary uses CUDA kernels. The first-token prefill is wrong, so the bug is in one
-of these GPU kernel dispatches (which the numpy model reimplements differently):
+The on-device activation dump (`RULLUR_DUMP_ACTIVATIONS=1`, binary `24f0e81`,
+4090, $0.06) dumped 40 ops' L2 norms for the first forward. The first diverging
+op was **RmsNorm (idx=1)**: live norm = 126.66 vs numpy reference ~16.8 (for
+seq=18). The live norm matched the **unweighted** RmsNorm output (126.996
+predicted for seq=18 — `sqrt(seq*hidden)`), not the correct weighted output
+(~16.8).
 
-1. **`launch_flattened_attention_gqa_fp32`** (FlashAttention GQA prefill kernel)
-   — the numpy uses a naive per-head loop with explicit KV-head repetition. A
-   GQA grouping/repetition bug in the CUDA kernel would corrupt attention.
-2. **BiasAdd CUDA kernel** — numpy does `q + bias` (broadcast add). The CUDA
-   `BiasAdd` arm was never independently GPU-verified (it was added for Qwen but
-   only load-tested, not correctness-diffed against a reference).
-3. **RmsNorm CUDA kernel** — numpy does fp64 rmsnorm; the kernel does fp32.
-   Unlikely to cause total garbage but could shift logits.
+**Root cause:** the Qwen decomposer (`qwen.rs:303`) emits `RmsNorm` (the
+**unweighted** op, contract: 1 input `[input]`, weight applied separately via
+`ElementwiseBinary(Mul)`) but passes **2 inputs** `[input, weight]`. The CUDA
+dispatch (`execute_rmsnorm_native`, lib.rs:1448) correctly implements the
+unweighted contract — it reads only `op.inputs[0]` and calls
+`launch_rmsnorm_unweighted_fp32`, **silently ignoring the weight buffer**.
 
-**The decisive next step is the on-device activation dump**
-(`RULLUR_DUMP_ACTIVATIONS=1`, hook built in `9d83150`+`00daf62`): dump
-Q-post-RoPE + L0 attn/mlp L2 norms for one forward, diff vs the numpy reference
-(`diff_dump_vs_ref.py`). The first diverging op IS the 3rd bug. The dump
-machinery is ready; one snapshot + one cheap cell (~$0.06) is the gate.
+LLaMA never hit this because it uses the correct LLaMA pattern: `RmsNorm` with
+1 input + separate `ElementwiseBinary(Mul)` with the weight (`llama.rs:780-799`).
+The Qwen decomposer passed the weight directly to `RmsNorm` instead.
+
+**Fix:** switch the Qwen decomposer from `RmsNorm` to `RmsNormWeighted` (the
+fused op, contract: 2 inputs `[input, weight]`, `micro_op.rs:230-234`). The
+CUDA dispatch (`execute_rmsnorm_weighted_native`, lib.rs:1500) correctly reads
+both inputs and applies the weight. This mirrors what the LLaMA fusion pass
+collapses to.

@@ -236,7 +236,7 @@ impl MptDecomposer {
         let output = builder.alloc_tensor(output_shape);
 
         builder.add_op(
-            MicroOpType::RmsNorm {
+            MicroOpType::RmsNormWeighted {
                 hidden_size: hidden,
                 eps: 1e-5,
             },

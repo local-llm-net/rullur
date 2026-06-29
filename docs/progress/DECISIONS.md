@@ -1845,3 +1845,56 @@ cause either.
 4. **No more blind GPU cells.** The local oracle has exhausted what it can
    prove ($0): trans_b, rotate_half, layout, and fp32 precision are all ruled
    out. The dump cell is not blind — it's instrumented to pinpoint the exact op.
+
+## D037 — 2026-06-29 — 3rd Qwen bug FOUND: RmsNorm weight silently dropped (CUDA dispatch ignores 2nd input); same bug in 25 decomposers; fix = RmsNormWeighted
+
+**Question (D035/D036 follow-on).** The on-device activation dump
+(`RULLUR_DUMP_ACTIVATIONS=1`, binary `24f0e81`, 4090, ~$0.065, run
+`20260629-130004-cell`) dumped 40 ops' L2 norms for the first Qwen forward.
+Which op first diverges from the numpy reference?
+
+**Measurement.** The first diverging op is **RmsNorm (idx=1)**: live norm =
+126.66 vs numpy reference ~16.8 (for seq=18). The live norm matches the
+**unweighted** RmsNorm output (sqrt(18*896) = 126.996 — the norm of a unit-RMS
+tensor), not the correct weighted output. The Q-rope norm == Q-proj+bias norm
+confirms the rotate_half RoPE fix is correct. All downstream ops are inflated
+because they receive the un-normalized tensor.
+
+**Root cause (code-confirmed).** The Qwen decomposer (`qwen.rs:303`) emits
+`MicroOpType::RmsNorm` (the **unweighted** op, contract per `micro_op.rs:226`:
+"Inputs: [input]. Weight is applied separately via ElementwiseBinary(Mul)") but
+passes **2 inputs** `[input, weight]`. The CUDA dispatch
+(`execute_rmsnorm_native`, `lib.rs:1448`) correctly implements the unweighted
+contract — reads only `op.inputs[0]`, calls `launch_rmsnorm_unweighted_fp32`,
+**silently ignoring the weight buffer**. LLaMA never hit this: it correctly
+uses 1-input `RmsNorm` + separate `ElementwiseBinary(Mul)` with the weight
+(`llama.rs:780-799`).
+
+**Same bug in 24 other decomposers:** baichuan, chatglm, command_r, dbrx,
+deepseek, gemma, gemma2, gemma2_model, granite, internlm, llama4, llama4_model,
+mamba, mamba2, mistral, mixtral, mpt, phi, phi3_vision, phi4, phi4_model,
+qwen25, qwen25_model, stablelm — all pass 2 inputs to the unweighted `RmsNorm`.
+Only LLaMA (`llama.rs`) was correct (1-input pattern).
+
+**Decision.**
+1. **Fix: switch all affected decomposers from `RmsNorm` to `RmsNormWeighted`**
+   (the fused op, `micro_op.rs:230-234`: "Inputs: [input, weight]"). The CUDA
+   dispatch (`execute_rmsnorm_weighted_native`, `lib.rs:1500`) correctly reads
+   both inputs and applies the weight. Applied to qwen.rs, qwen25.rs, and 24
+   others. LLaMA's correct 1-input pattern was untouched. 173 decomposer tests
+   pass; clippy clean.
+2. **The trans_b + rotate_half + RmsNorm fixes together should make Qwen
+   correct.** The numpy oracle (which uses weighted rmsnorm) produces " Paris"
+   with all three. The live binary was missing only the weight multiplication.
+3. **This bug was latent across 25 model families.** Any model using the 2-input
+   `RmsNorm` pattern on the CUDA path had its norm weights silently dropped.
+   LLaMA-family (TinyLlama, SmolLM2) was the only verified path because it's
+   the only one with the correct pattern. This explains why only LLaMA "worked"
+   — every other model family was shipping with broken normalization.
+4. **The dump paid for itself** — $0.065 to pinpoint the exact op, vs the
+   alternative of blind rebuild+verify cycles. The D035 investment in the dump
+   hook (`9d83150`+`00daf62`) was the right call.
+5. **Verify gate:** build a snapshot of the RmsNorm fix + run a Qwen2.5-0.5B
+   verify cell (raw-greedy probe: "The capital of France is" → " Paris"). If
+   clean, Qwen becomes the 3rd verified family. Also re-verify Phi-3 (same bug
+   via `phi.rs`).

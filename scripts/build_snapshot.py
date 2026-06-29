@@ -316,6 +316,8 @@ def main() -> int:
                          "for a 4090-only verify build — compiles ~4x faster than the default "
                          "'sm_80;sm_86;sm_89;sm_90', so a wedged host is detectable in minutes "
                          "not 120. Default empty = snapshot_builder.sh's 4-arch default)")
+    ap.add_argument("--max-egress-retries", type=int, default=3,
+                    help="max bad-egress host retries before aborting (each costs ~$0.005)")
     args = ap.parse_args()
 
     _check_env()
@@ -433,45 +435,71 @@ echo "marker uploaded to builder/{run_id}/result.txt"
     onstart_b64 = base64.b64encode(onstart.encode()).decode()
 
     skip_ids = {int(x) for x in args.skip_offers.split(",") if x.strip()}
-    offer = find_builder_offer(args.max_dph, skip_offers=skip_ids, offer_rank=args.offer_rank)
-    if offer is None:
-        _log("no_offer", max_dph=args.max_dph, skip=sorted(skip_ids), rank=args.offer_rank)
-        print(f"error: no offers <= ${args.max_dph}/hr with 12GB+ VRAM "
-              f"(skip={sorted(skip_ids)} rank={args.offer_rank})", file=sys.stderr)
-        return 1
-    dph = float(offer.get("dph_total", 0.0))
-    projected_max = dph * (args.wallclock_min / 60.0)
-    if projected_max > args.hard_cap_usd:
-        _log("hard_cap_would_breach", projected=projected_max, cap=args.hard_cap_usd)
-        return 1
-    _log("offer_selected",
-         offer_id=offer["id"], gpu=offer.get("gpu_name"),
-         gpu_ram=offer.get("gpu_ram"), dph=dph,
-         projected_max_cost_usd=projected_max)
 
-    iid = create_instance(offer, label, onstart_b64, hf_token, sha)
-    if iid is None:
-        return 1
-
+    # Auto-retry across bad-egress hosts (task #36): some RTX 3060 hosts can't
+    # egress to B2 at all (their builds run BLIND for 50+ min). Instead of
+    # bailing on the first such host (which forced a manual relaunch with an
+    # ever-growing --skip-offers list — 5 hits in one session), loop: pick the
+    # next-cheapest offer, create, run the ~5-min egress probe; if it fails,
+    # destroy + add to the skip-set + try the next offer. Bounded by
+    # --max-egress-retries so a systemic B2 outage can't spin forever (each
+    # bad host costs only ~$0.005 — the probe + teardown).
+    offer = None
+    iid = None
+    dph = 0.0
     start_ts = time.time()
-    try:
-        # --- B2 egress pre-check: a healthy host uploads `egress_probe.txt`
-        # within ~1 min of onstart start (the onstart probes PUT right after
-        # b2_helper install + cred check, BEFORE the 50-min apt+rustup+compile).
-        # Two RTX 3060 hosts (offers 30784974, 30784976) could not egress to B2
-        # at all — their builds ran BLIND for 50+ min (zero log/marker/binary).
-        # Poll the egress probe with a short timeout; if it never lands, the
-        # host is bad-egress — destroy + bail fast (exit 2) so the driver can
-        # relaunch skipping this offer, instead of waiting a full poll-min. ---
-        egress_remote = f"b2:{BUCKET}/builder/{run_id}/egress_probe.txt"
-        if not _probe_egress(egress_remote, timeout_min=5):
-            _log("egress_probe_failed", offer_id=offer["id"], gpu=offer.get("gpu_name"))
-            print(f"[builder] B2 egress probe FAILED on offer {offer['id']} "
-                  f"({offer.get('gpu_name')}) — bad-egress host. Destroying + bailing "
-                  f"(skip offer {offer['id']} on relaunch).", file=sys.stderr)
-            return 2
-        _log("egress_probe_ok", offer_id=offer["id"])
+    for attempt in range(args.max_egress_retries + 1):
+        offer = find_builder_offer(args.max_dph, skip_offers=skip_ids, offer_rank=args.offer_rank)
+        if offer is None:
+            _log("no_offer", max_dph=args.max_dph, skip=sorted(skip_ids), rank=args.offer_rank)
+            print(f"error: no offers <= ${args.max_dph}/hr with 12GB+ VRAM "
+                  f"(skip={sorted(skip_ids)} rank={args.offer_rank})", file=sys.stderr)
+            return 1
+        dph = float(offer.get("dph_total", 0.0))
+        projected_max = dph * (args.wallclock_min / 60.0)
+        if projected_max > args.hard_cap_usd:
+            _log("hard_cap_would_breach", projected=projected_max, cap=args.hard_cap_usd)
+            return 1
+        _log("offer_selected",
+             offer_id=offer["id"], gpu=offer.get("gpu_name"),
+             gpu_ram=offer.get("gpu_ram"), dph=dph,
+             projected_max_cost_usd=projected_max, attempt=attempt)
 
+        iid = create_instance(offer, label, onstart_b64, hf_token, sha)
+        if iid is None:
+            # Transient create failure (stale offer): skip it and try the next.
+            skip_ids.add(int(offer["id"]))
+            continue
+
+        # --- B2 egress pre-check: a healthy host uploads `egress_probe.txt`
+        # within ~1 min of onstart start (probed right after b2_helper install +
+        # cred check, BEFORE the 50-min apt+rustup+compile). If it never lands,
+        # the host is bad-egress — destroy it, skip the offer, retry next. ---
+        egress_remote = f"b2:{BUCKET}/builder/{run_id}/egress_probe.txt"
+        if _probe_egress(egress_remote, timeout_min=5):
+            _log("egress_probe_ok", offer_id=offer["id"])
+            break
+        # Bad-egress: tear down + ledger the (tiny) probe cost, then retry.
+        _log("egress_probe_failed", offer_id=offer["id"],
+             gpu=offer.get("gpu_name"), attempt=attempt)
+        print(f"[builder] B2 egress probe FAILED on offer {offer['id']} "
+              f"({offer.get('gpu_name')}) — bad-egress; destroying + retrying next offer "
+              f"(attempt {attempt + 1}/{args.max_egress_retries + 1}).", file=sys.stderr)
+        destroy_instance(iid)
+        cost = dph * ((time.time() - start_ts) / 3600.0)
+        append_ledger(iid, cost, "builder-badegress", run_id)
+        _log("billed", instance_id=iid, cost_usd=cost)
+        skip_ids.add(int(offer["id"]))
+        iid = None
+        start_ts = time.time()
+    else:
+        # Loop exhausted without a good-egress host.
+        _log("egress_retries_exhausted", retries=args.max_egress_retries, skip=sorted(skip_ids))
+        print(f"error: {args.max_egress_retries + 1} consecutive bad-egress hosts "
+              f"(skip={sorted(skip_ids)}). Possible B2 outage — aborting.", file=sys.stderr)
+        return 2
+
+    try:
         result = poll_marker(marker_remote, args.poll_min)
         if result is None:
             _log("poll_timeout", minutes=args.poll_min)

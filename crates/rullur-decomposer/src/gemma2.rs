@@ -66,7 +66,7 @@ impl Gemma2Decomposer {
         let post_attn_normed = builder.alloc_tensor(post_attn_shape);
 
         builder.add_op(
-            MicroOpType::RmsNorm {
+            MicroOpType::RmsNormWeighted {
                 eps: self.metadata.rms_norm_eps,
                 hidden_size: hidden,
             },
@@ -95,7 +95,7 @@ impl Gemma2Decomposer {
         let post_ffn_normed = builder.alloc_tensor(post_ffn_shape);
 
         builder.add_op(
-            MicroOpType::RmsNorm {
+            MicroOpType::RmsNormWeighted {
                 eps: self.metadata.rms_norm_eps,
                 hidden_size: hidden,
             },
@@ -127,7 +127,7 @@ impl Gemma2Decomposer {
         let normed = builder.alloc_tensor(norm_shape);
 
         builder.add_op(
-            MicroOpType::RmsNorm {
+            MicroOpType::RmsNormWeighted {
                 eps: self.metadata.rms_norm_eps,
                 hidden_size: hidden,
             },
@@ -305,7 +305,7 @@ impl Gemma2Decomposer {
         let normed = builder.alloc_tensor(norm_shape);
 
         builder.add_op(
-            MicroOpType::RmsNorm {
+            MicroOpType::RmsNormWeighted {
                 eps: self.metadata.rms_norm_eps,
                 hidden_size: hidden,
             },

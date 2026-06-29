@@ -320,7 +320,7 @@ impl Phi3VisionDecomposer {
         let normed1 = builder.alloc_tensor(normed1_shape);
 
         builder.add_op(
-            MicroOpType::RmsNorm {
+            MicroOpType::RmsNormWeighted {
                 hidden_size: hidden,
                 eps: self.metadata.rms_norm_eps,
             },
@@ -400,7 +400,7 @@ impl Phi3VisionDecomposer {
         let normed2 = builder.alloc_tensor(normed2_shape);
 
         builder.add_op(
-            MicroOpType::RmsNorm {
+            MicroOpType::RmsNormWeighted {
                 hidden_size: hidden,
                 eps: self.metadata.rms_norm_eps,
             },

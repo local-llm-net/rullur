@@ -219,7 +219,7 @@ impl Mamba2Decomposer {
         let norm_out = builder.alloc_tensor(norm_out_shape);
 
         builder.add_op(
-            MicroOpType::RmsNorm {
+            MicroOpType::RmsNormWeighted {
                 hidden_size: d_model,
                 eps: self.metadata.rms_norm_eps,
             },
@@ -275,7 +275,7 @@ impl Mamba2Decomposer {
         let output = builder.alloc_tensor(output_shape);
 
         builder.add_op(
-            MicroOpType::RmsNorm {
+            MicroOpType::RmsNormWeighted {
                 hidden_size: d_model,
                 eps: self.metadata.rms_norm_eps,
             },

@@ -300,7 +300,7 @@ impl QwenDecomposer {
         let output = builder.alloc_tensor(output_shape);
 
         builder.add_op(
-            MicroOpType::RmsNorm {
+            MicroOpType::RmsNormWeighted {
                 eps: self.metadata.rms_norm_eps,
                 hidden_size: hidden,
             },

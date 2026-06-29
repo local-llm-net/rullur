@@ -41,7 +41,7 @@ impl Llama4Decomposer {
         let normed = builder.alloc_tensor(norm_shape);
 
         builder.add_op(
-            MicroOpType::RmsNorm {
+            MicroOpType::RmsNormWeighted {
                 eps: self.metadata.rms_norm_eps,
                 hidden_size: hidden,
             },
@@ -70,7 +70,7 @@ impl Llama4Decomposer {
         let mlp_normed = builder.alloc_tensor(mlp_norm_shape);
 
         builder.add_op(
-            MicroOpType::RmsNorm {
+            MicroOpType::RmsNormWeighted {
                 eps: self.metadata.rms_norm_eps,
                 hidden_size: hidden,
             },
