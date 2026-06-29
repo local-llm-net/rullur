@@ -78,6 +78,29 @@ extern "C" {
         stream: CudaStreamT,
     );
 
+    /// Fused RoPE + Flash Attention v2 (GQA, flat layout, rotate_half)
+    /// D041: eliminates separate RoPE launches by applying RoPE during
+    /// shared-memory tile load.
+    pub fn fused_rope_flash_attention_v2_forward(
+        q: *const c_float,
+        k: *const c_float,
+        v: *const c_float,
+        cos_cache: *const c_float,
+        sin_cache: *const c_float,
+        o: *mut c_float,
+        l: *mut c_float,
+        m: *mut c_float,
+        batch_size: c_int,
+        num_q_heads: c_int,
+        num_kv_heads: c_int,
+        seq_len: c_int,
+        head_dim: c_int,
+        max_seq_len: c_int,
+        scale: c_float,
+        causal: bool,
+        stream: CudaStreamT,
+    );
+
     // ========================================================================
     // KV Cache + Decode Attention
     // ========================================================================

@@ -1,9 +1,16 @@
 /**
- * Fused RoPE + Flash Attention v2 CUDA Kernel
+ * Fused RoPE + Flash Attention v2 CUDA Kernel (GQA + flat layout)
  *
  * Fuses Rotary Position Embedding (RoPE) application into the FlashAttention
  * forward pass. Q and K tiles are rotated in-place during shared-memory load,
- * eliminating a separate RoPE kernel launch.
+ * eliminating separate RoPE kernel launches.
+ *
+ * Layout: flat [batch, seq, num_heads * head_dim] (matches rullur's QKV GEMM
+ * output — no reshape needed). GQA-aware: K/V use num_kv_heads with
+ * heads_per_kv = num_heads / num_kv_heads grouping.
+ *
+ * Uses HF "rotate_half" RoPE convention (pairs element j with j+head_dim/2),
+ * matching rope_kernel.cu.
  *
  * Reference: https://arxiv.org/abs/2307.08691 (FA2)
  */
@@ -17,12 +24,7 @@
 #define MAX_THREADS_PER_BLOCK 1024
 
 #define BLOCK_M 64
-// BLOCK_N reduced from 64 to 32 — same reasoning as flash_attention_v2.cu:
-// 4 __shared__ arrays (Q,K,V,scores) sum to 112 KB at BLOCK_N=64 / HEAD_DIM=128,
-// which exceeds sm_86/sm_89's 100 KB cap. BLOCK_N=32 brings the total to
-// 72 KB and lets RTX 30xx/40xx, L40/L40S accept the kernel.
 #define BLOCK_N 32
-// BLOCK_HEADDIM is now a template parameter to support both 64 and 128
 
 __device__ inline void apply_rope_pair(
     float x1, float x2,
@@ -34,16 +36,16 @@ __device__ inline void apply_rope_pair(
 }
 
 /**
- * Fused RoPE + Flash Attention 2 Forward Pass (FP32)
+ * Fused RoPE + Flash Attention 2 Forward Pass (FP32, GQA, flat layout)
  *
- * @param Q: Query [batch, heads, seq_len, head_dim] (pre-RoPE)
- * @param K: Key [batch, heads, seq_len, head_dim] (pre-RoPE)
- * @param V: Value [batch, heads, seq_len, head_dim]
- * @param cos_cache: Precomputed cos values [max_seq_len, head_dim/2]
- * @param sin_cache: Precomputed sin values [max_seq_len, head_dim/2]
- * @param O: Output [batch, heads, seq_len, head_dim]
- * @param l: Logsumexp [batch, heads, seq_len]
- * @param m: Max values [batch, heads, seq_len]
+ * @param Q: Query [batch, seq_len, num_q_heads * head_dim] (pre-RoPE)
+ * @param K: Key [batch, seq_len, num_kv_heads * head_dim] (pre-RoPE)
+ * @param V: Value [batch, seq_len, num_kv_heads * head_dim]
+ * @param cos_cache: [max_seq_len, head_dim/2]
+ * @param sin_cache: [max_seq_len, head_dim/2]
+ * @param O: Output [batch, seq_len, num_q_heads * head_dim]
+ * @param l: Logsumexp [batch, seq_len, num_q_heads] (optional, may be NULL)
+ * @param m: Max values [batch, seq_len, num_q_heads] (optional, may be NULL)
  */
 template <int BLOCK_HEADDIM>
 __global__ void fused_rope_flash_attention_v2_forward_kernel(
@@ -55,9 +57,10 @@ __global__ void fused_rope_flash_attention_v2_forward_kernel(
     float* __restrict__ O,
     float* __restrict__ l,
     float* __restrict__ m,
-    const int batch,
-    const int num_heads,
+    const int batch_size,
     const int seq_len,
+    const int num_q_heads,
+    const int num_kv_heads,
     const int head_dim,
     const int max_seq_len,
     const float scale,
@@ -66,6 +69,12 @@ __global__ void fused_rope_flash_attention_v2_forward_kernel(
     const int batch_idx = blockIdx.z;
     const int head_idx = blockIdx.y;
     const int q_block_idx = blockIdx.x;
+
+    const int heads_per_kv = num_q_heads / num_kv_heads;
+    const int kv_head = head_idx / heads_per_kv;
+    const int q_hidden = num_q_heads * head_dim;
+    const int kv_hidden = num_kv_heads * head_dim;
+    const int half_dim = head_dim / 2;
 
     __shared__ float Q_smem[BLOCK_M * BLOCK_HEADDIM];
     __shared__ float K_smem[BLOCK_N * BLOCK_HEADDIM];
@@ -83,18 +92,21 @@ __global__ void fused_rope_flash_attention_v2_forward_kernel(
     float m_i = -INFINITY;
     float l_i = 0.0f;
 
-    const int qkv_offset = (batch_idx * num_heads + head_idx) * seq_len * head_dim;
-    const int half_dim = head_dim / 2;
+    // Flat layout offsets: Q[batch, seq, q_hidden] -> q_row = batch*seq*hidden + pos*hidden + head*head_dim
+    // K[batch, seq, kv_hidden] -> k_row = batch*seq*kv_hidden + pos*kv_hidden + kv_head*head_dim
+    const int q_batch_offset = batch_idx * seq_len * q_hidden;
+    const int kv_batch_offset = batch_idx * seq_len * kv_hidden;
 
-    // Load Q tile with fused RoPE (pair-wise load)
+    // Load Q tile with fused RoPE (rotate_half: pair j with j+half_dim)
     for (int i = thread_idx; i < BLOCK_M * half_dim; i += blockDim.x * blockDim.y) {
         int row = i / half_dim;
         int col = i % half_dim;
         int global_row = q_start + row;
 
         if (global_row < seq_len && col < half_dim) {
-            float x1 = Q[qkv_offset + global_row * head_dim + col];
-            float x2 = Q[qkv_offset + global_row * head_dim + col + half_dim];
+            int q_base = q_batch_offset + global_row * q_hidden + head_idx * head_dim;
+            float x1 = Q[q_base + col];
+            float x2 = Q[q_base + col + half_dim];
             float cos_val = cos_cache[global_row * half_dim + col];
             float sin_val = sin_cache[global_row * half_dim + col];
             apply_rope_pair(x1, x2, cos_val, sin_val,
@@ -115,15 +127,16 @@ __global__ void fused_rope_flash_attention_v2_forward_kernel(
 
         if (causal && k_start > q_end) break;
 
-        // Load K tile with fused RoPE (pair-wise load)
+        // Load K tile with fused RoPE (rotate_half)
         for (int i = thread_idx; i < BLOCK_N * half_dim; i += blockDim.x * blockDim.y) {
             int row = i / half_dim;
             int col = i % half_dim;
             int global_row = k_start + row;
 
             if (global_row < seq_len && col < half_dim) {
-                float x1 = K[qkv_offset + global_row * head_dim + col];
-                float x2 = K[qkv_offset + global_row * head_dim + col + half_dim];
+                int k_base = kv_batch_offset + global_row * kv_hidden + kv_head * head_dim;
+                float x1 = K[k_base + col];
+                float x2 = K[k_base + col + half_dim];
                 float cos_val = cos_cache[global_row * half_dim + col];
                 float sin_val = sin_cache[global_row * half_dim + col];
                 apply_rope_pair(x1, x2, cos_val, sin_val,
@@ -142,7 +155,8 @@ __global__ void fused_rope_flash_attention_v2_forward_kernel(
             int global_row = k_start + row;
 
             if (global_row < seq_len && col < head_dim) {
-                V_smem[row * BLOCK_HEADDIM + col] = V[qkv_offset + global_row * head_dim + col];
+                int v_base = kv_batch_offset + global_row * kv_hidden + kv_head * head_dim;
+                V_smem[row * BLOCK_HEADDIM + col] = V[v_base + col];
             } else {
                 V_smem[row * BLOCK_HEADDIM + col] = 0.0f;
             }
@@ -224,14 +238,15 @@ __global__ void fused_rope_flash_attention_v2_forward_kernel(
         int global_row = q_start + row;
 
         if (global_row < seq_len) {
+            int o_base = q_batch_offset + global_row * q_hidden + head_idx * head_dim;
             for (int d = threadIdx.x; d < head_dim; d += blockDim.x) {
-                float output = O_acc[d] / l_i;
-                O[qkv_offset + global_row * head_dim + d] = output;
+                O[o_base + d] = O_acc[d] / l_i;
             }
 
             if (threadIdx.x == 0 && l && m) {
-                l[(batch_idx * num_heads + head_idx) * seq_len + global_row] = logf(l_i) + m_i;
-                m[(batch_idx * num_heads + head_idx) * seq_len + global_row] = m_i;
+                int lm_idx = batch_idx * seq_len * num_q_heads + global_row * num_q_heads + head_idx;
+                l[lm_idx] = logf(l_i) + m_i;
+                m[lm_idx] = m_i;
             }
         }
     }
@@ -249,8 +264,9 @@ void fused_rope_flash_attention_v2_forward(
     float* O,
     float* l,
     float* m,
-    int batch,
-    int num_heads,
+    int batch_size,
+    int num_q_heads,
+    int num_kv_heads,
     int seq_len,
     int head_dim,
     int max_seq_len,
@@ -259,17 +275,17 @@ void fused_rope_flash_attention_v2_forward(
     cudaStream_t stream
 ) {
     dim3 block(16, 16);
-    dim3 grid((seq_len + BLOCK_M - 1) / BLOCK_M, num_heads, batch);
+    dim3 grid((seq_len + BLOCK_M - 1) / BLOCK_M, num_q_heads, batch_size);
 
     if (head_dim == 64) {
         fused_rope_flash_attention_v2_forward_kernel<64><<<grid, block, 0, stream>>>(
             Q, K, V, cos_cache, sin_cache, O, l, m,
-            batch, num_heads, seq_len, head_dim, max_seq_len, scale, causal
+            batch_size, seq_len, num_q_heads, num_kv_heads, head_dim, max_seq_len, scale, causal
         );
     } else if (head_dim == 128) {
         fused_rope_flash_attention_v2_forward_kernel<128><<<grid, block, 0, stream>>>(
             Q, K, V, cos_cache, sin_cache, O, l, m,
-            batch, num_heads, seq_len, head_dim, max_seq_len, scale, causal
+            batch_size, seq_len, num_q_heads, num_kv_heads, head_dim, max_seq_len, scale, causal
         );
     } else {
         fprintf(stderr, "fused_rope_flash_attention_v2_forward: unsupported head_dim=%d\n", head_dim);

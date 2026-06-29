@@ -270,6 +270,22 @@ pub enum MicroOpType {
         start_pos: usize,
     },
 
+    /// Fused RoPE + Flash Attention (deep kernel fusion, D041).
+    /// Applies rotate_half RoPE to Q and K during the FlashAttention load,
+    /// eliminating separate RoPE kernel launches. GQA-aware.
+    /// Inputs: [q_in (pre-RoPE), k_in (pre-RoPE), v_in]
+    /// Output: [attn_out]
+    /// The cos/sin cache is created internally by the CUDA dispatch (same as RoPE).
+    FusedRopeFlashAttention {
+        theta: f32,
+        max_seq_len: usize,
+        num_q_heads: usize,
+        num_kv_heads: usize,
+        head_dim: usize,
+        seq_len: usize,
+        causal: bool,
+    },
+
     /// Dynamic NTK-aware RoPE scaling (InternLM style)
     /// Extends context length via dynamic scaling
     DynamicNTKRoPE {

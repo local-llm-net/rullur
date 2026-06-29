@@ -762,6 +762,27 @@ impl CudaBackend {
                     num_kv_heads.unwrap_or(num_heads),
                 )
                 .map(|_| true),
+            MicroOpType::FusedRopeFlashAttention {
+                theta,
+                max_seq_len,
+                num_q_heads,
+                num_kv_heads,
+                head_dim,
+                seq_len,
+                causal,
+            } => self
+                .execute_fused_rope_flash_attention_native(
+                    op,
+                    buffers,
+                    theta,
+                    max_seq_len,
+                    num_q_heads,
+                    num_kv_heads,
+                    head_dim,
+                    seq_len,
+                    causal,
+                )
+                .map(|_| true),
             MicroOpType::EmbeddingLookup {
                 vocab_size,
                 hidden_size,
@@ -2317,6 +2338,118 @@ impl CudaBackend {
                     self.stream,
                 );
             }
+        }
+
+        check_cuda_error().map_err(cuda_to_rullur_error)
+    }
+
+    /// Fused RoPE + Flash Attention (D041): applies rotate_half RoPE to Q and K
+    /// during the FlashAttention tile load, eliminating separate RoPE launches.
+    /// GQA-aware (num_kv_heads < num_q_heads). Flat [batch, seq, hidden] layout.
+    #[allow(clippy::too_many_arguments)]
+    fn execute_fused_rope_flash_attention_native(
+        &self,
+        op: &MicroOp,
+        buffers: &BufferMap,
+        theta: f32,
+        max_seq_len: usize,
+        num_q_heads: usize,
+        num_kv_heads: usize,
+        head_dim: usize,
+        seq_len: usize,
+        causal: bool,
+    ) -> RullurResult<()> {
+        let q_buffer = buffers[&op.inputs[0]];
+        let k_buffer = buffers[&op.inputs[1]];
+        let v_buffer = buffers[&op.inputs[2]];
+        let out_buffer = buffers[&op.outputs[0]];
+
+        let q_shape = self.buffer_shape(q_buffer)?;
+        let k_shape = self.buffer_shape(k_buffer)?;
+        let v_shape = self.buffer_shape(v_buffer)?;
+        let out_shape = self.buffer_shape(out_buffer)?;
+
+        if q_shape.dtype != DataType::F32
+            || k_shape.dtype != DataType::F32
+            || v_shape.dtype != DataType::F32
+            || out_shape.dtype != DataType::F32
+        {
+            return Err(RullurError::UnsupportedOp(
+                "CUDA FusedRopeFlashAttention currently supports F32 only".to_string(),
+            ));
+        }
+
+        let (q_batch, q_seq, q_hidden) = tensor_batch_seq_hidden(&q_shape)?;
+        let (k_batch, k_seq, k_hidden) = tensor_batch_seq_hidden(&k_shape)?;
+        let (v_batch, v_seq, v_hidden) = tensor_batch_seq_hidden(&v_shape)?;
+        let (out_batch, out_seq, out_hidden) = tensor_batch_seq_hidden(&out_shape)?;
+
+        if q_batch != k_batch || q_batch != v_batch || q_batch != out_batch {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA FusedRopeFlashAttention batch mismatch: q={:?}, k={:?}, v={:?}, out={:?}",
+                q_shape.dims, k_shape.dims, v_shape.dims, out_shape.dims
+            )));
+        }
+
+        if q_seq != k_seq || q_seq != v_seq || q_seq != out_seq {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA FusedRopeFlashAttention seq mismatch: q={}, k={}, v={}, out={}",
+                q_seq, k_seq, v_seq, out_seq
+            )));
+        }
+
+        if q_hidden != num_q_heads * head_dim || out_hidden != num_q_heads * head_dim {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA FusedRopeFlashAttention Q/OUT hidden mismatch: q_hidden={}, out_hidden={}, expected {}",
+                q_hidden, out_hidden, num_q_heads * head_dim
+            )));
+        }
+
+        if k_hidden != num_kv_heads * head_dim || v_hidden != num_kv_heads * head_dim {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA FusedRopeFlashAttention K/V hidden mismatch: k_hidden={}, v_hidden={}, expected {}",
+                k_hidden, v_hidden, num_kv_heads * head_dim
+            )));
+        }
+
+        if seq_len != q_seq {
+            return Err(RullurError::UnsupportedOp(format!(
+                "CUDA FusedRopeFlashAttention seq_len {} != q_seq {}",
+                seq_len, q_seq
+            )));
+        }
+
+        // Get or create the RoPE cache (same as execute_rope_native)
+        let cache = self.get_rope_cache(theta, max_seq_len, head_dim, DataType::F32)?;
+        let scale = 1.0f32 / (head_dim as f32).sqrt();
+
+        let q_ptr = self.buffer_ptr(q_buffer)? as *const f32;
+        let k_ptr = self.buffer_ptr(k_buffer)? as *const f32;
+        let v_ptr = self.buffer_ptr(v_buffer)? as *const f32;
+        let cos_ptr = cache.cos_ptr();
+        let sin_ptr = cache.sin_ptr();
+        let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
+
+        unsafe {
+            ffi::fused_rope_flash_attention_v2_forward(
+                q_ptr,
+                k_ptr,
+                v_ptr,
+                cos_ptr,
+                sin_ptr,
+                out_ptr,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                q_batch as i32,
+                num_q_heads as i32,
+                num_kv_heads as i32,
+                q_seq as i32,
+                head_dim as i32,
+                max_seq_len as i32,
+                scale,
+                causal,
+                self.stream,
+            );
         }
 
         check_cuda_error().map_err(cuda_to_rullur_error)
@@ -4575,6 +4708,7 @@ fn micro_op_type_name(op_type: &MicroOpType) -> &'static str {
         MicroOpType::LayerNorm { .. } => "LayerNorm",
         MicroOpType::RoPE { .. } => "RoPE",
         MicroOpType::FlashAttention { .. } => "FlashAttention",
+        MicroOpType::FusedRopeFlashAttention { .. } => "FusedRopeFlashAttention",
         MicroOpType::Attention { .. } => "Attention",
         MicroOpType::PagedAttentionV2 { .. } => "PagedAttentionV2",
         _ => "Other",

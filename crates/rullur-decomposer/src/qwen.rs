@@ -145,6 +145,55 @@ impl QwenDecomposer {
             v_proj
         };
 
+        // RoPE + Flash Attention, or fused RoPE+FlashAttention (D041).
+        // When RULLUR_FUSED_ATTN=1, emit one FusedRopeFlashAttention op instead
+        // of separate RoPE + FlashAttention (saves 2 RoPE launches + 1 attn
+        // launch → 1 fused launch per layer). Default off — the verified path
+        // stays the separate RoPE + FlashAttention.
+        let fused_attn = std::env::var("RULLUR_FUSED_ATTN").is_ok();
+
+        if fused_attn {
+            let attn_output_shape =
+                TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
+            let attn_output = builder.alloc_tensor(attn_output_shape);
+
+            builder.add_op(
+                MicroOpType::FusedRopeFlashAttention {
+                    theta: self.metadata.rope_theta,
+                    max_seq_len: self.metadata.max_seq_len,
+                    num_q_heads: num_heads,
+                    num_kv_heads,
+                    head_dim,
+                    seq_len,
+                    causal: true,
+                },
+                vec![q_in, k_in, v_in],
+                vec![attn_output],
+                (4 * batch_size * num_heads * seq_len * seq_len * head_dim) as u64,
+            )?;
+
+            // Output projection
+            let output_shape = TensorShape::new(vec![batch_size, seq_len, hidden], DataType::F32);
+            let output = builder.alloc_tensor(output_shape);
+
+            builder.add_op(
+                MicroOpType::Gemm {
+                    trans_a: false,
+                    trans_b: true,
+                    m: batch_size * seq_len,
+                    n: hidden,
+                    k: hidden,
+                    alpha: 1.0,
+                    beta: 0.0,
+                },
+                vec![attn_output, o_weight],
+                vec![output],
+                (2 * (batch_size * seq_len * hidden * hidden)) as u64,
+            )?;
+
+            return Ok(output);
+        }
+
         // RoPE with extended theta (metadata.rope_theta = 1M for Qwen)
         let q_rope = builder.alloc_tensor(q_proj_shape.clone());
         let k_rope = builder.alloc_tensor(k_proj_shape.clone());
