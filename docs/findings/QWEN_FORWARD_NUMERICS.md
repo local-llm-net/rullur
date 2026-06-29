@@ -173,14 +173,47 @@ This is a genuine contradiction, carefully checked:
   head_dim=64, theta=1e6: max|kernel−ref|=0.0; cache unchanged + consistent).
 - the live binary running that kernel → garbage.
 
-Reconciliation: the live forward must apply RoPE to a tensor LAYOUT that differs
-from the numpy model (which reshapes q to [seq, n_heads, head_dim] and so is
-blind to a layout bug), OR a 2nd transform runs. Leading suspect: the kernel's
-Q/K memory-layout assumption (`base_idx=((b*seq+s)*num_heads+head)*head_dim`,
-head-major contiguous head_dim) vs the actual QKV-GEMM output layout — orthogonal
-to the rotate_half-vs-interleaved axis.
+The FIRST prefill token is wrong (`/` ≠ ` Paris`), so the bug is in the prefill
+path — not decode. Since the numpy oracle replicates the full prefill op-by-op
+(RmsNorm, Gemm, BiasAdd, RoPE, GQA attention, SwiGLU MLP) and gets " Paris", the
+bug must be in how one of those ops is **executed on GPU** vs numpy.
 
-**The rotate_half fix is kept** (proven-correct, necessary-not-sufficient). Next:
-on-device activation dump (Q-post-RoPE + L0 activations to B2 for one forward),
-diff vs the numpy reference op-by-op → first diverging op = the 3rd bug. The
-numpy oracle is exhausted (it fixes the layout, so it can't see a layout bug).
+### Update (2026-06-29): layout hypothesis REFUTED $0 locally (uv venv)
+
+D035's leading hypothesis — that the live forward applies RoPE to a tensor
+LAYOUT the numpy oracle doesn't capture (numpy reshapes to `[seq, heads,
+head_dim]`, so it's blind to a layout bug) — was tested with a
+**layout-faithful oracle** (`gpuemu/diff_qwen_layout.py`): applies RoPE to the
+flat `[seq, hidden]` buffer using the kernel's EXACT index formula
+(`base_idx = ((b*seq+s)*num_heads + head)*head_dim`), no reshape.
+
+Result (Qwen2.5-0.5B, "The capital of France is", 8 greedy steps):
+- `reshape_halves` (D034 control): **" Paris. It is the largest city in"**
+- `flat_halves` (kernel-exact index): **" Paris. It is the largest city in"** (identical)
+- `flat_interleaved`: " 1000000" (garbage, as before)
+
+**The flat index math is identical to the reshaped rotate_half. Layout is NOT
+the 3rd bug.** The kernel's `base_idx = ((b*seq+s)*num_heads+head)*head_dim`
+equals `(b*seq+s)*hidden + head*head_dim` since `hidden = num_heads*head_dim` —
+the same contiguous `[batch,seq,hidden]` layout the GEMM produces.
+
+### Remaining suspects (the 3rd bug is in a GPU op the numpy oracle doesn't replicate)
+
+The numpy oracle computes all ops in fp64 with naive implementations. The live
+binary uses CUDA kernels. The first-token prefill is wrong, so the bug is in one
+of these GPU kernel dispatches (which the numpy model reimplements differently):
+
+1. **`launch_flattened_attention_gqa_fp32`** (FlashAttention GQA prefill kernel)
+   — the numpy uses a naive per-head loop with explicit KV-head repetition. A
+   GQA grouping/repetition bug in the CUDA kernel would corrupt attention.
+2. **BiasAdd CUDA kernel** — numpy does `q + bias` (broadcast add). The CUDA
+   `BiasAdd` arm was never independently GPU-verified (it was added for Qwen but
+   only load-tested, not correctness-diffed against a reference).
+3. **RmsNorm CUDA kernel** — numpy does fp64 rmsnorm; the kernel does fp32.
+   Unlikely to cause total garbage but could shift logits.
+
+**The decisive next step is the on-device activation dump**
+(`RULLUR_DUMP_ACTIVATIONS=1`, hook built in `9d83150`+`00daf62`): dump
+Q-post-RoPE + L0 attn/mlp L2 norms for one forward, diff vs the numpy reference
+(`diff_dump_vs_ref.py`). The first diverging op IS the 3rd bug. The dump
+machinery is ready; one snapshot + one cheap cell (~$0.06) is the gate.
