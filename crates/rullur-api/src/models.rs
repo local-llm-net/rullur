@@ -122,6 +122,22 @@ impl Default for PromptInput {
 impl CompletionRequest {
     /// Validate the request parameters
     pub fn validate(&self) -> Result<(), ValidationError> {
+        // Validate prompt is not empty
+        match &self.prompt {
+            PromptInput::Single(p) if p.is_empty() => {
+                return Err(ValidationError {
+                    field: "prompt".to_string(),
+                    message: "Prompt is required and must not be empty".to_string(),
+                });
+            }
+            PromptInput::Multiple(prompts) if prompts.is_empty() => {
+                return Err(ValidationError {
+                    field: "prompt".to_string(),
+                    message: "Prompt list must not be empty".to_string(),
+                });
+            }
+            _ => {}
+        }
         // Validate prompt length
         match &self.prompt {
             PromptInput::Single(p) if p.len() > MAX_PROMPT_LENGTH => {
