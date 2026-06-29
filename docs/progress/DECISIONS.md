@@ -1952,3 +1952,35 @@ Shakespeare.", etc. 291/291 weights loaded, 0 errors.
    mistral, mixtral, mamba, deepseek, etc.) are also fixed but not yet verified.
 3. **Total GPU spend for the RmsNorm fix verification:** ~$0.20 (Qwen $0.075 +
    Phi-3 $0.12). The $0.065 dump cell (D037) was the decisive investment.
+
+## D040 — 2026-06-29 — Perf defaults (BUFFER_POOL=1, gpu_max_batch=4) safe; G4 mostly met (7/8 compat); G6 partial (regex works, JSON schema stub)
+
+**Context.** Items 1-5 of the compatibility/performance sweep. The first cell
+with perf defaults flipped (BUFFER_POOL=1, gpu_max_batch=4) + the new
+structured-output probe + API compat smoke suite, against Qwen2.5-0.5B on
+binary `217aa41`.
+
+**Measurement (run `20260629-205439-cell`, 4090, ~$0.10).**
+- Perf defaults confirmed: KV cache batch=4, buffer pool ON, both env vars
+  propagated. Batched-decode identity probe ran. Correctness preserved (raw-
+  greedy 6/6 coherent — byte-identical to default-off).
+- Structured probe: regex 2/3 PASS (phone-number format, digits-only confirmed);
+  JSON-schema 1/3 FAIL (generated digits, not JSON — the grammar engine is a
+  stub as noted in STATE_OF_THE_PROJECT).
+- Compat smoke: 7/8 PASS (health, models, completions, chat, SSE streams all
+  pass on CUDA). Only validation_bad_request FAILs (500 instead of 4xx).
+
+**Decision.**
+1. **Perf defaults are safe to flip** — BUFFER_POOL=1 + gpu_max_batch=4 preserve
+   correctness. The raw-greedy probe is byte-identical. D030's recommendation
+   stands.
+2. **G4 (compat smoke) is MOSTLY MET** — 7/8 on CUDA. The validation failure
+   (500 vs 4xx) is a server error-handling bug, not a compat surface gap. Fix:
+   add request validation in the handlers (return 400 for missing required
+   fields).
+3. **G6 (structured output) is PARTIAL** — regex constraints work through the
+   live serving path (build_constraint -> logit masking). JSON-schema does not
+   (the grammar engine is a stub). For v1, G6 can be documented as
+   "regex-constrained generation supported; JSON schema is future work."
+4. **Qwen2.5-3B cell was stuck** (model download didn't complete in 40 min).
+   The 3B model is ~6GB — the cell was on a slow-egress host. Skipped for now.

@@ -8,9 +8,9 @@
 
 ## Status board
 
-- Total runs: **44**
-- Status: fail: 9 | partial: 6 | pass: 29
-- Total logged GPU spend: **$3.31**
+- Total runs: **45**
+- Status: fail: 9 | partial: 6 | pass: 30
+- Total logged GPU spend: **$3.41**
 - Date range: 2026-06-12 .. 2026-06-29
 
 ## Runs (most recent first)
@@ -21,6 +21,7 @@
 | 2026-06-29 | [20260629-130004-cell](runs/20260629-130004-cell.md) | rullur | Qwen/Qwen2.5-0.5B | RTX-4090 (sm_89) | pass | $0.07 | QWEN_FORWARD_NUMERICS.md | qwen, dump, rmsnorm, weight-drop, 3rd-bug-found, d037 |
 | 2026-06-29 | [20260629-135238-cell](runs/20260629-135238-cell.md) | rullur | Qwen/Qwen2.5-0.5B | RTX-4090 (sm_89) | pass | $0.07 | QWEN_FORWARD_NUMERICS.md | qwen, rmsnorm-fix, verified, 3rd-family, d037, correctness |
 | 2026-06-29 | [20260629-143649-cell](runs/20260629-143649-cell.md) | rullur | microsoft/Phi-3-mini-4k-instruct | RTX-4090 (sm_89) | pass | $0.12 | QWEN_FORWARD_NUMERICS.md, PHI3_GEMM_TRANSPOSE_CONVENTION.md | phi3, rmsnorm-fix, verified, correctness, d037 |
+| 2026-06-29 | [20260629-205439-cell](runs/20260629-205439-cell.md) | rullur | Qwen/Qwen2.5-0.5B | RTX-4090 (sm_89) | pass | $0.10 | — | perf-defaults, structured-output, compat-smoke, g4, g6, buffer-pool, batch4 |
 | 2026-06-27 | [20260627-0023-qwen-rope-differential](runs/20260627-0023-qwen-rope-differential.md) | rullur | Qwen/Qwen2.5-0.5B | CPU (local, uv venv numpy) | pass | $0.00 | QWEN_FORWARD_NUMERICS.md | qwen, rope, rotate-half, interleaved, gpuemu, root-cause, local, llama-latent |
 | 2026-06-27 | [20260627-2033-qwen-rope-verify](runs/20260627-2033-qwen-rope-verify.md) | rullur | Qwen/Qwen2.5-0.5B | RTX-4090 (sm_89) | fail | $0.05 | QWEN_FORWARD_NUMERICS.md | qwen, rope, rotate-half, surprise, contradiction, on-device-dump-needed |
 | 2026-06-26 | [20260626-1350-qwen25-reverify](runs/20260626-1350-qwen25-reverify.md) | rullur | Qwen/Qwen2.5-0.5B | RTX-4090 (sm_89) | fail | $0.06 | QWEN_SERVING_BLOCKERS.md, QWEN_FORWARD_NUMERICS.md, PHI3_GEMM_TRANSPOSE_CONVENTION.md | qwen, correctness, raw-greedy-probe, forward-numerics, trans_b, gemm-convention |
