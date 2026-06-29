@@ -441,6 +441,22 @@ run_grid() {
                     --base-url http://localhost:8000 --model "${model}" --max-tokens 48 \
                     --output "${RESULTS_DIR}/${safe_model}_rullur_raw_greedy.json" || true
 
+                # Structured generation conformance probe (G6 gate): verifies
+                # that regex/JSON-schema constraints are actually applied through
+                # the live serving path (build_constraint -> logit masking).
+                echo "--- rullur structured-output probe (regex + JSON schema) ---"
+                run_step "rullur_structured_probe" python3 ./scripts/probe_structured.py \
+                    --base-url http://localhost:8000 --model "${model}" --max-tokens 48 \
+                    --output "${RESULTS_DIR}/${safe_model}_rullur_structured.json" || true
+
+                # API compatibility smoke suite (G4 gate): exercises /health,
+                # /v1/models, /v1/completions, /v1/chat/completions, SSE streams,
+                # and validation — the key OpenAI-compat surface.
+                echo "--- rullur API compat smoke suite ---"
+                run_step "rullur_compat_smoke" python3 ./scripts/probe_compat_smoke.py \
+                    --base-url http://localhost:8000 --model "${model}" \
+                    --output "${RESULTS_DIR}/${safe_model}_rullur_compat_smoke.json" || true
+
                 # Final readiness probe so we see post-bench fallback counts
                 # and the production-gate signal lands in artifacts.
                 curl -s --max-time 5 http://localhost:8000/health/ready \
