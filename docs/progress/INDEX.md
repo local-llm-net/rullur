@@ -8,15 +8,16 @@
 
 ## Status board
 
-- Total runs: **40**
-- Status: fail: 9 | partial: 6 | pass: 25
+- Total runs: **41**
+- Status: fail: 9 | partial: 6 | pass: 26
 - Total logged GPU spend: **$3.05**
-- Date range: 2026-06-12 .. 2026-06-27
+- Date range: 2026-06-12 .. 2026-06-29
 
 ## Runs (most recent first)
 
 | Date | Run | Engine | Model | GPU | Status | Cost | Findings | Tags |
 |------|-----|--------|-------|-----|--------|------|----------|------|
+| 2026-06-29 | [20260629-1200-qwen-layout-refute](runs/20260629-1200-qwen-layout-refute.md) | n/a | Qwen/Qwen2.5-0.5B | CPU (dev host) | pass | $0.00 | QWEN_FORWARD_NUMERICS.md | qwen, rope, layout, d035, local-oracle, uv-venv, $0 |
 | 2026-06-27 | [20260627-0023-qwen-rope-differential](runs/20260627-0023-qwen-rope-differential.md) | rullur | Qwen/Qwen2.5-0.5B | CPU (local, uv venv numpy) | pass | $0.00 | QWEN_FORWARD_NUMERICS.md | qwen, rope, rotate-half, interleaved, gpuemu, root-cause, local, llama-latent |
 | 2026-06-27 | [20260627-2033-qwen-rope-verify](runs/20260627-2033-qwen-rope-verify.md) | rullur | Qwen/Qwen2.5-0.5B | RTX-4090 (sm_89) | fail | $0.05 | QWEN_FORWARD_NUMERICS.md | qwen, rope, rotate-half, surprise, contradiction, on-device-dump-needed |
 | 2026-06-26 | [20260626-1350-qwen25-reverify](runs/20260626-1350-qwen25-reverify.md) | rullur | Qwen/Qwen2.5-0.5B | RTX-4090 (sm_89) | fail | $0.06 | QWEN_SERVING_BLOCKERS.md, QWEN_FORWARD_NUMERICS.md, PHI3_GEMM_TRANSPOSE_CONVENTION.md | qwen, correctness, raw-greedy-probe, forward-numerics, trans_b, gemm-convention |

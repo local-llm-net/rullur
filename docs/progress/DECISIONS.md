@@ -1795,3 +1795,53 @@ NOT the predicted " Paris". This contradicts the local proof.
    debug-hook + 1 snapshot + 1 cheap cell (~$0.06).
 4. Qwen correctness remains OPEN; the trans_b + rotate_half fixes are both correct
    and landed. LLaMA re-verify deferred until the 3rd bug is understood.
+
+## D036 — 2026-06-29 — D035 layout hypothesis REFUTED ($0 local uv venv); 3rd Qwen bug is in a GPU kernel, not the graph spec; fp32 precision ruled out
+
+**Question (D035 follow-on).** D035's leading hypothesis for the 3rd Qwen bug
+(after the trans_b + rotate_half fixes were both proven correct but insufficient)
+was a **Q/K memory-layout mismatch**: the CUDA RoPE kernel's head-major flat
+index (`base_idx = ((b*seq+s)*num_heads+head)*head_dim`) vs the QKV-GEMM output
+layout. The numpy oracle reshapes Q to `[seq, heads, head_dim]`, so it would be
+blind to such a layout bug.
+
+**Measurement (LOCAL, $0, uv venv on the dev host).** A new layout-faithful
+oracle (`gpuemu/diff_qwen_layout.py`) applies RoPE to the flat `[seq, hidden]`
+buffer using the kernel's EXACT index formula (no reshape), three ways:
+- `reshape_halves` (D034 control): **" Paris. It is the largest city in"**
+- `flat_halves` (kernel-exact index, rotate_half): **" Paris. It is the largest city in"** (identical)
+- `flat_interleaved`: " 1000000" (garbage, as before)
+
+The flat index math is identical to the reshaped rotate_half — `base_idx` equals
+`(b*seq+s)*hidden + head*head_dim` since `hidden = num_heads*head_dim`. **Layout
+is NOT the 3rd bug.** A supplementary fp32-precision test (forward in fp32
+instead of fp64) also returned the identical " Paris" ids → precision is not the
+cause either.
+
+**Decision.**
+1. **The 3rd Qwen bug is in a GPU kernel execution, not the graph specification.**
+   The numpy oracle replicates the full prefill op-by-op (RmsNorm, Gemm, BiasAdd,
+   RoPE, GQA attention, SwiGLU MLP) and produces coherent text in both fp64 and
+   fp32, with both reshaped and flat-layout RoPE. The live binary's first prefill
+   token is wrong (`/` ≠ ` Paris`), so the bug is in how a GPU kernel executes one
+   of those ops differently from the numpy reference.
+2. **Remaining suspects (in priority order):**
+   - **`launch_flattened_attention_gqa_fp32`** (GQA flash prefill kernel) — the
+     numpy uses a naive per-head loop. Code-inspected: the GQA grouping
+     (`heads_per_kv = 14/2 = 7`, `kv_head = q_head / 7`) and K layout
+     (`kv_base = kv_row * kv_hidden + kv_head * head_dim`) look correct, but a
+     subtle indexing or softmax bug can't be ruled out without the dump.
+   - **BiasAdd CUDA kernel** — never independently GPU-verified (added for Qwen,
+     only load-tested). Code-inspected: `output[idx] = input[idx] + bias[idx %
+     cols]` looks correct.
+   - **RmsNorm CUDA kernel** — fp32 vs fp64; unlikely to cause total garbage
+     (the fp32 numpy test confirmed this).
+3. **The on-device activation dump is the decisive next step** — the machinery
+   is built (`RULLUR_DUMP_ACTIVATIONS=1`, `9d83150`+`00daf62`, `eprintln!` to
+   bypass the serving log filter). One snapshot + one cheap cell (~$0.06): dump
+   the first 40 ops' L2 norms for one prefill, diff vs `diff_dump_vs_ref.py`.
+   The first diverging op IS the 3rd bug. **vast.ai credit must be restored to
+   launch the cell** (D034 noted `insufficient_credit`).
+4. **No more blind GPU cells.** The local oracle has exhausted what it can
+   prove ($0): trans_b, rotate_half, layout, and fp32 precision are all ruled
+   out. The dump cell is not blind — it's instrumented to pinpoint the exact op.
