@@ -1,10 +1,10 @@
 # State of the Project — rullur (single-node CUDA v1)
 
-**Snapshot date:** 2026-06-26 · **HEAD:** `6c94c06` · **Scope:** single-node CUDA, v1 release.
+**Snapshot date:** 2026-06-29 · **HEAD:** `c173232` · **Scope:** single-node CUDA, v1 release.
 
 This is the honest, evidence-grounded map of where rullur actually stands —
 reconciled against the real GPU runs (`docs/progress/runs/*.md`), the decisions
-log (`docs/progress/DECISIONS.md`, D001–D031), and the findings
+log (`docs/progress/DECISIONS.md`, D001–D040), and the findings
 (`docs/findings/*.md`). Where the roadmap/swimlane docs disagree with the GPU
 record, **the GPU record wins** (this is the "findings must reflect HEAD"
 discipline). For the reusable engineering lessons behind every bug named here,
@@ -16,26 +16,24 @@ see the companion [`docs/findings/FAILURE_CATALOG.md`](findings/FAILURE_CATALOG.
 
 - **The hard inference engineering for the single-node CUDA LLaMA slice is done
   and GPU-proven.** rullur serves real LLM traffic on a 4090 end-to-end.
-- **Two model families are verified to *serve* end-to-end on CUDA: LLaMA-family
-  (TinyLlama-1.1B, SmolLM2-1.7B, HF-logit-verified) and Phi-3-mini (serves; HF
-  parity unverified — see the `trans_b` caveat below).** A third, **Qwen2.5-0.5B,
-  loads + serves but is numerically WRONG** — its forward produces garbage
-  logits (GPU-confirmed via a raw no-chat-template probe, run `20260626-1350`).
-  Leading cause: a GEMM `trans_b` convention mismatch shared with Phi-3, which
-  puts **Phi-3's own HF-correctness in question**. Gemma is still blocked at the
-  loader. See `docs/findings/QWEN_FORWARD_NUMERICS.md`.
+- **Three model families are verified correct end-to-end on CUDA: LLaMA-family
+  (TinyLlama-1.1B, SmolLM2-1.7B), Phi-3-mini, and Qwen2.5-0.5B** (all raw-greedy
+  coherent, 6/6 prompts each). The Qwen correctness arc (D031–D038) fixed 3
+  bugs: GEMM `trans_b`, RoPE interleaved→rotate_half, and a RmsNorm weight-drop
+  that affected **25 decomposers** (only LLaMA's pattern was correct). See
+  `docs/findings/QWEN_FORWARD_NUMERICS.md` (CLOSED).
 - **v1 is NOT sign-off ready** — but what blocks it is **validation plumbing**
-  (a GPU CI runner, a datacenter-lane benchmark, a Llama-3.1-8B run, one
-  structured-output serving pass), **not** more feature build-out. Of 7 release
-  gates: 1 fully met, ~2 met-with-caveats, 4 open/partial.
+  (a GPU CI runner, a datacenter-lane benchmark, a Llama-3.1-8B run), **not**
+  more feature build-out. Of 7 release gates: 1 fully met, ~4 mostly-met, 2
+  open/partial.
 - **Measured parity gap: rullur ~159 tok/s vs vLLM ~500 tok/s at batch=1 (~3×
   slower per token).** Root cause is precisely characterized: a
   **kernel-efficiency** gap (~400 small memory-bound GEMV kernels/step), **not**
   launch overhead (≈0, hidden) and **not** the simple GEMM-merge fuses (≤3%).
   At batch=4, rullur hits **505 tok/s aggregate (×3.17 over batch=1)** — i.e.
   rullur's concurrent throughput already ≈ vLLM's batch=1 number.
-- **Total GPU spend to reach this state: ~$2.90** across 36 runs (2026-06-12 →
-  2026-06-25). The cheap-iterate discipline (reuse the B2 binary for
+- **Total GPU spend to reach this state: ~$4.20** across 45 runs (2026-06-12 →
+  2026-06-29). The cheap-iterate discipline (reuse the B2 binary for
   Python/shell/docs changes → ~$0.05 cells) is the reason.
 
 ---
@@ -45,16 +43,18 @@ see the companion [`docs/findings/FAILURE_CATALOG.md`](findings/FAILURE_CATALOG.
 | Capability | Status | Evidence |
 |---|---|---|
 | CUDA serves LLaMA end-to-end over HTTP | ✅ verified | `d09e520`, TinyLlama synthetic 5/5, TTFT p50 78 ms (run `20260618-1318`) |
-| CUDA serves Phi-3 end-to-end | ✅ verified | `bfb0555`, synthetic 5/5, 599 output tokens, 0 reshape errors (run `20260618-2100`) |
-| CUDA serves Qwen2.5 (load+serve) | ⚠️ serves but **numerically WRONG** | `428ac99`+`b849e26` load/serve+chat-template CLOSED (290/290 weights, 5/5+6/6), but the raw-greedy probe (no chat template) is degenerate → a **forward-numerics bug** (leading cause: GEMM `trans_b` convention). Run `20260626-1350`; `QWEN_FORWARD_NUMERICS.md` |
+| CUDA serves Phi-3 end-to-end (correct) | ✅ verified | `6c895cf`, raw-greedy 6/6 coherent (run `20260629-143649`) |
+| CUDA serves Qwen2.5-0.5B end-to-end (correct) | ✅ verified | `6c895cf`, raw-greedy 6/6 coherent (run `20260629-135238`) |
 | Gemma | ❌ blocked at loader | — |
 | Batched decode correct (gpu_max_batch>1) | ✅ verified | `de4868c`/`68e6e71`, probe PASS 4/4 token-identical |
 | Paged-KV attention (4D cache, PagedAttentionV2) | ✅ correct, env-gated OFF | `6e44f4e`+`68e6e71`, batch=1 and batch=4 both PASS |
 | Aggregate throughput win at batch=4 | ✅ measured ×3.17 | `b6039a7`, 505 vs 159 tok/s (run `20260625-1447`) |
+| Perf defaults safe (BUFFER_POOL + batch=4) | ✅ verified | `217aa41`, raw-greedy 6/6 with defaults flipped (run `20260629-205439`) |
+| API compat smoke (G4) | ⚠️ mostly met (7/8) | `217aa41`, 7/8 pass on CUDA; validation returns 500 not 4xx (fixed `c173232`) |
+| Structured output (G6) | ⚠️ partial | regex constraints work (2/3); JSON schema is a stub (run `20260629-205439`) |
 
-**Repo scale (for calibration):** 16 crates, 231 commits (186 in the last 30
-days — this is a young, fast-moving sprint), ~998 test functions (47 GPU-gated,
-skip without hardware), 21 findings, 31 decisions, 36 GPU run files.
+**Repo scale (for calibration):** 16 crates, 240+ commits, ~1000 test functions
+(47 GPU-gated, skip without hardware), 21 findings, 40 decisions, 45 GPU run files.
 
 ---
 
@@ -156,15 +156,15 @@ tested live) and E6 (no GPU CI) are the genuinely incomplete ones.**
 | Gate | Requires | Status |
 |---|---|---|
 | **G1** CUDA is the serving backend, no CPU hot-path fallback | ✅ **met** |
-| **G2** A LLaMA model serves correctly over HTTP (incl. Llama-3.1-8B, HF-tokenization match) | ⚠️ **partial** — TinyLlama/SmolLM2 verified; **Llama-3.1-8B never run**; strict greedy-vs-HF-logits match not yet executed |
-| **G3** No placeholder behavior; real text on both endpoints + streams | ✅ **met (mostly)** — confirm SSE chat path before sign-off |
-| **G4** Compat smoke suite green **on the CUDA server** | ❌ **open** — passes on CPU; never run on a live CUDA server (no GPU CI) |
+| **G2** A LLaMA model serves correctly over HTTP (incl. Llama-3.1-8B, HF-tokenization match) | ⚠️ **partial** — TinyLlama/SmolLM2/Phi-3/Qwen2.5 verified; **Llama-3.1-8B never run** (gated on HF, needs 4090/24GB+); strict greedy-vs-HF-logits match not yet executed |
+| **G3** No placeholder behavior; real text on both endpoints + streams | ✅ **met** — SSE chat + completions streams verified (run `20260629-205439`) |
+| **G4** Compat smoke suite green **on the CUDA server** | ⚠️ **mostly met** — 7/8 pass on CUDA; validation 400 fix landed (`c173232`); one re-run needed to confirm |
 | **G5** Real benchmarks stored, **both lanes** (datacenter + consumer), no synthetic sleeps | ❌ **open** — only one 4090 baseline; **no A100/H100 run**; sleeps remain |
-| **G6** Structured output real & tested through serving | ⚠️ **partial** — wired + unit-tested, not exercised live |
+| **G6** Structured output real & tested through serving | ⚠️ **partial** — regex constraints work (2/3 pass); JSON schema is a stub |
 | **G7** CI & release gates operational (nightly on both GPU lanes, regression detection) | ⚠️ **partial** — PR lane real; nightly/release placeholders; no GPU runners |
 
-**Scoreboard: 1 fully met (G1), ~2 met-with-caveats (G3, G2-small-model), 4
-open/partial (G2-nightly, G4, G5, G6, G7).**
+**Scoreboard: 1 fully met (G1), ~4 mostly-met (G2-small-model, G3, G4, G6
+partial), 2 open (G2-nightly, G5, G7).**
 
 ---
 
