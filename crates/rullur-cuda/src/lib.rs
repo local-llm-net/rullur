@@ -2423,6 +2423,30 @@ impl CudaBackend {
         let cache = self.get_rope_cache(theta, max_seq_len, head_dim, DataType::F32)?;
         let scale = 1.0f32 / (head_dim as f32).sqrt();
 
+        // If the KV cache is active (serving path), fall back to the separate
+        // RoPE + FlashAttention path. The fused kernel doesn't manage the KV
+        // cache (append/decode/layer counter), so it can't be used in the
+        // serving path as-is. The fused kernel is a prefill-only optimization
+        // for the no-cache path. This keeps RULLUR_FUSED_ATTN correct in serving
+        // (the ops are split back to RoPE + FlashAttention) while the fused
+        // kernel is used for standalone forward passes.
+        if self.has_kv_cache() {
+            // Fall back: run RoPE (on Q and K separately) then FlashAttention.
+            // Reuse the existing dispatch infrastructure.
+            drop(cache);
+            return self.fused_attn_fallback_to_separate(
+                op,
+                buffers,
+                theta,
+                max_seq_len,
+                num_q_heads,
+                num_kv_heads,
+                head_dim,
+                seq_len,
+                causal,
+            );
+        }
+
         let q_ptr = self.buffer_ptr(q_buffer)? as *const f32;
         let k_ptr = self.buffer_ptr(k_buffer)? as *const f32;
         let v_ptr = self.buffer_ptr(v_buffer)? as *const f32;
@@ -2453,6 +2477,92 @@ impl CudaBackend {
         }
 
         check_cuda_error().map_err(cuda_to_rullur_error)
+    }
+
+    /// Fallback for FusedRopeFlashAttention when KV cache is active: run the
+    /// separate RoPE + FlashAttention path (which handles KV cache correctly).
+    /// Runs the RoPE kernel directly on the Q/K input buffers, then delegates
+    /// to execute_flash_attention_native (which manages the KV cache).
+    #[allow(clippy::too_many_arguments)]
+    fn fused_attn_fallback_to_separate(
+        &self,
+        op: &MicroOp,
+        buffers: &BufferMap,
+        theta: f32,
+        max_seq_len: usize,
+        num_q_heads: usize,
+        num_kv_heads: usize,
+        head_dim: usize,
+        seq_len: usize,
+        causal: bool,
+    ) -> RullurResult<()> {
+        // Run RoPE directly on the Q and K input buffers (in-place is not
+        // possible — the kernel needs separate in/out ptrs). Allocate temp
+        // buffers, run RoPE into them, then swap them into the op's inputs
+        // for the FlashAttention call.
+        let q_buffer = buffers[&op.inputs[0]];
+        let k_buffer = buffers[&op.inputs[1]];
+        let v_buffer = buffers[&op.inputs[2]];
+        let out_buffer = buffers[&op.outputs[0]];
+
+        let q_shape = self.buffer_shape(q_buffer)?;
+        let k_shape = self.buffer_shape(k_buffer)?;
+
+        let cache = self.get_rope_cache(theta, max_seq_len, head_dim, DataType::F32)?;
+        let (q_batch, q_seq, q_hidden) = tensor_batch_seq_hidden(&q_shape)?;
+        let (k_batch, k_seq, k_hidden) = tensor_batch_seq_hidden(&k_shape)?;
+
+        // Allocate temp buffers for RoPE'd Q and K
+        let q_rope_buf = self.allocate_buffer(&TensorShape::new(
+            vec![q_batch, q_seq, q_hidden], DataType::F32,
+        ))?;
+        let k_rope_buf = self.allocate_buffer(&TensorShape::new(
+            vec![k_batch, k_seq, k_hidden], DataType::F32,
+        ))?;
+
+        let q_in_ptr = self.buffer_ptr(q_buffer)? as *const f32;
+        let k_in_ptr = self.buffer_ptr(k_buffer)? as *const f32;
+        let q_rope_ptr = self.buffer_ptr(q_rope_buf)? as *mut f32;
+        let k_rope_ptr = self.buffer_ptr(k_rope_buf)? as *mut f32;
+        let cos_ptr = cache.cos_ptr();
+        let sin_ptr = cache.sin_ptr();
+
+        unsafe {
+            ffi::launch_rope_fp32(
+                q_in_ptr, q_rope_ptr, cos_ptr, sin_ptr,
+                q_batch as i32, q_seq as i32,
+                num_q_heads as i32, head_dim as i32, head_dim as i32,
+                self.stream,
+            );
+            ffi::launch_rope_fp32(
+                k_in_ptr, k_rope_ptr, cos_ptr, sin_ptr,
+                k_batch as i32, k_seq as i32,
+                num_kv_heads as i32, head_dim as i32, head_dim as i32,
+                self.stream,
+            );
+        }
+
+        // Build a BufferMap that maps the op's original input tensor IDs
+        // to the RoPE'd buffers, so execute_flash_attention_native reads
+        // the rotated Q/K. We use the original op's input[0] and input[1]
+        // tensor IDs as keys, mapping them to the temp RoPE buffers.
+        let mut fa_buffers = buffers.clone();
+        fa_buffers.insert(op.inputs[0], q_rope_buf);
+        fa_buffers.insert(op.inputs[1], k_rope_buf);
+
+        // Call FlashAttention with the RoPE'd Q/K and original V.
+        // The op's inputs are [q_in, k_in, v_in] — the FlashAttention dispatch
+        // reads buffers[&op.inputs[0]], [1], [2], which now point to the RoPE'd
+        // Q/K and the original V.
+        self.execute_flash_attention_native(
+            op, &fa_buffers,
+            num_q_heads, head_dim, seq_len, causal, num_kv_heads,
+        )?;
+
+        self.free_buffer(q_rope_buf)?;
+        self.free_buffer(k_rope_buf)?;
+
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
