@@ -284,6 +284,7 @@ pub enum MicroOpType {
         head_dim: usize,
         seq_len: usize,
         causal: bool,
+        start_pos: usize,
     },
 
     /// Dynamic NTK-aware RoPE scaling (InternLM style)

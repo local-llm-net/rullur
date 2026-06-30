@@ -770,6 +770,7 @@ impl CudaBackend {
                 head_dim,
                 seq_len,
                 causal,
+                start_pos,
             } => self
                 .execute_fused_rope_flash_attention_native(
                     op,
@@ -781,6 +782,7 @@ impl CudaBackend {
                     head_dim,
                     seq_len,
                     causal,
+                    start_pos,
                 )
                 .map(|_| true),
             MicroOpType::EmbeddingLookup {
@@ -2358,6 +2360,7 @@ impl CudaBackend {
         head_dim: usize,
         seq_len: usize,
         causal: bool,
+        start_pos: usize,
     ) -> RullurResult<()> {
         let q_buffer = buffers[&op.inputs[0]];
         let k_buffer = buffers[&op.inputs[1]];
@@ -2444,6 +2447,7 @@ impl CudaBackend {
                 head_dim,
                 seq_len,
                 causal,
+                start_pos,
             );
         }
 
@@ -2481,8 +2485,8 @@ impl CudaBackend {
 
     /// Fallback for FusedRopeFlashAttention when KV cache is active: run the
     /// separate RoPE + FlashAttention path (which handles KV cache correctly).
-    /// Runs the RoPE kernel directly on the Q/K input buffers, then delegates
-    /// to execute_flash_attention_native (which manages the KV cache).
+    /// Allocates temp buffers for RoPE'd Q/K, runs RoPE with the correct
+    /// start_pos offset, then delegates to execute_flash_attention_native.
     #[allow(clippy::too_many_arguments)]
     fn fused_attn_fallback_to_separate(
         &self,
@@ -2495,24 +2499,20 @@ impl CudaBackend {
         head_dim: usize,
         seq_len: usize,
         causal: bool,
+        start_pos: usize,
     ) -> RullurResult<()> {
-        // Run RoPE directly on the Q and K input buffers (in-place is not
-        // possible — the kernel needs separate in/out ptrs). Allocate temp
-        // buffers, run RoPE into them, then swap them into the op's inputs
-        // for the FlashAttention call.
         let q_buffer = buffers[&op.inputs[0]];
         let k_buffer = buffers[&op.inputs[1]];
-        let v_buffer = buffers[&op.inputs[2]];
-        let out_buffer = buffers[&op.outputs[0]];
 
         let q_shape = self.buffer_shape(q_buffer)?;
         let k_shape = self.buffer_shape(k_buffer)?;
-
         let cache = self.get_rope_cache(theta, max_seq_len, head_dim, DataType::F32)?;
         let (q_batch, q_seq, q_hidden) = tensor_batch_seq_hidden(&q_shape)?;
         let (k_batch, k_seq, k_hidden) = tensor_batch_seq_hidden(&k_shape)?;
 
-        // Allocate temp buffers for RoPE'd Q and K
+        // Allocate temp buffers for RoPE'd Q and K (can't do in-place — decode
+        // needs the original un-RoPE'd Q/K for the next step's RoPE with a
+        // different position).
         let q_rope_buf = self.allocate_buffer(&TensorShape::new(
             vec![q_batch, q_seq, q_hidden], DataType::F32,
         ))?;
@@ -2524,8 +2524,24 @@ impl CudaBackend {
         let k_in_ptr = self.buffer_ptr(k_buffer)? as *const f32;
         let q_rope_ptr = self.buffer_ptr(q_rope_buf)? as *mut f32;
         let k_rope_ptr = self.buffer_ptr(k_rope_buf)? as *mut f32;
-        let cos_ptr = cache.cos_ptr();
-        let sin_ptr = cache.sin_ptr();
+
+        // Offset the cos/sin cache by start_pos (same as execute_rope_native).
+        // For decode (q_seq == 1), use the per-request decode start positions
+        // if available (set by set_decode_batch_state). For prefill, start_pos=0.
+        let effective_start_pos = if q_seq == 1 {
+            // Decode: read the staged start position for this request.
+            let staged = self.decode_start_positions.read().clone();
+            if !staged.is_empty() {
+                staged[0] // batch=1 for now
+            } else {
+                start_pos
+            }
+        } else {
+            start_pos
+        };
+        let cache_offset = effective_start_pos * (head_dim / 2);
+        let cos_ptr = unsafe { cache.cos_ptr().add(cache_offset) };
+        let sin_ptr = unsafe { cache.sin_ptr().add(cache_offset) };
 
         unsafe {
             ffi::launch_rope_fp32(
@@ -2542,18 +2558,15 @@ impl CudaBackend {
             );
         }
 
-        // Build a BufferMap that maps the op's original input tensor IDs
-        // to the RoPE'd buffers, so execute_flash_attention_native reads
-        // the rotated Q/K. We use the original op's input[0] and input[1]
-        // tensor IDs as keys, mapping them to the temp RoPE buffers.
+        // Synchronize so RoPE writes complete before FlashAttention reads.
+        self.synchronize()?;
+
+        // Build a BufferMap with the RoPE'd Q/K swapped in.
         let mut fa_buffers = buffers.clone();
         fa_buffers.insert(op.inputs[0], q_rope_buf);
         fa_buffers.insert(op.inputs[1], k_rope_buf);
 
         // Call FlashAttention with the RoPE'd Q/K and original V.
-        // The op's inputs are [q_in, k_in, v_in] — the FlashAttention dispatch
-        // reads buffers[&op.inputs[0]], [1], [2], which now point to the RoPE'd
-        // Q/K and the original V.
         self.execute_flash_attention_native(
             op, &fa_buffers,
             num_q_heads, head_dim, seq_len, causal, num_kv_heads,

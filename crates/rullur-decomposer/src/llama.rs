@@ -112,6 +112,7 @@ impl LlamaDecomposer {
                     head_dim,
                     seq_len,
                     causal: true,
+                    start_pos: 0,
                 },
                 vec![q_proj, k_proj, v_proj],
                 vec![attn_output],

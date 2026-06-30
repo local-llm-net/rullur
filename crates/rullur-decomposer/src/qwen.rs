@@ -166,6 +166,7 @@ impl QwenDecomposer {
                     head_dim,
                     seq_len,
                     causal: true,
+                    start_pos: 0,
                 },
                 vec![q_in, k_in, v_in],
                 vec![attn_output],
