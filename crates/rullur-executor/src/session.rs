@@ -342,6 +342,9 @@ impl InferenceSession {
                 MicroOpType::PagedAttentionV2 { seq_len, .. } => {
                     snapshot.attention_seq_len_values.push(*seq_len);
                 }
+                MicroOpType::FusedRopeFlashAttention { seq_len, .. } => {
+                    snapshot.attention_seq_len_values.push(*seq_len);
+                }
                 _ => {}
             }
         }
@@ -450,6 +453,16 @@ impl InferenceSession {
                         }
                         attn_idx += 1;
                     }
+                    MicroOpType::FusedRopeFlashAttention {
+                        seq_len: ref mut sl,
+                        ..
+                    } => {
+                        let original = snapshot.attention_seq_len_values[attn_idx];
+                        if original == 1 {
+                            *sl = seq_len;
+                        }
+                        attn_idx += 1;
+                    }
                     _ => {}
                 }
             }
@@ -500,6 +513,9 @@ impl InferenceSession {
                     MicroOpType::PagedAttentionV2 { seq_len, .. } => {
                         attention_seq_len_values.push(seq_len);
                     }
+                    MicroOpType::FusedRopeFlashAttention { seq_len, .. } => {
+                        attention_seq_len_values.push(seq_len);
+                    }
                     _ => {}
                 }
             }
@@ -528,6 +544,9 @@ impl InferenceSession {
                     snapshot.attention_seq_len_values.push(seq_len);
                 }
                 MicroOpType::PagedAttentionV2 { seq_len, .. } => {
+                    snapshot.attention_seq_len_values.push(seq_len);
+                }
+                MicroOpType::FusedRopeFlashAttention { seq_len, .. } => {
                     snapshot.attention_seq_len_values.push(seq_len);
                 }
                 _ => {}
@@ -657,6 +676,13 @@ impl InferenceSession {
                         attn_idx += 1;
                     }
                     MicroOpType::PagedAttentionV2 {
+                        seq_len: ref mut sl,
+                        ..
+                    } => {
+                        *sl = snapshot.attention_seq_len_values[attn_idx];
+                        attn_idx += 1;
+                    }
+                    MicroOpType::FusedRopeFlashAttention {
                         seq_len: ref mut sl,
                         ..
                     } => {
