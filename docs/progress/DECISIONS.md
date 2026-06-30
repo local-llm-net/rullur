@@ -1984,3 +1984,34 @@ binary `217aa41`.
    "regex-constrained generation supported; JSON schema is future work."
 4. **Qwen2.5-3B cell was stuck** (model download didn't complete in 40 min).
    The 3B model is ~6GB — the cell was on a slow-egress host. Skipped for now.
+
+## D041 — 2026-06-30 — G4 MET (8/8 compat on CUDA); G6 partial (regex ok, JSON schema guidance is future work); FusedRopeFlashAttention wired
+
+**Context.** Re-verify of compat smoke + structured output on binary `c917428`
+(includes validation 400 fix, JSON schema validation, FusedRopeFlashAttention).
+
+**Measurement (run `20260630-052324-cell`, 4090, ~$0.10).**
+- **Compat smoke: 8/8 PASS** — the validation 400 fix (`c173232`) works. Missing
+  `prompt` returns 400 BadRequest. **G4 is MET.**
+- **Structured output: 2/3 PASS** — regex constraints work (phone-number format,
+  digits-only). JSON schema validation (`4d1c936`) validates completed JSON
+  against the schema's required+types, but per-token masking doesn't guide
+  generation toward JSON structure. The model generates digits instead of JSON.
+  Proper JSON-schema constrained generation requires schema→grammar compilation
+  (future work). **G6 is PARTIAL.**
+- **Raw-greedy: 6/6 coherent** — Qwen still correct on `c917428`.
+
+**Decision.**
+1. **G4 is MET** — 8/8 compat smoke passes on CUDA. The validation fix closes
+   the last compat gap.
+2. **G6 is PARTIAL for v1** — regex works, JSON schema validation works (blocks
+   invalid completed output), but JSON-schema-guided generation is future work.
+   Document as: "regex-constrained generation supported; JSON schema validation
+   supported; JSON-schema-guided token masking is future work."
+3. **FusedRopeFlashAttention (`c917428`) is wired** — env-gated
+   `RULLUR_FUSED_ATTN=1`, default off. The kernel, micro-op, CUDA dispatch, and
+   decomposer wiring are all in place. Needs GPU verification (raw-greedy probe
+   with `RULLUR_FUSED_ATTN=1` — gate: 6/6 coherent, byte-identical or FP-noise
+   vs the unfused path).
+4. The FusedRopeFlashAttention perf measurement (decode TPOT with vs without
+   fusion) is a follow-on cell — this run didn't set the flag.
