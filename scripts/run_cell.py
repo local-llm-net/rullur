@@ -160,6 +160,7 @@ def create_instance(offer: dict, label: str, onstart_b64: str,
                     gpu_max_batch: int = 0,
                     enable_fused_qkv: bool = False,
                     enable_fused_mlp: bool = False,
+                    enable_fused_attn: bool = False,
                     enable_paged_kv: bool = False,
                     enable_paged_debug: bool = False,
                     enable_profile_decode: bool = False,
@@ -203,6 +204,12 @@ def create_instance(offer: dict, label: str, onstart_b64: str,
     # kernel-startup fixed cost is not). Measure via kernel_us.
     if enable_fused_mlp:
         env["RULLUR_FUSED_MLP"] = "1"
+    # Deep kernel fusion (D041): fuse RoPE + FlashAttention into one kernel pass.
+    # Eliminates 2 RoPE launches + 1 attention launch → 1 fused launch per layer.
+    # Default off — the verified separate RoPE + FlashAttention path stays
+    # byte-identical (or FP-noise, like the QKV fusion).
+    if enable_fused_attn:
+        env["RULLUR_FUSED_ATTN"] = "1"
     # Paged-KV experiment (#24): route CUDA attention through the 4D paged KV
     # cache + PagedAttentionV2 + block tables + scatter kernel. Default off —
     # the verified FlashAttention over the flat CudaKVCache path stays
@@ -332,6 +339,7 @@ def build_onstart(*, run_id: str, cell_id: str, hf_name: str, gpu_tier: str,
                   gpu_max_batch: int = 0,
                   enable_fused_qkv: bool = False,
                   enable_fused_mlp: bool = False,
+                  enable_fused_attn: bool = False,
                   enable_paged_kv: bool = False,
                   enable_paged_debug: bool = False,
                   enable_profile_decode: bool = False,
@@ -357,6 +365,13 @@ def build_onstart(*, run_id: str, cell_id: str, hf_name: str, gpu_tier: str,
         'RULLUR_FUSED_MLP="1"'
         if enable_fused_mlp
         else 'RULLUR_FUSED_MLP=""'
+    )
+    # Deep kernel fusion (D041): same empty-when-off pattern. Read at graph-build
+    # time in the decomposer. Default off keeps the separate RoPE+FlashAttention path.
+    fused_attn_env = (
+        'RULLUR_FUSED_ATTN="1"'
+        if enable_fused_attn
+        else 'RULLUR_FUSED_ATTN=""'
     )
     # Paged-KV (#24): same empty-when-off pattern so the export line is a
     # harmless no-op; `RULLUR_PAGED_KV="1"` when on. Read at graph-build time in
@@ -580,6 +595,9 @@ export {fused_qkv_env}
 # Fused MLP (gate_up_proj, D019): default off (empty) keeps the verified 2-GEMM
 # path; on wires FusedGateUpProj + split_gate_up. Separate from QKV.
 export {fused_mlp_env}
+# Deep kernel fusion (D041): default off (empty) keeps the verified separate
+# RoPE+FlashAttention path; on fuses RoPE+FlashAttention into one kernel.
+export {fused_attn_env}
 # Paged-KV experiment (#24): default off (empty) keeps the verified
 # FlashAttention path; on routes attention through the 4D paged KV cache.
 export {paged_kv_env}
@@ -647,6 +665,10 @@ def main() -> int:
                     help="Set RULLUR_FUSED_MLP=1 — wire FusedGateUpProj + split_gate_up into the "
                          "live LLaMA path (1 GEMM + 1 split vs 2 gate/up GEMMs). Separate flag "
                          "from --enable-fused-qkv; all 4 QKV×MLP combos valid. Default off.")
+    ap.add_argument("--enable-fused-attn", action="store_true",
+                    help="Set RULLUR_FUSED_ATTN=1 — fuse RoPE + FlashAttention into one kernel "
+                         "pass (D041). Eliminates 2 RoPE launches + 1 attn launch per layer. "
+                         "Default off; on is correct (rotate_half, GQA-aware) but not byte-identical.")
     ap.add_argument("--enable-paged-kv", action="store_true",
                     help="Set RULLUR_PAGED_KV=1 — route CUDA attention through the 4D paged "
                          "KV cache + PagedAttentionV2 + block tables (#24). Default off.")
@@ -688,6 +710,7 @@ def main() -> int:
         gpu_max_batch=args.gpu_max_batch,
         enable_fused_qkv=args.enable_fused_qkv,
         enable_fused_mlp=args.enable_fused_mlp,
+        enable_fused_attn=args.enable_fused_attn,
         enable_paged_kv=args.enable_paged_kv,
         enable_paged_debug=args.paged_debug,
         enable_profile_decode=args.profile_decode,
@@ -716,6 +739,7 @@ def main() -> int:
                           gpu_max_batch=args.gpu_max_batch,
                           enable_fused_qkv=args.enable_fused_qkv,
                           enable_fused_mlp=args.enable_fused_mlp,
+                          enable_fused_attn=args.enable_fused_attn,
                           enable_paged_kv=args.enable_paged_kv,
                           enable_paged_debug=args.paged_debug,
                           enable_profile_decode=args.profile_decode,
