@@ -158,12 +158,12 @@ tested live) and E6 (no GPU CI) are the genuinely incomplete ones.**
 | **G1** CUDA is the serving backend, no CPU hot-path fallback | ✅ **met** |
 | **G2** A LLaMA model serves correctly over HTTP (incl. Llama-3.1-8B, HF-tokenization match) | ⚠️ **partial** — TinyLlama/SmolLM2/Phi-3/Qwen2.5 verified; **Llama-3.1-8B never run** (gated on HF, needs 4090/24GB+); strict greedy-vs-HF-logits match not yet executed |
 | **G3** No placeholder behavior; real text on both endpoints + streams | ✅ **met** — SSE chat + completions streams verified (run `20260629-205439`) |
-| **G4** Compat smoke suite green **on the CUDA server** | ⚠️ **mostly met** — 7/8 pass on CUDA; validation 400 fix landed (`c173232`); one re-run needed to confirm |
-| **G5** Real benchmarks stored, **both lanes** (datacenter + consumer), no synthetic sleeps | ❌ **open** — only one 4090 baseline; **no A100/H100 run**; sleeps remain |
-| **G6** Structured output real & tested through serving | ⚠️ **partial** — regex constraints work (2/3 pass); JSON schema is a stub |
+| **G4** Compat smoke suite green **on the CUDA server** | ✅ **met** — 8/8 pass on CUDA (run `20260630-052324`, validation 400 fix `c173232`) |
+| **G5** Real benchmarks stored, **both lanes** (datacenter + consumer), no synthetic sleeps | ❌ **open** — only one 4090 baseline; **no A100/H100 run**; sleeps remain (deprecated, default-off) |
+| **G6** Structured output real & tested through serving | ⚠️ **partial** — regex constraints work (2/3 pass); JSON schema validation works but generation guidance is future work |
 | **G7** CI & release gates operational (nightly on both GPU lanes, regression detection) | ⚠️ **partial** — PR lane real; nightly/release placeholders; no GPU runners |
 
-**Scoreboard: 1 fully met (G1), ~4 mostly-met (G2-small-model, G3, G4, G6
+**Scoreboard: 2 fully met (G1, G4), ~3 mostly-met (G2-small-model, G3, G6
 partial), 2 open (G2-nightly, G5, G7).**
 
 ---
