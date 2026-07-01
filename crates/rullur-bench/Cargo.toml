@@ -42,15 +42,21 @@ ndarray = { workspace = true }
 reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"], optional = true }
 tokio = { workspace = true, optional = true }
 futures = { version = "0.3", optional = true }
+chrono = { version = "0.4", optional = true }
 
 [features]
 default = []
 # Enable real HTTP-based serving benchmarks (requires a running server)
-serving = ["dep:reqwest", "dep:tokio", "dep:futures"]
+serving = ["dep:reqwest", "dep:tokio", "dep:futures", "dep:chrono"]
 # Enable the deprecated synthetic sleep-based SingleModelBench (default off —
 # the synthetic paths use sleep() to mock timing and are NOT suitable for
 # production claims. Enable only for backward-compat smoke tests.)
 synthetic = []
+
+[[bin]]
+name = "serving-benchmark"
+path = "src/bin/serving_benchmark.rs"
+required-features = ["serving"]
 
 [dev-dependencies]
 tempfile = "3.10"

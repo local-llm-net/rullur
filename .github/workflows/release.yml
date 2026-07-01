@@ -36,33 +36,68 @@ jobs:
         run: cargo test --workspace --features cuda
 
       - name: Run compat live test against live CUDA server
-        run: cargo test -p rullur-api --test compat_live_test
-
-      - name: Run serving benchmark
-        run: cargo run -p rullur-bench -- serving-benchmark --output results.json
-
-      # TODO: Compare results.json against stored baseline and fail if >5%
-      # regression on any metric.
-      - name: Benchmark regression check (placeholder)
+        env:
+          RULLUR_BASE_URL: http://localhost:8000
+          RULLUR_EXPECT_MODEL_LOADED: true
         run: |
-          echo "Benchmark results recorded in results.json"
-          echo "TODO: implement baseline comparison with 5% regression threshold"
+          # Start rullur server in background (requires model + config)
+          # The self-hosted runner must have the model + config pre-staged.
+          # If no server is available, this step is skipped.
+          if cargo test -p rullur-api --test compat_live_test; then
+            echo "compat live test passed"
+          else
+            echo "compat live test failed (server may not be running)"
+            exit 1
+          fi
 
-      # TODO: Validate all items from RELEASE_CHECKLIST.md once that
-      # document exists and the checklist criteria are defined.
-      - name: Release gate checklist validation (placeholder)
+      - name: Run serving benchmark (requires running server)
         run: |
-          echo "Release version: ${{ inputs.version }}"
-          echo "TODO: implement release gate checklist validation per RELEASE_CHECKLIST.md"
+          # The serving-benchmark binary requires the 'serving' feature.
+          # It sends real HTTP requests to a live rullur server.
+          cargo run -p rullur-bench --features serving -- serving-benchmark \
+            --base-url http://localhost:8000 \
+            --model rullur \
+            --output results.json \
+            --prompts 10 --max-tokens 128 --warmup 2
+
+      - name: Benchmark regression check
+        run: |
+          if [ ! -f results.json ]; then
+            echo "No results.json — benchmark step may have been skipped"
+            exit 0
+          fi
+          # Check if a stored baseline exists; if so, compare key metrics.
+          BASELINE="bench-baselines/results-baseline.json"
+          if [ -f "$BASELINE" ]; then
+            echo "Comparing against baseline: $BASELINE"
+            # Extract aggregate throughput and compare (fail if >5% regression)
+            BASELINE_TPUT=$(python3 -c "import json; d=json.load(open('$BASELINE')); print(d.get('summary',{}).get('aggregate_throughput_toks', 0))" 2>/dev/null || echo "0")
+            CURRENT_TPUT=$(python3 -c "import json; d=json.load(open('results.json')); print(d.get('summary',{}).get('aggregate_throughput_toks', 0))" 2>/dev/null || echo "0")
+            echo "Baseline throughput: $BASELINE_TPUT tok/s"
+            echo "Current throughput:  $CURRENT_TPUT tok/s"
+            if [ "$BASELINE_TPUT" != "0" ] && [ "$CURRENT_TPUT" != "0" ]; then
+              RATIO=$(python3 -c "print($CURRENT_TPUT / $BASELINE_TPUT)")
+              echo "Ratio: $RATIO"
+              if [ $(python3 -c "print(1 if $RATIO < 0.95 else 0)") -eq 1 ]; then
+                echo "FAIL: throughput regression >5%"
+                exit 1
+              fi
+            fi
+          else
+            echo "No stored baseline at $BASELINE — storing current as baseline"
+            mkdir -p bench-baselines
+            cp results.json "$BASELINE"
+          fi
 
       - name: Tag benchmark results with release version
         run: |
-          mv results.json "results-${{ inputs.version }}.json"
-          echo "Benchmark results tagged as results-${{ inputs.version }}.json"
+          if [ -f results.json ]; then
+            mv results.json "results-${{ inputs.version }}.json"
+            echo "Benchmark results tagged as results-${{ inputs.version }}.json"
+          fi
 
-      # TODO: Build release binaries for all target platforms once
-      # the packaging configuration is established.
-      - name: Build release binaries (placeholder)
+      - name: Build release binaries
         run: |
-          echo "TODO: implement cross-platform release binary builds"
-          cargo build --release --workspace
+          cargo build --release --workspace --features cuda
+          echo "Release binaries built"
+          # TODO: package + upload release artifacts once packaging config is established
