@@ -2,10 +2,15 @@
 
 ## Status
 
-**Open.** The fused kernel is mathematically correct but the serving engine's
-step loop panics on the first request. The `RULLUR_FUSED_ATTN` flag stays
-env-gated OFF (default). The default path (separate RoPE + FlashAttention) is
-the verified v1 serving path.
+**CLOSED by `8dd87e4` (infer_num_layers fix), verified GPU run
+`20260701-052846-cell`.** The root cause was `infer_num_layers` not
+recognizing `FusedRopeFlashAttention` → KV cache created with 32 layers
+instead of 24 → NaN logits → argmax panic. Fix: add `FusedRopeFlashAttention`
+to `infer_num_layers`/`infer_num_heads`/`infer_num_kv_heads`/`infer_head_dim`.
+
+The fused path now serves correctly (6/6 raw-greedy coherent, 8/8 compat
+smoke pass). Output is FP-noise (not byte-identical to the unfused path)
+due to temp buffer RoPE — same pattern as FusedQKV (D018).
 
 ## Root cause
 
