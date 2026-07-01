@@ -90,13 +90,24 @@ impl BenchmarkRunner {
         let mut all_results = Vec::new();
 
         if self.config.enable_synthetic_simulated {
-            eprintln!(
-                "WARNING: synthetic `sleep`-based bench suite enabled — results are FABRICATED \
-                 and must not be used as production evidence. Use RealBenchmarkRunner (serving \
-                 feature) for measured numbers."
-            );
-            let simulated_results = self.suite.run_all(self.config.benchmark_config.clone());
-            all_results.extend(simulated_results);
+            #[cfg(feature = "synthetic")]
+            {
+                eprintln!(
+                    "WARNING: synthetic `sleep`-based bench suite enabled — results are FABRICATED \
+                     and must not be used as production evidence. Use RealBenchmarkRunner (serving \
+                     feature) for measured numbers."
+                );
+                let simulated_results = self.suite.run_all(self.config.benchmark_config.clone());
+                all_results.extend(simulated_results);
+            }
+            #[cfg(not(feature = "synthetic"))]
+            {
+                eprintln!(
+                    "WARNING: enable_synthetic_simulated is set but the `synthetic` feature is not \
+                     enabled — synthetic benchmarks will be skipped. Build with --features synthetic \
+                     to enable them."
+                );
+            }
         }
 
         // Run real workload benchmarks

@@ -47,6 +47,10 @@ futures = { version = "0.3", optional = true }
 default = []
 # Enable real HTTP-based serving benchmarks (requires a running server)
 serving = ["dep:reqwest", "dep:tokio", "dep:futures"]
+# Enable the deprecated synthetic sleep-based SingleModelBench (default off —
+# the synthetic paths use sleep() to mock timing and are NOT suitable for
+# production claims. Enable only for backward-compat smoke tests.)
+synthetic = []
 
 [dev-dependencies]
 tempfile = "3.10"
@@ -54,10 +58,12 @@ tempfile = "3.10"
 [[bench]]
 name = "single_model"
 harness = false
+required-features = ["synthetic"]
 
 [[bench]]
 name = "multi_model"
 harness = false
+required-features = ["synthetic"]
 
 [[bench]]
 name = "fusion_benchmarks"

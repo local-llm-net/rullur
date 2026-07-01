@@ -160,16 +160,20 @@ impl BenchmarkComparison {
 
 /// Comprehensive benchmark suite
 pub struct BenchmarkSuite {
+    #[cfg(feature = "synthetic")]
     #[allow(deprecated)]
     pub single_model: single_model::SingleModelBench,
+    #[cfg(feature = "synthetic")]
     pub multi_model: multi_model::MultiModelBench,
 }
 
 impl BenchmarkSuite {
     pub fn new() -> Self {
         Self {
+            #[cfg(feature = "synthetic")]
             #[allow(deprecated)]
             single_model: single_model::SingleModelBench::new(),
+            #[cfg(feature = "synthetic")]
             multi_model: multi_model::MultiModelBench::new(),
         }
     }
@@ -178,13 +182,20 @@ impl BenchmarkSuite {
     pub fn run_all(&self, config: BenchmarkConfig) -> Vec<BenchmarkResult> {
         let mut results = Vec::new();
 
-        // Single-model benchmarks
-        println!("Running single-model benchmarks...");
-        results.extend(self.single_model.run_all(&config));
+        // Single-model benchmarks (only if synthetic feature is enabled)
+        #[cfg(feature = "synthetic")]
+        {
+            println!("Running single-model benchmarks...");
+            #[allow(deprecated)]
+            results.extend(self.single_model.run_all(&config));
+        }
 
-        // Multi-model benchmarks
-        println!("Running multi-model benchmarks...");
-        results.extend(self.multi_model.run_all(&config));
+        // Multi-model benchmarks (only if synthetic feature is enabled)
+        #[cfg(feature = "synthetic")]
+        {
+            println!("Running multi-model benchmarks...");
+            results.extend(self.multi_model.run_all(&config));
+        }
 
         results
     }

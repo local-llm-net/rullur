@@ -22,10 +22,12 @@ use std::time::Instant;
 ///
 /// **Deprecated for production claims.** The iteration helpers use `sleep`
 /// to simulate prefill/decode timing and mock memory usage. This struct is
-/// retained for backward compatibility and smoke testing, but its results are
-/// NOT suitable for production benchmark claims.
+/// gated behind the `synthetic` Cargo feature (default off) — enable with
+/// `--features synthetic` for backward-compat smoke tests only.
 ///
-/// For real measurements against a live server, use [`RealBenchmarkRunner`].
+/// For real measurements against a live server, use [`RealBenchmarkRunner`]
+/// with the `serving` feature.
+#[cfg(feature = "synthetic")]
 #[deprecated(
     since = "0.2.0",
     note = "Use RealBenchmarkRunner with the `serving` feature for production benchmarks"
@@ -34,6 +36,7 @@ pub struct SingleModelBench {
     // Configuration for various model sizes
 }
 
+#[cfg(feature = "synthetic")]
 #[allow(deprecated)]
 impl SingleModelBench {
     pub fn new() -> Self {
@@ -271,6 +274,7 @@ impl SingleModelBench {
     }
 }
 
+#[cfg(feature = "synthetic")]
 #[allow(deprecated)]
 impl Default for SingleModelBench {
     fn default() -> Self {
@@ -388,6 +392,7 @@ impl RealBenchmarkRunner {
 }
 
 #[cfg(test)]
+#[cfg(all(test, feature = "synthetic"))]
 mod tests {
     use super::*;
 

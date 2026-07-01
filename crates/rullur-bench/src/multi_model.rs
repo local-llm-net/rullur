@@ -14,11 +14,15 @@ use crate::{BenchmarkConfig, BenchmarkResult};
 use rullur_core::RullurError;
 use std::time::Instant;
 
-/// Multi-model benchmark suite
+/// Multi-model benchmark suite (legacy, synthetic).
+///
+/// Uses `sleep` to simulate timing — gated behind the `synthetic` feature.
+#[cfg(feature = "synthetic")]
 pub struct MultiModelBench {
     // Configuration for multi-model scenarios
 }
 
+#[cfg(feature = "synthetic")]
 impl MultiModelBench {
     pub fn new() -> Self {
         Self {}
@@ -225,6 +229,7 @@ impl MultiModelBench {
     }
 }
 
+#[cfg(feature = "synthetic")]
 impl Default for MultiModelBench {
     fn default() -> Self {
         Self::new()
@@ -232,6 +237,7 @@ impl Default for MultiModelBench {
 }
 
 #[cfg(test)]
+#[cfg(all(test, feature = "synthetic"))]
 mod tests {
     use super::*;
 
