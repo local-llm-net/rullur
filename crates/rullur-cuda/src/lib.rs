@@ -2561,6 +2561,8 @@ impl CudaBackend {
         // Synchronize so RoPE writes complete before FlashAttention reads.
         self.synchronize()?;
 
+        eprintln!("D042 fused_attn_fallback: q_seq={} k_seq={} start_pos={} effective_start_pos={} head_dim={} num_q={} num_kv={} q_rope_buf={:?} k_rope_buf={:?}", q_seq, k_seq, start_pos, effective_start_pos, head_dim, num_q_heads, num_kv_heads, q_rope_buf, k_rope_buf);
+
         // Build a BufferMap with the RoPE'd Q/K swapped in.
         let mut fa_buffers = buffers.clone();
         fa_buffers.insert(op.inputs[0], q_rope_buf);
