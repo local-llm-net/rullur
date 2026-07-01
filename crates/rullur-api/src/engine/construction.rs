@@ -501,6 +501,7 @@ impl InferenceEngine {
                     rullur_micro_ops::MicroOpType::FlashAttention { .. }
                         | rullur_micro_ops::MicroOpType::Attention { .. }
                         | rullur_micro_ops::MicroOpType::PagedAttentionV2 { .. }
+                        | rullur_micro_ops::MicroOpType::FusedRopeFlashAttention { .. }
                 )
             })
             .count();
@@ -524,6 +525,11 @@ impl InferenceEngine {
             if let rullur_micro_ops::MicroOpType::PagedAttentionV2 { num_heads, .. } = op.op_type {
                 return num_heads;
             }
+            // Fused attention path emits FusedRopeFlashAttention; recognize it
+            // so num_heads is inferred correctly (see infer_num_layers).
+            if let rullur_micro_ops::MicroOpType::FusedRopeFlashAttention { num_q_heads, .. } = op.op_type {
+                return num_q_heads;
+            }
         }
         32
     }
@@ -543,6 +549,13 @@ impl InferenceEngine {
             // Paged-KV path emits PagedAttentionV2 (not FlashAttention); recognize
             // it so num_kv_heads is inferred correctly (see infer_num_layers).
             if let rullur_micro_ops::MicroOpType::PagedAttentionV2 {
+                num_kv_heads, ..
+            } = op.op_type
+            {
+                return num_kv_heads;
+            }
+            // Fused attention path emits FusedRopeFlashAttention; recognize it.
+            if let rullur_micro_ops::MicroOpType::FusedRopeFlashAttention {
                 num_kv_heads, ..
             } = op.op_type
             {
@@ -569,6 +582,10 @@ impl InferenceEngine {
             // it so head_dim is inferred correctly. Without this the fallback is
             // 128 (wrong for TinyLlama=64) — see infer_num_layers.
             if let rullur_micro_ops::MicroOpType::PagedAttentionV2 { head_dim, .. } = op.op_type {
+                return head_dim;
+            }
+            // Fused attention path emits FusedRopeFlashAttention; recognize it.
+            if let rullur_micro_ops::MicroOpType::FusedRopeFlashAttention { head_dim, .. } = op.op_type {
                 return head_dim;
             }
         }
