@@ -2436,6 +2436,7 @@ impl CudaBackend {
         if self.has_kv_cache() {
             // Fall back: run RoPE (on Q and K separately) then FlashAttention.
             // Reuse the existing dispatch infrastructure.
+            eprintln!("D042 fused_attn: KV cache active, using fallback");
             drop(cache);
             return self.fused_attn_fallback_to_separate(
                 op,
@@ -2457,6 +2458,8 @@ impl CudaBackend {
         let cos_ptr = cache.cos_ptr();
         let sin_ptr = cache.sin_ptr();
         let out_ptr = self.buffer_ptr(out_buffer)? as *mut f32;
+
+        eprintln!("D042 fused_attn: NO KV cache, running fused kernel directly q_seq={} q_batch={}", q_seq, q_batch);
 
         unsafe {
             ffi::fused_rope_flash_attention_v2_forward(
