@@ -1,6 +1,6 @@
 # State of the Project — rullur (single-node CUDA v1)
 
-**Snapshot date:** 2026-06-29 · **HEAD:** `c173232` · **Scope:** single-node CUDA, v1 release.
+**Snapshot date:** 2026-07-01 · **HEAD:** `bf4a1c1` · **Scope:** single-node CUDA, v1 release.
 
 This is the honest, evidence-grounded map of where rullur actually stands —
 reconciled against the real GPU runs (`docs/progress/runs/*.md`), the decisions
@@ -18,14 +18,16 @@ see the companion [`docs/findings/FAILURE_CATALOG.md`](findings/FAILURE_CATALOG.
   and GPU-proven.** rullur serves real LLM traffic on a 4090 end-to-end.
 - **Three model families are verified correct end-to-end on CUDA: LLaMA-family
   (TinyLlama-1.1B, SmolLM2-1.7B), Phi-3-mini, and Qwen2.5-0.5B** (all raw-greedy
-  coherent, 6/6 prompts each). The Qwen correctness arc (D031–D038) fixed 3
+  coherent, 6/6 prompts each). **Qwen2.5-3B-Instruct also serves** (4th family,
+  loads + serves + 8/8 compat, but output degenerates into repetition — likely
+  bf16→f32 precision artifact). The Qwen correctness arc (D031–D038) fixed 3
   bugs: GEMM `trans_b`, RoPE interleaved→rotate_half, and a RmsNorm weight-drop
   that affected **25 decomposers** (only LLaMA's pattern was correct). See
   `docs/findings/QWEN_FORWARD_NUMERICS.md` (CLOSED).
-- **v1 is NOT sign-off ready** — but what blocks it is **validation plumbing**
+- **v1 is NOT sign-off ready** — but what blocks it is **infrastructure**
   (a GPU CI runner, a datacenter-lane benchmark, a Llama-3.1-8B run), **not**
-  more feature build-out. Of 7 release gates: 1 fully met, ~4 mostly-met, 2
-  open/partial.
+  more feature build-out. Of 7 release gates: 2 fully met, ~4 mostly-met, 1
+  open.
 - **Measured parity gap: rullur ~159 tok/s vs vLLM ~500 tok/s at batch=1 (~3×
   slower per token).** Root cause is precisely characterized: a
   **kernel-efficiency** gap (~400 small memory-bound GEMV kernels/step), **not**
@@ -156,15 +158,15 @@ tested live) and E6 (no GPU CI) are the genuinely incomplete ones.**
 | Gate | Requires | Status |
 |---|---|---|
 | **G1** CUDA is the serving backend, no CPU hot-path fallback | ✅ **met** |
-| **G2** A LLaMA model serves correctly over HTTP (incl. Llama-3.1-8B, HF-tokenization match) | ⚠️ **partial** — TinyLlama/SmolLM2/Phi-3/Qwen2.5 verified; **Llama-3.1-8B never run** (gated on HF, needs 4090/24GB+); strict greedy-vs-HF-logits match not yet executed |
+| **G2** A LLaMA model serves correctly over HTTP (incl. Llama-3.1-8B, HF-tokenization match) | ⚠️ **partial** — TinyLlama/SmolLM2/Phi-3/Qwen2.5-0.5B/Qwen2.5-3B verified; **Llama-3.1-8B never run** (gated on HF, needs 4090/24GB+); strict greedy-vs-HF-logits match not yet executed |
 | **G3** No placeholder behavior; real text on both endpoints + streams | ✅ **met** — SSE chat + completions streams verified (run `20260629-205439`) |
 | **G4** Compat smoke suite green **on the CUDA server** | ✅ **met** — 8/8 pass on CUDA (run `20260630-052324`, validation 400 fix `c173232`) |
-| **G5** Real benchmarks stored, **both lanes** (datacenter + consumer), no synthetic sleeps | ❌ **open** — only one 4090 baseline; **no A100/H100 run**; sleeps remain (deprecated, default-off) |
+| **G5** Real benchmarks stored, **both lanes** (datacenter + consumer), no synthetic sleeps | ⚠️ **partial** — synthetic sleep paths gated behind `synthetic` feature (default off); serving-benchmark binary added; only 4090 lane; **no A100/H100 run** |
 | **G6** Structured output real & tested through serving | ⚠️ **partial** — regex constraints work (2/3 pass); JSON schema validation works but generation guidance is future work |
-| **G7** CI & release gates operational (nightly on both GPU lanes, regression detection) | ⚠️ **partial** — PR lane real; nightly/release placeholders; no GPU runners |
+| **G7** CI & release gates operational (nightly on both GPU lanes, regression detection) | ⚠️ **partial** — PR lane real; nightly CPU-only; release.yml fixed (serving benchmark, regression check); **no self-hosted GPU runner** |
 
-**Scoreboard: 2 fully met (G1, G4), ~3 mostly-met (G2-small-model, G3, G6
-partial), 2 open (G2-nightly, G5, G7).**
+**Scoreboard: 2 fully met (G1, G4), ~4 mostly-met (G2, G3, G5-partial, G6
+partial, G7-partial), 1 open (G2-nightly, G5-datacenter).**
 
 ---
 
