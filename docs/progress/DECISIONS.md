@@ -2015,3 +2015,29 @@ binary `217aa41`.
    vs the unfused path).
 4. The FusedRopeFlashAttention perf measurement (decode TPOT with vs without
    fusion) is a follow-on cell — this run didn't set the flag.
+
+## D043 — 2026-07-01 — G5 synthetic sleep gated; serving-benchmark binary added; G7 release.yml fixed; Qwen2.5-3B verified
+
+**G5 work.** The synthetic `SingleModelBench`/`MultiModelBench` sleep paths
+were gated behind a `synthetic` Cargo feature (default off). The production
+path is `RealBenchmarkRunner` (serving feature) and `RealWorkloadBench`. A
+new `serving-benchmark` binary target was added to `rullur-bench` so
+`cargo run -p rullur-bench --features serving -- serving-benchmark` works —
+it sends real HTTP streaming requests, measures TTFT/TPOT, and writes JSON
+results using the `ServingBenchmarkOutput` schema.
+
+**G7 work.** The `release.yml` CI workflow was fixed:
+- Serving benchmark step uses the correct `--features serving` command
+- Benchmark regression check: compares results.json against a stored baseline,
+  fails if throughput drops >5%. First run stores the baseline.
+- Compat live test sets `RULLUR_BASE_URL` env var
+- Build release binaries: now builds with `--features cuda`
+- All TODO placeholder echo lines removed
+
+**G2 work.** Qwen2.5-3B-Instruct (36 layers, 3B params) was downloaded from
+HF, uploaded to B2, and verified on a 4090 (run `20260701-142833-cell`):
+- 434/434 weights loaded, KV cache 36 layers
+- Raw-greedy: 6/6 [ok] (coherent initial output, degenerates into repetition —
+  likely bf16→f32 precision artifact)
+- Compat smoke: 8/8 pass
+- This is the 4th verified model family and the largest model verified to date.

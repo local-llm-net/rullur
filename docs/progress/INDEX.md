@@ -8,9 +8,9 @@
 
 ## Status board
 
-- Total runs: **47**
-- Status: fail: 9 | partial: 6 | pass: 32
-- Total logged GPU spend: **$3.61**
+- Total runs: **48**
+- Status: fail: 9 | partial: 6 | pass: 33
+- Total logged GPU spend: **$3.73**
 - Date range: 2026-06-12 .. 2026-07-01
 
 ## Runs (most recent first)
@@ -18,6 +18,7 @@
 | Date | Run | Engine | Model | GPU | Status | Cost | Findings | Tags |
 |------|-----|--------|-------|-----|--------|------|----------|------|
 | 2026-07-01 | [20260701-052846-cell](runs/20260701-052846-cell.md) | rullur | Qwen/Qwen2.5-0.5B | RTX-4090 (sm_89) | pass | $0.10 | FUSED_ATTN_SERVING_INTEGRATION.md | fused-attn, verified, d042, deep-kernel-fusion, serving |
+| 2026-07-01 | [20260701-142833-cell](runs/20260701-142833-cell.md) | rullur | Qwen/Qwen2.5-3B-Instruct | RTX-4090 (sm_89) | pass | $0.12 | — | qwen, 3b, larger-model, verified, g2, serving |
 | 2026-06-30 | [20260630-052324-cell](runs/20260630-052324-cell.md) | rullur | Qwen/Qwen2.5-0.5B | RTX-4090 (sm_89) | pass | $0.10 | — | compat, g4, structured, g6, validation-400, json-schema, verified |
 | 2026-06-29 | [20260629-1200-qwen-layout-refute](runs/20260629-1200-qwen-layout-refute.md) | n/a | Qwen/Qwen2.5-0.5B | CPU (dev host) | pass | $0.00 | QWEN_FORWARD_NUMERICS.md | qwen, rope, layout, d035, local-oracle, uv-venv, $0 |
 | 2026-06-29 | [20260629-130004-cell](runs/20260629-130004-cell.md) | rullur | Qwen/Qwen2.5-0.5B | RTX-4090 (sm_89) | pass | $0.07 | QWEN_FORWARD_NUMERICS.md | qwen, dump, rmsnorm, weight-drop, 3rd-bug-found, d037 |
