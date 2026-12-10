@@ -414,11 +414,11 @@ Include:
 4. Steps to reproduce
 5. Hardware info
 
-Report at: https://github.com/rullur/rullur/issues
+Report at: https://github.com/local-llm-net/rullur/rullur/issues
 
 ---
 
 ## Next Steps
 
 - [FAQ](faq.md) - Frequently asked questions
-- [Support](https://github.com/rullur/rullur/issues) - Get help
+- [Support](https://github.com/local-llm-net/rullur/rullur/issues) - Get help

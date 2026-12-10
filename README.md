@@ -2,7 +2,7 @@
 
 **Transparent internals. Extend in hours, not weeks. Rust all the way down.**
 
-[![Tests](https://img.shields.io/badge/tests-287%20passing-brightgreen)](https://github.com/rullur/rullur)
+[![Tests](https://img.shields.io/badge/tests-287%20passing-brightgreen)](https://github.com/local-llm-net/rullur/rullur)
 [![Rust](https://img.shields.io/badge/rust-1.70%2B-orange)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
@@ -25,7 +25,7 @@ Rullur is an LLM inference engine that decomposes every model into explicit micr
 
 ```bash
 # 1. Clone and build the CLI
-git clone https://github.com/rullur/rullur.git
+git clone https://github.com/local-llm-net/rullur/rullur.git
 cd rullur
 cargo build --release --package rullur-cli
 

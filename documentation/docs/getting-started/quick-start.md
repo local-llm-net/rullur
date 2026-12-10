@@ -9,7 +9,7 @@ Get Rullur running in 5 minutes. This guide walks you through building the CLI, 
 Clone the repository and build the unified CLI binary:
 
 ```bash
-git clone https://github.com/rullur/rullur.git
+git clone https://github.com/local-llm-net/rullur/rullur.git
 cd rullur
 cargo build --release --package rullur-cli
 ```

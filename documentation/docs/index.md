@@ -50,7 +50,7 @@ Get from zero to inference in three steps:
 **1. Build the CLI**
 
 ```bash
-git clone https://github.com/rullur/rullur.git
+git clone https://github.com/local-llm-net/rullur/rullur.git
 cd rullur
 cargo build --release --package rullur-cli
 ```

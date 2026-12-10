@@ -92,7 +92,7 @@ This guide covers installing Rullur from source on different platforms.
 ### Clone the Repository
 
 ```bash
-git clone https://github.com/rullur/rullur.git
+git clone https://github.com/local-llm-net/rullur/rullur.git
 cd rullur
 ```
 
@@ -169,7 +169,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 source $HOME/.cargo/env
 
 # Clone and build
-git clone https://github.com/rullur/rullur.git
+git clone https://github.com/local-llm-net/rullur/rullur.git
 cd rullur
 cargo build --release --package rullur-cli
 ```
@@ -186,7 +186,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 source $HOME/.cargo/env
 
 # Clone and build
-git clone https://github.com/rullur/rullur.git
+git clone https://github.com/local-llm-net/rullur/rullur.git
 cd rullur
 cargo build --release --package rullur-cli
 ```
@@ -205,7 +205,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 source $HOME/.cargo/env
 
 # Clone and build (with Metal support)
-git clone https://github.com/rullur/rullur.git
+git clone https://github.com/local-llm-net/rullur/rullur.git
 cd rullur
 cargo build --release --package rullur-cli --features metal
 ```
@@ -225,7 +225,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 source $HOME/.cargo/env
 
 # Clone and build
-git clone https://github.com/rullur/rullur.git
+git clone https://github.com/local-llm-net/rullur/rullur.git
 cd rullur
 cargo build --release --package rullur-cli
 ```

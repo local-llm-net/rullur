@@ -1,7 +1,7 @@
 site_name: Rullur
 site_description: High-performance LLM inference engine in Rust
 site_url: https://rullur.dev
-repo_url: https://github.com/rullur/rullur
+repo_url: https://github.com/local-llm-net/rullur/rullur
 repo_name: rullur/rullur
 
 theme:
@@ -116,4 +116,4 @@ nav:
 extra:
   social:
     - icon: fontawesome/brands/github
-      link: https://github.com/rullur/rullur
+      link: https://github.com/local-llm-net/rullur/rullur

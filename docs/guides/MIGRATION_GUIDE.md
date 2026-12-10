@@ -380,8 +380,8 @@ A: Currently Rust-only. Python bindings are planned for v0.2.0.
 
 ### Getting Help
 
-- **GitHub Issues:** [Report bugs](https://github.com/rullur/rullur/issues)
-- **Discussions:** [Ask questions](https://github.com/rullur/rullur/discussions)
+- **GitHub Issues:** [Report bugs](https://github.com/local-llm-net/rullur/rullur/issues)
+- **Discussions:** [Ask questions](https://github.com/local-llm-net/rullur/rullur/discussions)
 - **Documentation:** [Full docs](https://docs.rullur.dev)
 
 ### Contributing
@@ -389,7 +389,7 @@ A: Currently Rust-only. Python bindings are planned for v0.2.0.
 Found a migration issue? PRs welcome!
 
 ```bash
-git clone https://github.com/rullur/rullur
+git clone https://github.com/local-llm-net/rullur/rullur
 cd rullur
 cargo test --workspace
 ```
