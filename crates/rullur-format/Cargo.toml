@@ -8,7 +8,7 @@ repository.workspace = true
 
 [dependencies]
 # Zero-copy serialization
-rkyv = { version = "0.7", features = ["validation"] }
+rkyv = { version = "0.8", features = ["validation"] }
 
 # Memory mapping
 memmap2 = { workspace = true }
