@@ -106,7 +106,7 @@ uuid = { version = "1.6", features = ["v4", "serde"] }
 dashmap = "5.5"
 parking_lot = "0.12"
 memmap2 = "0.9"
-rand = "0.8"
+rand = "0.10"
 
 # CPU backend dependencies
 rayon = "1.8"
