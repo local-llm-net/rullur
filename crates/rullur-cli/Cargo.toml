@@ -47,7 +47,7 @@ ndarray = { workspace = true }
 rand = { workspace = true }
 half = { version = "2.4", features = ["std"] }
 serde_json = { workspace = true }
-dirs = "5.0"
+dirs = "7.0"
 
 # HTTP client for direct downloads (fallback for hf-hub)
 ureq = "2.9"
