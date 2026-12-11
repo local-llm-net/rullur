@@ -12,9 +12,9 @@ Rullur is an LLM inference engine that decomposes every model into explicit micr
 
 Rullur is **early and pre-v1**. Today it serves real traffic correctly on NVIDIA CUDA for three model families (LLaMA, Phi-3, Qwen2.5-0.5B), and many more architectures and backends are implemented but not yet verified end-to-end. The [status section](#project-status) below spells out exactly what is verified and what is not.
 
-![rullur --help and rullur serve on CPU with SmolLM2-135M: the loader decomposes the model into a 484-op compute graph and starts the OpenAI-compatible server](docs/images/rullur-cli-serve-cpu.png)
+![rullur --help and rullur serve on CPU with SmolLM2-135M: the loader builds a compute graph with 484 ops and 788 tensors (highlighted), loads 272 weights and starts the API server on 127.0.0.1:4409](docs/images/rullur-cli-serve-cpu.png)
 
-<sub>Real terminal output from a CPU build with SmolLM2-135M, trimmed only where marked.</sub>
+<sub>Real terminal output from a CPU release build with SmolLM2-135M. The serve log is cut at the `…` marker, after the server starts; the security settings and endpoint list (OpenAI-compatible, vLLM-compatible, `/health`, `/metrics`) follow.</sub>
 
 ---
 
