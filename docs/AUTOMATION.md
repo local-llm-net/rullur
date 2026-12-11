@@ -159,7 +159,7 @@ a cap, never raise. If a cap seems wrong → stop and ask; never self-authorize.
   0 instances via the API.
 
 ### 3.3 Secrets
-- Credentials in `/home/dipankar/.vast_env.sh` (chmod 600, outside the repo,
+- Credentials in `~/.vast_env.sh` (chmod 600, outside the repo,
   never committed). Source with `set -a; source ...; set +a`. Never echo key
   values or write them into the repo — only presence/length. `.gitignore`
   excludes `models/`, `*.safetensors`, `rclone*.conf`, `.env*`.

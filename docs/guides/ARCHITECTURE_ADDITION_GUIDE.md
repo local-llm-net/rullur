@@ -275,7 +275,7 @@ If implementation is complex and needs time:
 fn execute_your_operation(&self, op: &MicroOp, buffers: &BufferMap) -> Result<()> {
     Err(RullurError::UnsupportedOp(
         "YourOperation is not yet implemented. \
-         Track progress at: github.com/your-org/rullur/issues/123".to_string()
+         Track progress at: github.com/local-llm-net/rullur/issues/123".to_string()
     ))
 }
 ```

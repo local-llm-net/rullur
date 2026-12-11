@@ -380,16 +380,16 @@ A: Currently Rust-only. Python bindings are planned for v0.2.0.
 
 ### Getting Help
 
-- **GitHub Issues:** [Report bugs](https://github.com/local-llm-net/rullur/rullur/issues)
-- **Discussions:** [Ask questions](https://github.com/local-llm-net/rullur/rullur/discussions)
-- **Documentation:** [Full docs](https://docs.rullur.dev)
+- **GitHub Issues:** [Report bugs](https://github.com/local-llm-net/rullur/issues)
+- **Discussions:** [Ask questions](https://github.com/local-llm-net/rullur/discussions)
+- **Documentation:** [Full docs](https://docs.local-llm.net/rullur/)
 
 ### Contributing
 
 Found a migration issue? PRs welcome!
 
 ```bash
-git clone https://github.com/local-llm-net/rullur/rullur
+git clone https://github.com/local-llm-net/rullur
 cd rullur
 cargo test --workspace
 ```

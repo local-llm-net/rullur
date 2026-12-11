@@ -631,5 +631,5 @@ Apache 2.0
 ## Support
 
 For issues and questions:
-- GitHub Issues: https://github.com/local-llm-net/rullur/rullur/issues
+- GitHub Issues: https://github.com/local-llm-net/rullur/issues
 - Documentation: https://docs.rullur.com

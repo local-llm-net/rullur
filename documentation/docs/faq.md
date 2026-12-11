@@ -67,7 +67,7 @@ Yes, Rullur is designed for production use with:
 
 ```bash
 # Clone and build
-git clone https://github.com/local-llm-net/rullur/rullur.git
+git clone https://github.com/local-llm-net/rullur.git
 cd rullur
 cargo build --release
 
@@ -297,7 +297,7 @@ Yes, subject to the license terms.
 
 ### Where do I report bugs?
 
-GitHub Issues: https://github.com/local-llm-net/rullur/rullur/issues
+GitHub Issues: https://github.com/local-llm-net/rullur/issues
 
 ### Where do I ask questions?
 

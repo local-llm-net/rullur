@@ -11,7 +11,8 @@ version = "0.1.0"
 edition = "2021"
 authors = ["Rullur Contributors"]
 license = "Apache-2.0"
-repository = "https://github.com/yourusername/rullur"
+repository = "https://github.com/local-llm-net/rullur"
+homepage = "https://rullur.local-llm.net"
 
 [dependencies]
 rullur-core = { path = "../rullur-core" }

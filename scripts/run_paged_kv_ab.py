@@ -38,7 +38,7 @@ same path with `--fuse-flag RULLUR_FUSED_MLP --tag fusedmlp-ab`). The probe
 (`verify_fused_qkv_ab.py`) is generic (greedy prompts → captured text); it is
 reused unchanged. The only paged-specific knob is the flag name.
 
-Env (source /home/dipankar/.vast_env.sh first): B2_APPLICATION_KEY_ID,
+Env (source ~/.vast_env.sh first): B2_APPLICATION_KEY_ID,
 B2_APPLICATION_KEY, B2_BUCKET (rullur-bench), VAST_AI_API_KEY.
 
 Example:

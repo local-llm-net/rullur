@@ -53,7 +53,7 @@ nvidia-smi
 ### 2. Build Rullur with CUDA
 
 ```bash
-cd /home/dipankar/Github/rullur
+cd rullur
 
 # Build with CUDA enabled (will auto-detect)
 cargo build --release --package rullur-cuda

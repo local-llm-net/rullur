@@ -121,3 +121,7 @@ benchmark-corpus/
 
 # Downloaded test config (created by scripts/download_test_model.sh).
 test_model_config.toml
+
+# Local agent tooling / internal notes
+.claude/
+HF-PUBLISH.md

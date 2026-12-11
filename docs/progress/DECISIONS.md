@@ -907,7 +907,7 @@ three real defects in the dead path (layer_idx hardcoded 0; kernel GQA stride
 bug indexing K/V with `num_heads` not `num_kv_heads`; no scatter kernel existed)
 PLUS a numerics bug (below).
 
-**Design (resolved, see `/home/dipankar/.claude/plans/recursive-mapping-token.md`):**
+**Design (resolved):**
 - Hybrid prefill/decode (Option A): ONE attention op per layer (`PagedAttentionV2`
   when paged, else `FlashAttention` unchanged) with an internal branch on
   `seq_len` — the engine uses ONE graph with shape morphing, not two graphs.

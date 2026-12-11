@@ -10,7 +10,7 @@ char 0). This driver mirrors build_snapshot.py's vast.ai offer-search + create
 + poll + destroy pattern; it is intentionally minimal and separate from
 run_cell.py (whose onstart runs the full bench payload).
 
-Env (source /home/dipankar/.vast_env.sh first): B2_APPLICATION_KEY_ID,
+Env (source ~/.vast_env.sh first): B2_APPLICATION_KEY_ID,
 B2_APPLICATION_KEY, B2_BUCKET (rullur-bench), VAST_AI_API_KEY.
 """
 from __future__ import annotations

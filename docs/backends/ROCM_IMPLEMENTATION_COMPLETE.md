@@ -239,7 +239,7 @@ rocm-smi
 
 **3. Build Rullur with ROCm:**
 ```bash
-cd /home/dipankar/Github/rullur
+cd rullur
 
 # Set GPU architecture (for Vega 6)
 export AMDGPU_TARGETS=gfx902
@@ -456,7 +456,7 @@ ls /opt/rocm/lib/librocblas*
 ### Step 2: Build
 
 ```bash
-cd /home/dipankar/Github/rullur
+cd rullur
 
 # Set architecture
 export AMDGPU_TARGETS=gfx902
