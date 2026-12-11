@@ -125,3 +125,6 @@ test_model_config.toml
 # Local agent tooling / internal notes
 .claude/
 HF-PUBLISH.md
+
+# MkDocs build output
+documentation/site/
