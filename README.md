@@ -1,14 +1,20 @@
-# Rullur: A Modular LLM Inference Engine in Rust
+# Rullur: A Transparent LLM Inference Engine in Rust
 
-**Transparent internals. Extend in hours, not weeks. Rust all the way down.**
+**Every inference step is a named micro-op you can inspect. Add a model by writing one decomposer. Swap backends behind one trait.**
 
-[![Tests](https://img.shields.io/badge/tests-287%20passing-brightgreen)](https://github.com/local-llm-net/rullur)
-[![Rust](https://img.shields.io/badge/rust-1.70%2B-orange)](https://www.rust-lang.org/)
+[![Status](https://img.shields.io/badge/status-pre--v1-orange)](docs/STATE_OF_THE_PROJECT.md)
+[![Rust](https://img.shields.io/badge/rust-stable-orange)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
 **[Website](https://rullur.local-llm.net)** · **[Docs](https://docs.local-llm.net/rullur/)** · **[GitHub](https://github.com/local-llm-net/rullur)**
 
-Rullur is an LLM inference engine that decomposes every model into explicit micro-operations, routes them through pluggable backends, and lets you read, modify, or replace any layer of the stack. It runs 32 architectures across 5 hardware backends — all in safe Rust.
+Rullur is an LLM inference engine that decomposes every model into explicit micro-operations, routes them through pluggable hardware backends, and lets you read, modify, or replace any layer of the stack. The host side (loader, decomposers, graph executor, scheduler, HTTP server) is Rust; GPU kernels are CUDA / HIP / Metal sources called through FFI.
+
+Rullur is **early and pre-v1**. Today it serves real traffic correctly on NVIDIA CUDA for three model families (LLaMA, Phi-3, Qwen2.5-0.5B), and many more architectures and backends are implemented but not yet verified end-to-end. The [status section](#project-status) below spells out exactly what is verified and what is not.
+
+![rullur --help and rullur serve on CPU with SmolLM2-135M: the loader decomposes the model into a 484-op compute graph and starts the OpenAI-compatible server](docs/images/rullur-cli-serve-cpu.png)
+
+<sub>Real terminal output from a CPU build with SmolLM2-135M, trimmed only where marked.</sub>
 
 ---
 
@@ -16,49 +22,75 @@ Rullur is an LLM inference engine that decomposes every model into explicit micr
 
 | | |
 |---|---|
-| **Transparent by design** | Every inference step is a named micro-op in a computation graph you can inspect, print, and modify. No hidden compiler passes, no opaque runtime magic. |
-| **Extend in hours** | Adding a new model architecture means writing one decomposer file and verifying backend coverage. The [Architecture Addition Guide](documentation/docs/extending/adding-models.md) walks you through it step by step. |
-| **Rust all the way down** | Memory safety without a garbage collector. Zero-cost abstractions. Fearless concurrency. From the HTTP layer to CUDA FFI, every line is Rust. |
-| **5 backends, one abstraction** | CPU (AVX-512, AVX2, NEON, SVE), NVIDIA CUDA (Tensor Cores, Flash Attention 2), AMD ROCm (Matrix Cores), Apple Metal (M1–M4), and Vulkan — all behind a single `Backend` trait. |
+| **Transparent by design** | Every inference step is a named micro-op in a `ComputeGraph` (`ops: Vec<MicroOp>`) you can inspect, print, and modify. The server logs the graph it builds (e.g. "Built graph with 484 ops, 788 tensors" for SmolLM2-135M). No hidden runtime magic. |
+| **Extend with one decomposer** | Adding an architecture means writing a decomposer that emits existing micro-ops, then checking backend coverage. The [Architecture Addition Guide](documentation/docs/extending/adding-models.md) walks through it. |
+| **Rust host, explicit kernels** | Loader, graph builder, executor, scheduler, and HTTP layer are Rust. GPU kernels live as readable `.cu` / HIP / Metal sources next to the backend that launches them. |
+| **One `Backend` trait** | CPU, NVIDIA CUDA, AMD ROCm, Apple Metal, and Vulkan backends all target the same trait. CUDA is the verified serving backend today; see [Backends](#backends). |
 
 ---
 
 ## Quick Start
 
+### Build
+
 ```bash
-# 1. Clone and build the CLI
 git clone https://github.com/local-llm-net/rullur.git
 cd rullur
+
+# CPU-only build (no GPU toolchain required)
 cargo build --release --package rullur-cli
 
-# 2. Download a small model for testing
-./target/release/rullur download HuggingFaceTB/SmolLM2-135M
-
-# 3. Run inference
-./target/release/rullur run \
-    --model ~/.cache/rullur/models/SmolLM2-135M \
-    --prompt "The future of AI is" \
-    --max-tokens 50
-
-# 4. Start the API server (OpenAI-compatible)
-./target/release/rullur serve \
-    --model rullur \
-    --host 0.0.0.0 --port 8000
+# CUDA build (the verified serving path; needs the CUDA toolkit)
+cargo build --release --package rullur-cli --features cuda
 ```
+
+The binary is `./target/release/rullur`.
+
+### Serve a model (OpenAI-compatible API)
+
+`rullur serve` loads a model from a small TOML config. Generate one from a Hugging Face model directory (`models/` is git-ignored):
+
+```bash
+# Download a model
+./target/release/rullur download TinyLlama/TinyLlama-1.1B-Chat-v1.0 --output models/tinyllama
+
+# Write a config for it (--backend cuda or cpu; default port 8000)
+python3 scripts/generate_model_config.py --model-path models/tinyllama --backend cuda \
+    > models/tinyllama/rullur_config.toml
+
+# Start the server (run from the repo root: the config uses relative paths)
+./target/release/rullur serve --config models/tinyllama/rullur_config.toml
+```
+
+Without `--config`, `rullur serve` refuses to start unless you pass `--allow-placeholder` (a development mode that returns placeholder responses and does not load a model).
 
 ### Test the API
 
 ```bash
-# OpenAI-compatible completion
+# Completion ("model" is the name from the [model] section of the config)
 curl -s http://localhost:8000/v1/completions \
   -H "Content-Type: application/json" \
-  -d '{"model": "rullur", "prompt": "Hello, world!", "max_tokens": 50}'
+  -d '{"model": "tinyllama", "prompt": "The capital of France is", "max_tokens": 32, "temperature": 0}'
 
 # Chat completion
 curl -s http://localhost:8000/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{"model": "rullur", "messages": [{"role": "user", "content": "Hi!"}]}'
+  -d '{"model": "tinyllama", "messages": [{"role": "user", "content": "Hi!"}]}'
 ```
+
+The server also exposes SSE streaming variants, `/v1/models`, `/v1/embeddings`, a vLLM-style `/generate`, `/health`, and `/metrics`.
+
+### Standalone CPU generation
+
+```bash
+./target/release/rullur download HuggingFaceTB/SmolLM2-135M --output models/SmolLM2-135M
+./target/release/rullur run \
+    --model models/SmolLM2-135M \
+    --prompt "Once upon a time" \
+    --max-tokens 50
+```
+
+`rullur run` is a small, self-contained CPU reference implementation for LLaMA-architecture checkpoints (`crates/rullur-cli/src/llama.rs`). It does not go through the micro-op graph engine, and its output quality has not been validated against a reference implementation. For the full engine, use `rullur serve`.
 
 ---
 
@@ -66,13 +98,13 @@ curl -s http://localhost:8000/v1/chat/completions \
 
 | Command | Description | Example |
 |---------|-------------|---------|
-| `rullur download` | Download models from HuggingFace Hub | `rullur download HuggingFaceTB/SmolLM2-135M` |
-| `rullur run` | Run text generation inference | `rullur run -m ./model -p "Hello" -n 50` |
-| `rullur serve` | Start OpenAI/vLLM-compatible HTTP server | `rullur serve --port 8000` |
-| `rullur convert` | Convert model formats to `.rullur` | `rullur convert -i model.safetensors -o model.rullur` |
+| `rullur download` | Download models from the Hugging Face Hub (`--list` shows suggested small models) | `rullur download HuggingFaceTB/SmolLM2-135M` |
+| `rullur serve` | Start the OpenAI/vLLM-compatible HTTP server from a model config | `rullur serve --config model.toml` |
+| `rullur run` | Standalone CPU text generation (LLaMA-architecture models) | `rullur run -m ./model -p "Hello" -n 50` |
+| `rullur convert` | Convert model weights to the native `.rullur` format | `rullur convert -i model.safetensors -o model.rullur` |
 | `rullur info` | Show `.rullur` file metadata | `rullur info model.rullur` |
 | `rullur validate` | Validate `.rullur` file integrity | `rullur validate model.rullur` |
-| `rullur benchmark` | Benchmark loading performance | `rullur benchmark model.rullur --iterations 100` |
+| `rullur benchmark` | Benchmark `.rullur` loading performance | `rullur benchmark model.rullur --iterations 100` |
 
 ---
 
@@ -82,29 +114,28 @@ curl -s http://localhost:8000/v1/chat/completions \
   User                          Rullur
   ─────                         ──────
 
-  rullur run                ┌──────────────────────┐
-  rullur serve              │      CLI / HTTP       │
+  rullur serve              ┌──────────────────────┐
+  (OpenAI / vLLM API)       │      CLI / HTTP       │
                             └──────────┬───────────┘
                                        │
                             ┌──────────▼───────────┐
-                            │    Model Loader       │  SafeTensors, .rullur,
-                            │    + Tokenizer        │  PyTorch weights
+                            │    Model Loader       │  SafeTensors (incl. sharded),
+                            │    + Tokenizer        │  .rullur
                             └──────────┬───────────┘
                                        │
                             ┌──────────▼───────────┐
                             │    Decomposer         │  Model → micro-op graph
-                            │    (per architecture) │  32 architectures
+                            │    (per architecture) │  (one file per architecture)
                             └──────────┬───────────┘
                                        │
                             ┌──────────▼───────────┐
-                            │    Executor           │  PagedAttention, batching,
-                            │                       │  LoRA, speculative decode
+                            │    Executor           │  KV cache, scheduling,
+                            │                       │  batching, sampling
                             └──────────┬───────────┘
                                        │
                   ┌────────┬───────────▼───────┬──────────┬─────────┐
                   │  CPU   │   CUDA    │ ROCm  │  Metal   │ Vulkan  │
-                  │AVX-512 │  Tensor   │Matrix │  M1-M4   │ SPIR-V  │
-                  │ NEON   │  Cores    │Cores  │ Unified  │  GPU    │
+                  │        │ (verified)│       │          │         │
                   └────────┴──────────┴───────┴──────────┴─────────┘
 ```
 
@@ -112,21 +143,21 @@ curl -s http://localhost:8000/v1/chat/completions \
 
 ## Crate Map
 
-Rullur is organized as a Cargo workspace with 16 crates across four layers:
+Rullur is a Cargo workspace of 16 crates across four layers.
 
 ### Interface Layer
 
 | Crate | Purpose |
 |-------|---------|
 | `rullur-cli` | Unified CLI binary (`rullur` command) |
-| `rullur-api` | HTTP API server (OpenAI + vLLM compatible) |
+| `rullur-api` | HTTP API server (OpenAI + vLLM compatible), model loading, serving engine |
 
 ### Intelligence Layer
 
 | Crate | Purpose |
 |-------|---------|
-| `rullur-decomposer` | Model → computation graph (32 architecture decomposers) |
-| `rullur-executor` | Graph execution, PagedAttention, batching, LoRA, structured gen |
+| `rullur-decomposer` | Model → computation graph (one decomposer per architecture) |
+| `rullur-executor` | Graph execution, KV cache, batching/scheduling, LoRA, structured generation |
 | `rullur-compiler` | Graph optimization and fusion passes |
 
 ### Foundation Layer
@@ -134,21 +165,73 @@ Rullur is organized as a Cargo workspace with 16 crates across four layers:
 | Crate | Purpose |
 |-------|---------|
 | `rullur-core` | Shared types, traits, error types, quantization primitives |
-| `rullur-micro-ops` | Micro-operation definitions (~60 op types) |
-| `rullur-model-loader` | Weight loading from SafeTensors, PyTorch, `.rullur` |
+| `rullur-micro-ops` | Micro-operation definitions (~100 op types) |
+| `rullur-model-loader` | Weight loading from SafeTensors and `.rullur` |
 | `rullur-format` | Native `.rullur` binary format |
-| `rullur-distributed` | Multi-GPU communication (NCCL, tensor parallelism) |
+| `rullur-distributed` | Multi-GPU communication scaffolding (NCCL) |
 
 ### Backend Layer
 
 | Crate | Purpose |
 |-------|---------|
-| `rullur-cpu` | CPU backend (AVX-512, AVX2, NEON, SVE, SIMD fallback) |
-| `rullur-cuda` | NVIDIA CUDA (Tensor Cores, Flash Attention 2, cuBLAS) |
-| `rullur-rocm` | AMD ROCm (Matrix Cores, hipBLAS) |
-| `rullur-metal` | Apple Metal (M1–M4 unified memory, Metal Performance Shaders) |
-| `rullur-vulkan` | Vulkan (SPIR-V compute shaders, cross-platform GPU) |
-| `rullur-bench` | Cross-backend benchmarks |
+| `rullur-cpu` | CPU backend (SIMD kernels, reference implementations) |
+| `rullur-cuda` | NVIDIA CUDA backend (flash/paged attention, cuBLAS) |
+| `rullur-rocm` | AMD ROCm backend (HIP, hipBLAS) |
+| `rullur-metal` | Apple Metal backend |
+| `rullur-vulkan` | Vulkan compute backend (excluded from the default workspace build) |
+| `rullur-bench` | Benchmarks |
+
+---
+
+## Project Status
+
+The honest, evidence-backed snapshot lives in [docs/STATE_OF_THE_PROJECT.md](docs/STATE_OF_THE_PROJECT.md), reconciled against real GPU runs (`docs/progress/runs/`) and per-issue findings (`docs/findings/`). Summary:
+
+### Models
+
+| Status | Models |
+|--------|--------|
+| **Verified end-to-end on CUDA** (RTX 4090; serves over HTTP, coherent greedy output) | LLaMA family (TinyLlama-1.1B, SmolLM2-1.7B), Phi-3-mini-4k, Qwen2.5-0.5B |
+| **Loads and serves, output not yet correct** | Qwen2.5-3B-Instruct (degenerates into repetition) |
+| **Blocked** | Gemma (fails at the loader) |
+| **Decomposer implemented, not yet verified on real checkpoints** | Mistral, Mixtral, Yi, CodeLlama, Aquila, Baichuan, InternLM, GPT-J, GPT-NeoX, MPT, StarCoder, Falcon, Bloom, ChatGLM, Gemma 2, DeepSeek, Command R, StableLM, Granite, DBRX, Mamba, Mamba2, InternVL, Phi-3-Vision, Qwen2-VL, LLaVA, Whisper, E5-Mistral, GTE-Qwen, BGE, and others (see `crates/rullur-decomposer/src/`) |
+
+"Verified" means a real GPU run with recorded results, not a strict logit-for-logit match against Hugging Face (that comparison has not been run yet). Having a decomposer and backend ops for an architecture does **not** mean a model of that architecture has been served correctly.
+
+### Backends
+
+| Backend | Status |
+|---------|--------|
+| **CUDA** | Verified serving backend (RTX 4090 / sm_89). CUDA-graph capture is off by default (broken on sm_86/sm_89). |
+| **CPU** | Default build; runs the full pipeline end-to-end (screenshot above) and backs most unit tests. Not performance-tuned, and model output correctness on CPU has not been verified. |
+| **ROCm, Metal** | Implemented; not yet verified on hardware. |
+| **Vulkan** | Implemented; excluded from the workspace build until its `shaderc`/`ash` setup is reconciled. |
+
+### Features
+
+- **Verified on CUDA:** OpenAI-compatible completions and chat (including SSE streaming; compat smoke suite 8/8), batched decode (token-identical to batch=1), paged-KV attention (opt-in), regex-constrained generation (2 of 3 conformance cases pass).
+- **Implemented, not yet validated end-to-end:** JSON-schema-guided generation (validation works, generation guidance is future work), LoRA adapters, speculative decoding, GPTQ/AWQ/FP8 quantization, fusion passes.
+- **Not started (by design for v1):** multi-node / multi-GPU tensor parallelism.
+
+Several performance features ship behind environment flags that default to off (`RULLUR_BUFFER_POOL`, `RULLUR_PAGED_KV`, `RULLUR_FUSED_QKV`, `RULLUR_FUSED_MLP`, `gpu_max_batch`). See the [state of the project](docs/STATE_OF_THE_PROJECT.md#4-the-env-gated-feature-ledger) for what each does and how it was verified.
+
+### Road to v1
+
+v1 targets single-node CUDA serving. What remains is mostly validation infrastructure: a self-hosted GPU CI runner, datacenter-GPU (A100/H100) benchmarks, a Llama-3.1-8B end-to-end run, and structured-output conformance through the live server. The release checklist is [docs/roadmap/swimlanes/RELEASE_CHECKLIST.md](docs/roadmap/swimlanes/RELEASE_CHECKLIST.md).
+
+---
+
+## Performance
+
+Measured on an RTX 4090 with TinyLlama-1.1B (run `20260625-144719-tl-batch1-thruput`):
+
+| Setting | Decode throughput |
+|---------|-------------------|
+| batch=1 | ~159 tok/s |
+| batch=4 (`RULLUR_BUFFER_POOL=1`, `gpu_max_batch=4`) | ~505 tok/s aggregate (×3.17) |
+| vLLM, batch=1 (the project's reference figure on the same GPU class) | ~500 tok/s |
+
+Rullur is roughly 3× slower per token than vLLM today. Profiling attributes this to kernel efficiency (hundreds of small memory-bound GEMV kernels per decode step), not launch overhead. The investigation, including the hypotheses it ruled out, is written up in [docs/STATE_OF_THE_PROJECT.md](docs/STATE_OF_THE_PROJECT.md#2-the-performance-investigation-arc-d024--d031). No datacenter-GPU (A100/H100) numbers exist yet.
 
 ---
 
@@ -156,14 +239,12 @@ Rullur is organized as a Cargo workspace with 16 crates across four layers:
 
 | | **Rullur** | **vLLM** | **SGLang** | **Modular MAX** |
 |---|---|---|---|---|
-| **Language** | Rust | Python/C++ | Python/C++ | Mojo/Python |
-| **Philosophy** | Transparent micro-ops, pluggable backends | Production throughput, PagedAttention | Compiler-optimized structured gen | Graph compiler, automatic fusion |
-| **Backends** | CPU, CUDA, ROCm, Metal, Vulkan | CUDA (primary), ROCm, CPU | CUDA (primary), ROCm | CUDA, ROCm, CPU |
-| **Models** | 32 architectures | 150+ architectures | 50+ architectures | 500+ models |
-| **Extension** | Write a decomposer + verify backend | Fork and modify Python | Fork and modify Python | Custom Mojo ops |
-| **Memory safety** | Compile-time (Rust ownership) | Runtime (Python GC) | Runtime (Python GC) | Compile-time (Mojo) |
-| **Maturity** | Early (research/education) | Production | Production | Production |
-| **Best for** | Learning inference internals, Rust applications, custom pipelines, research | High-throughput production serving | Structured generation workloads | Enterprise deployment, hardware portability |
+| **Language** | Rust (+ CUDA/HIP/Metal kernels) | Python/C++/CUDA | Python/C++/CUDA | Mojo/Python |
+| **Philosophy** | Transparent micro-ops, pluggable backends | Production throughput, PagedAttention | Fast serving, structured generation | Graph compiler, automatic fusion |
+| **Models verified** | 3 families (more decomposed) | 100+ architectures | Many | Many |
+| **Extension** | Write a decomposer + verify backend coverage | Python model files | Python model files | Custom Mojo ops |
+| **Maturity** | Early, pre-v1 | Production | Production | Production |
+| **Best for** | Learning inference internals, research, Rust-native experimentation | High-throughput production serving | Structured generation workloads | Enterprise deployment, hardware portability |
 
 > Rullur is not trying to be the fastest engine on H100s. It is trying to be the engine where you can read every line, change any layer, and understand exactly what happens between prompt and token. If that matters to you more than peak throughput today, Rullur is worth exploring.
 
@@ -171,11 +252,11 @@ Rullur is organized as a Cargo workspace with 16 crates across four layers:
 
 ## Extending Rullur
 
-Adding a new model architecture takes three phases:
+Adding a new model architecture takes three phases.
 
 ### Phase 1: Decompose
 
-Create a decomposer that breaks the model into micro-ops:
+Create a decomposer that breaks the model into micro-ops (sketch):
 
 ```rust
 // crates/rullur-decomposer/src/your_model.rs
@@ -193,14 +274,16 @@ impl YourModelDecomposer {
 }
 ```
 
+`crates/rullur-decomposer/src/llama.rs` is the reference: it is the most heavily verified decomposer.
+
 ### Phase 2: Verify backend coverage
 
 ```bash
-# Check which micro-ops your decomposer uses
-grep "MicroOpType::" crates/rullur-decomposer/src/your_model.rs
+# Which micro-ops does your decomposer use?
+grep -o "MicroOpType::[A-Za-z0-9]*" crates/rullur-decomposer/src/your_model.rs | sort -u
 
-# Verify they're all implemented in the CPU backend
-grep "MicroOpType::" crates/rullur-cpu/src/backend.rs
+# Which ones does the CPU backend dispatch?
+grep -rho "MicroOpType::[A-Za-z0-9]*" crates/rullur-cpu/src/backend/ | sort -u
 ```
 
 ### Phase 3: Validate end-to-end
@@ -210,107 +293,35 @@ cargo test --package rullur-decomposer your_model
 cargo test --package rullur-cpu
 ```
 
+Then serve a real checkpoint and compare its output against a reference implementation. Unit tests passing is necessary but not sufficient: several real bugs (GEMM transpose conventions, RoPE layout, dropped RmsNorm weights) only showed up on real checkpoints. [docs/findings/FAILURE_CATALOG.md](docs/findings/FAILURE_CATALOG.md) collects these lessons.
+
 **Key files when extending:**
 
 | What | Where |
 |------|-------|
 | Micro-op definitions | `crates/rullur-micro-ops/src/micro_op.rs` |
-| CPU backend dispatch | `crates/rullur-cpu/src/backend.rs` |
-| CPU op implementations | `crates/rullur-cpu/src/ops.rs` |
+| CPU backend dispatch | `crates/rullur-cpu/src/backend/mod.rs` |
+| CPU op implementations | `crates/rullur-cpu/src/ops/` |
 | Reference decomposer | `crates/rullur-decomposer/src/llama.rs` |
+| Live weight loading per architecture | `crates/rullur-api/src/model_loader.rs` |
 | Full addition guide | [Adding Models](documentation/docs/extending/adding-models.md) |
-
----
-
-## Supported Model Architectures (32)
-
-### Standard Transformers (Phases 1–3)
-
-| Category | Architectures |
-|----------|--------------|
-| LLaMA-style | Llama, Llama3, Yi, CodeLlama, Aquila, Baichuan, InternLM |
-| Mistral-style | Mistral, Mixtral, E5Mistral |
-| GPT-style | GptJ, GptNeoX, Mpt, StarCoder, Falcon, Bloom |
-| Qwen-style | Qwen, GteQwen, ChatGLM |
-| Other | Phi, Gemma, DeepSeek, CommandR, StableLM |
-
-### Specialized Architectures (Phases 4–7)
-
-| Category | Architectures | Key Ops |
-|----------|--------------|---------|
-| MoE | Dbrx | MoeRouting, ConditionalExpertCompute, MoeCombine |
-| State-Space | Mamba, Mamba2 | SelectiveScan, SSMDiscretize, CausalConv1D, SSD, ChunkedScan |
-| Multimodal | InternVL, Phi3Vision | PatchEmbed, VisionEncoder, ViTAttention |
-| Embedding | E5Mistral, GteQwen, Bge | LastTokenPooling, MeanPooling, CLSPooling, L2Normalize |
-
----
-
-## Performance
-
-### Measured (CPU, SmolLM2-135M)
-
-| Metric | Value |
-|--------|-------|
-| Token generation rate | ~8.9 tokens/sec |
-| Backend | CPU (Apple Silicon) |
-| Quantization | FP32 |
-
-### Optimization Features
-
-| Feature | Effect |
-|---------|--------|
-| jemalloc allocator | +22% throughput, +42% concurrent |
-| Flash Attention 2 | 2x vs standard attention |
-| Continuous batching | Up to 16x throughput |
-| GPTQ INT4 quantization | 8x memory compression |
-| Tensor Cores (NVIDIA) | 10–15x vs FP32 GEMM |
-| Matrix Cores (AMD) | 8–12x vs FP32 GEMM |
-| Kernel fusion (RmsNorm+Gemm) | 1.3–1.7x for fused ops |
-| PagedAttention KV cache | 99% FLOP reduction on cached tokens |
-
-> These are feature-level improvements measured in isolation. End-to-end throughput on production hardware (H100, A100) has not yet been benchmarked against vLLM or SGLang. We will publish comparative numbers when they are available.
 
 ---
 
 ## Testing
 
 ```bash
-# Run all tests (287+ passing)
+# Run the workspace test suite (rullur-vulkan is excluded from the workspace)
 cargo test --workspace
 
-# Run CPU backend tests
+# CPU backend tests only
 cargo test --package rullur-cpu
 
-# Run benchmarks
+# Benchmarks
 cargo bench --package rullur-cpu
-cargo bench --bench allocator_benchmark
 ```
 
----
-
-## Project Status
-
-### Complete
-
-- Unified CLI (`rullur download/run/serve/convert/info/validate/benchmark`)
-- HTTP API server (OpenAI + vLLM compatible)
-- 5 backend implementations (CPU, CUDA, ROCm, Metal, Vulkan)
-- 32 model architectures across 7 implementation phases
-- ~60 micro-op types (compute, attention, normalization, MoE, SSM, vision, audio)
-- PagedAttention KV cache
-- GPTQ/AWQ/FP8 quantization
-- Continuous batching
-- LoRA adapters (FusedLoraGemm)
-- Speculative decoding
-- Structured generation (regex/JSON constraints)
-- Streaming generation
-- 287+ tests passing
-
-### In Progress
-
-- CUDA kernel optimization
-- Multi-GPU tensor parallelism
-- End-to-end benchmarks vs vLLM/SGLang
+The workspace has roughly 1,000 test functions, mostly CPU and unit level. About 50 are `#[ignore]`d, mostly because they need a GPU, and skip without hardware. End-to-end GPU validation runs on rented GPUs and is recorded in `docs/progress/runs/`.
 
 ---
 
@@ -318,10 +329,11 @@ cargo bench --bench allocator_benchmark
 
 Contributions are welcome. Good starting points:
 
-- **Add a model architecture** — see the [Architecture Addition Guide](documentation/docs/extending/adding-models.md)
-- **Implement a missing backend op** — check `crates/rullur-cpu/src/backend.rs` for the `_ => Err(UnsupportedOp)` catch-all
-- **Write benchmarks** — compare backends, measure fusion speedups
-- **Improve documentation** — fix errors, add examples, clarify explanations
+- **Verify an architecture** that already has a decomposer: serve a real checkpoint, compare against a reference, and file what you find in `docs/findings/`.
+- **Add a model architecture**: see the [Architecture Addition Guide](documentation/docs/extending/adding-models.md).
+- **Implement a missing backend op**: unsupported ops fall through to an `UnsupportedOp` error in `crates/rullur-cpu/src/backend/mod.rs`.
+- **Test a backend on real hardware** (ROCm, Metal, Vulkan).
+- **Improve documentation**: fix errors, add examples, clarify explanations.
 
 ---
 
@@ -329,40 +341,42 @@ Contributions are welcome. Good starting points:
 
 | Resource | Description |
 |----------|-------------|
-| [Quick Start](documentation/docs/getting-started/quick-start.md) | Build, download, run, serve in 5 minutes |
+| [State of the Project](docs/STATE_OF_THE_PROJECT.md) | What is verified, the performance investigation, the gap to vLLM, v1 gates |
+| [Quick Start](documentation/docs/getting-started/quick-start.md) | Build, download, run, serve |
 | [Architecture Overview](documentation/docs/architecture/index.md) | How the crate layers work together |
 | [Micro-Op Pipeline](documentation/docs/architecture/micro-op-pipeline.md) | The core abstraction: models as micro-op graphs |
 | [Extending: Adding Models](documentation/docs/extending/adding-models.md) | Step-by-step guide to add a new architecture |
 | [Extending: Adding Ops](documentation/docs/extending/adding-backend-ops.md) | Implement a new micro-op in a backend |
-| [Micro-Op Reference](documentation/docs/extending/micro-op-reference.md) | All ~60 micro-ops with parameters and backend support |
-| [Comparison: Rullur vs Others](documentation/docs/comparison/index.md) | Honest positioning vs vLLM, SGLang, Modular MAX |
+| [Micro-Op Reference](documentation/docs/extending/micro-op-reference.md) | Micro-ops with parameters and backend support |
+| [Comparison: Rullur vs Others](documentation/docs/comparison/index.md) | Positioning vs vLLM, SGLang, Modular MAX |
 | [CLI Reference](documentation/docs/user-guide/cli.md) | All 7 subcommands with flags and examples |
-| [MkDocs Site](documentation/) | Full browsable documentation (`mkdocs serve`) |
+| [Failure Catalog](docs/findings/FAILURE_CATALOG.md) | Every real bug found so far and the lesson behind it |
+| [MkDocs sources](documentation/) | Full documentation source (`mkdocs serve` in `documentation/`) |
 
 ---
 
 ## License
 
-Apache License 2.0 — see [LICENSE](LICENSE).
+Apache License 2.0. See [LICENSE](LICENSE).
 
 ---
 
 ## Acknowledgments
 
-Rullur builds on ideas from [llama.cpp](https://github.com/ggerganov/llama.cpp), [vLLM](https://github.com/vllm-project/vllm), [SGLang](https://github.com/sgl-project/sglang), and [Modular MAX](https://www.modular.com/max). The micro-op decomposition approach was inspired by MLIR's progressive lowering and traditional compiler IRs.
+Rullur builds on ideas from [llama.cpp](https://github.com/ggml-org/llama.cpp), [vLLM](https://github.com/vllm-project/vllm), [SGLang](https://github.com/sgl-project/sglang), and [Modular MAX](https://www.modular.com/max). The micro-op decomposition approach was inspired by MLIR's progressive lowering and traditional compiler IRs.
 
 ---
 
 ## The local-llm.net stack
 
-- [**mullama**](https://github.com/local-llm-net/mullama) — local LLM server + library, 6 native language bindings
-- [**unillm**](https://github.com/local-llm-net/unillm) — modular Rust inference runtime, 47 architectures
-- **rullur** **(this project)** — transparent inference engine, inspectable micro-ops
-- [**smid**](https://github.com/local-llm-net/smid) — compile a known LLM deployment into an immutable bundle
-- [**clowd**](https://github.com/local-llm-net/clowd) — CPU-first desktop AI assistant
-- [**llmdot**](https://github.com/local-llm-net/llmdot) — local GGUF inference for .NET
-- [**llamafu**](https://github.com/local-llm-net/llamafu) — on-device LLMs for Flutter
-- [**cllm**](https://github.com/local-llm-net/cllm) — bare-metal C unikernel
-- [**zigllm**](https://github.com/local-llm-net/zigllm) — learn LLMs by building one in Zig
+- [**mullama**](https://github.com/local-llm-net/mullama): local LLM server + library, 6 native language bindings
+- [**unillm**](https://github.com/local-llm-net/unillm): modular Rust inference runtime, 47 architectures
+- **rullur** **(this project)**: transparent inference engine, inspectable micro-ops
+- [**smid**](https://github.com/local-llm-net/smid): compile a known LLM deployment into an immutable bundle
+- [**clowd**](https://github.com/local-llm-net/clowd): CPU-first desktop AI assistant
+- [**llmdot**](https://github.com/local-llm-net/llmdot): local GGUF inference for .NET
+- [**llamafu**](https://github.com/local-llm-net/llamafu): on-device LLMs for Flutter
+- [**cllm**](https://github.com/local-llm-net/cllm): bare-metal C unikernel
+- [**zigllm**](https://github.com/local-llm-net/zigllm): learn LLMs by building one in Zig
 
-Guides, tool directory and calculators: [local-llm.net](https://local-llm.net).
+Guides, tool directory and calculators: [local-llm.net](https://www.local-llm.net). Contact: [contact@local-llm.net](mailto:contact@local-llm.net).
