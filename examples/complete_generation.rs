@@ -72,6 +72,7 @@ fn main() {
             routed_scaling_factor: None,
             rope_head_dim: None,
             tie_word_embeddings: false,
+            has_attention_bias: false,
             eos_token_id: None,
         }
     };

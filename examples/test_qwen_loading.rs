@@ -48,7 +48,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     // Check expected weight names (no attention biases for Qwen2.5-0.5B)
-    let weight_names = QwenWeightNames::new(metadata.num_layers, false);
+    let weight_names =
+        QwenWeightNames::new(metadata.num_layers, false, metadata.tie_word_embeddings);
     let all_weight_names = weight_names.all_weight_names();
 
     println!(
