@@ -388,8 +388,7 @@ impl LlamaDecomposer {
 
         // Fused QKV projection: [batch*seq, hidden] @ [fused_dim, hidden]^T
         //   = [batch*seq, fused_dim] -> reshaped [batch, seq, fused_dim].
-        let fused_qkv_shape =
-            TensorShape::new(vec![batch_size, seq_len, fused_dim], DataType::F32);
+        let fused_qkv_shape = TensorShape::new(vec![batch_size, seq_len, fused_dim], DataType::F32);
         let fused_qkv = builder.alloc_tensor(fused_qkv_shape);
 
         builder.add_op(
@@ -515,8 +514,7 @@ impl LlamaDecomposer {
         let fused_dim = q_dim + k_dim + v_dim;
 
         // Fused QKV projection + split (identical to the fused path).
-        let fused_qkv_shape =
-            TensorShape::new(vec![batch_size, seq_len, fused_dim], DataType::F32);
+        let fused_qkv_shape = TensorShape::new(vec![batch_size, seq_len, fused_dim], DataType::F32);
         let fused_qkv = builder.alloc_tensor(fused_qkv_shape);
 
         builder.add_op(

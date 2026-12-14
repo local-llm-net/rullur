@@ -355,18 +355,12 @@ impl CudaBackend {
             let mut evt: ffi::CudaEventT = std::ptr::null_mut();
             let r = ffi::cudaEventCreate(&mut evt);
             if r != ffi::CUDA_SUCCESS {
-                return Err(RullurError::Cuda(format!(
-                    "cudaEventCreate failed: {}",
-                    r
-                )));
+                return Err(RullurError::Cuda(format!("cudaEventCreate failed: {}", r)));
             }
             let r = ffi::cudaEventRecord(evt, self.stream);
             if r != ffi::CUDA_SUCCESS {
                 ffi::cudaEventDestroy(evt);
-                return Err(RullurError::Cuda(format!(
-                    "cudaEventRecord failed: {}",
-                    r
-                )));
+                return Err(RullurError::Cuda(format!("cudaEventRecord failed: {}", r)));
             }
             Ok(evt)
         }
@@ -963,7 +957,9 @@ impl CudaBackend {
             // RULLUR_FUSED_MLP). The fused GEMM is handled by the existing
             // `Gemm` dispatch; this arm only does the column-wise split of
             // `gate_up` `[m, 2*intermediate]` into gate/up (equal halves).
-            MicroOpType::FusedGateUpProj { intermediate_size, .. } => self
+            MicroOpType::FusedGateUpProj {
+                intermediate_size, ..
+            } => self
                 .execute_fused_gate_up_proj_native(op, buffers, intermediate_size)
                 .map(|_| true),
             _ => Ok(false),
@@ -2069,12 +2065,10 @@ impl CudaBackend {
                         let layer = &mut cache.layers[layer_idx];
                         let elem_size = layer.key_cache.elem_size();
                         let cache_offset = slot * max_seq_len * kv_hidden;
-                        let ck = unsafe {
-                            layer.key_cache.as_raw_ptr().add(cache_offset * elem_size)
-                        };
-                        let cv = unsafe {
-                            layer.value_cache.as_raw_ptr().add(cache_offset * elem_size)
-                        };
+                        let ck =
+                            unsafe { layer.key_cache.as_raw_ptr().add(cache_offset * elem_size) };
+                        let cv =
+                            unsafe { layer.value_cache.as_raw_ptr().add(cache_offset * elem_size) };
                         let before = layer.seq_lens[slot];
                         layer.seq_lens[slot] = before + q_seq_len;
                         (before, ck, cv)
@@ -2199,12 +2193,10 @@ impl CudaBackend {
                 let elem_size = layer.key_cache.elem_size();
 
                 let cache_offset = batch_idx * max_seq_len * kv_hidden;
-                let cache_k_ptr = unsafe {
-                    layer.key_cache.as_raw_ptr().add(cache_offset * elem_size)
-                };
-                let cache_v_ptr = unsafe {
-                    layer.value_cache.as_raw_ptr().add(cache_offset * elem_size)
-                };
+                let cache_k_ptr =
+                    unsafe { layer.key_cache.as_raw_ptr().add(cache_offset * elem_size) };
+                let cache_v_ptr =
+                    unsafe { layer.value_cache.as_raw_ptr().add(cache_offset * elem_size) };
 
                 match cache_dtype {
                     DataType::F32 => unsafe {
@@ -2254,12 +2246,10 @@ impl CudaBackend {
                 let elem_size = layer.key_cache.elem_size();
 
                 let cache_offset = batch_idx * max_seq_len * kv_hidden;
-                let cache_k_ptr = unsafe {
-                    layer.key_cache.as_raw_ptr().add(cache_offset * elem_size)
-                };
-                let cache_v_ptr = unsafe {
-                    layer.value_cache.as_raw_ptr().add(cache_offset * elem_size)
-                };
+                let cache_k_ptr =
+                    unsafe { layer.key_cache.as_raw_ptr().add(cache_offset * elem_size) };
+                let cache_v_ptr =
+                    unsafe { layer.value_cache.as_raw_ptr().add(cache_offset * elem_size) };
 
                 match cache_dtype {
                     DataType::F32 => unsafe {
@@ -2514,10 +2504,12 @@ impl CudaBackend {
         // needs the original un-RoPE'd Q/K for the next step's RoPE with a
         // different position).
         let q_rope_buf = self.allocate_buffer(&TensorShape::new(
-            vec![q_batch, q_seq, q_hidden], DataType::F32,
+            vec![q_batch, q_seq, q_hidden],
+            DataType::F32,
         ))?;
         let k_rope_buf = self.allocate_buffer(&TensorShape::new(
-            vec![k_batch, k_seq, k_hidden], DataType::F32,
+            vec![k_batch, k_seq, k_hidden],
+            DataType::F32,
         ))?;
 
         let q_in_ptr = self.buffer_ptr(q_buffer)? as *const f32;
@@ -2545,15 +2537,27 @@ impl CudaBackend {
 
         unsafe {
             ffi::launch_rope_fp32(
-                q_in_ptr, q_rope_ptr, cos_ptr, sin_ptr,
-                q_batch as i32, q_seq as i32,
-                num_q_heads as i32, head_dim as i32, head_dim as i32,
+                q_in_ptr,
+                q_rope_ptr,
+                cos_ptr,
+                sin_ptr,
+                q_batch as i32,
+                q_seq as i32,
+                num_q_heads as i32,
+                head_dim as i32,
+                head_dim as i32,
                 self.stream,
             );
             ffi::launch_rope_fp32(
-                k_in_ptr, k_rope_ptr, cos_ptr, sin_ptr,
-                k_batch as i32, k_seq as i32,
-                num_kv_heads as i32, head_dim as i32, head_dim as i32,
+                k_in_ptr,
+                k_rope_ptr,
+                cos_ptr,
+                sin_ptr,
+                k_batch as i32,
+                k_seq as i32,
+                num_kv_heads as i32,
+                head_dim as i32,
+                head_dim as i32,
                 self.stream,
             );
         }
@@ -2568,8 +2572,13 @@ impl CudaBackend {
 
         // Call FlashAttention with the RoPE'd Q/K and original V.
         self.execute_flash_attention_native(
-            op, &fa_buffers,
-            num_q_heads, head_dim, seq_len, causal, num_kv_heads,
+            op,
+            &fa_buffers,
+            num_q_heads,
+            head_dim,
+            seq_len,
+            causal,
+            num_kv_heads,
         )?;
 
         self.free_buffer(q_rope_buf)?;
@@ -2677,7 +2686,9 @@ impl CudaBackend {
             if q_dims[1] != 1 || q_dims[2] != num_heads * head_dim {
                 return Err(RullurError::UnsupportedOp(format!(
                     "CUDA PagedAttentionV2 decode Q shape mismatch: expected [{}, 1, {}], got {:?}",
-                    q_dims[0], num_heads * head_dim, q_dims
+                    q_dims[0],
+                    num_heads * head_dim,
+                    q_dims
                 )));
             }
             (q_dims[0], 1)
@@ -4449,11 +4460,10 @@ impl Backend for CudaBackend {
     }
 
     fn free_buffer(&self, buffer_id: BufferId) -> RullurResult<()> {
-        let record = self
-            .buffers
-            .write()
-            .remove(&buffer_id)
-            .ok_or_else(|| RullurError::Backend(format!("Unknown CUDA buffer {:?}", buffer_id)))?;
+        let record =
+            self.buffers.write().remove(&buffer_id).ok_or_else(|| {
+                RullurError::Backend(format!("Unknown CUDA buffer {:?}", buffer_id))
+            })?;
         if buffer_pool_enabled() {
             // Return the device buffer to the free-list instead of cudaFree-ing
             // it; a subsequent same-size allocate will reuse it.
@@ -4573,8 +4583,15 @@ impl Backend for CudaBackend {
         head_dim: usize,
         dtype: rullur_core::DataType,
     ) -> RullurResult<()> {
-        self.create_kv_cache(num_layers, batch_size, max_seq_len, num_kv_heads, head_dim, dtype)
-            .map_err(|e| RullurError::Backend(format!("Failed to create CUDA KV cache: {}", e)))
+        self.create_kv_cache(
+            num_layers,
+            batch_size,
+            max_seq_len,
+            num_kv_heads,
+            head_dim,
+            dtype,
+        )
+        .map_err(|e| RullurError::Backend(format!("Failed to create CUDA KV cache: {}", e)))
     }
 
     fn begin_forward_pass(&self) -> RullurResult<()> {
@@ -4613,11 +4630,7 @@ impl Backend for CudaBackend {
         Ok(())
     }
 
-    fn set_decode_batch_state(
-        &self,
-        seq_lens: &[usize],
-        request_ids: &[u64],
-    ) -> RullurResult<()> {
+    fn set_decode_batch_state(&self, seq_lens: &[usize], request_ids: &[u64]) -> RullurResult<()> {
         // Batch=1 keeps the verified scalar path (single `active_batch_idx` +
         // scalar start_pos) byte-identical to HEAD — clear any stale per-request
         // arrays so the attention/RoPE dispatches' `staged.len() >= q_batch`
@@ -4643,8 +4656,7 @@ impl Backend for CudaBackend {
             })?;
             batch_slots.push(slot);
         }
-        let start_positions: Vec<usize> =
-            seq_lens.iter().map(|&s| s.saturating_sub(1)).collect();
+        let start_positions: Vec<usize> = seq_lens.iter().map(|&s| s.saturating_sub(1)).collect();
         if batch_slots.len() != start_positions.len() {
             return Err(RullurError::Backend(format!(
                 "set_decode_batch_state: len mismatch ({} request_ids vs {} seq_lens)",
@@ -4762,13 +4774,9 @@ fn detect_backend_type() -> BackendType {
         // CudaAda made `sm_version()` return 89, which lit up the "Ada+"
         // CUDA-graph-capture path on Ampere-consumer cards and hit a buffer-
         // resize crash in step_loop ("Host copy size mismatch: 56 != 4").
-        "sm_80" | "sm80" | "sm_86" | "sm86" | "cuda-ampere" | "ampere"
-        | "a100" | "a30" | "a40" | "rtx3060" | "rtx3070" | "rtx3080" | "rtx3090" => {
-            BackendType::CudaAmpere
-        }
-        "sm_89" | "sm89" | "cuda-ada" | "ada" | "4090" | "l40s" => {
-            BackendType::CudaAda
-        }
+        "sm_80" | "sm80" | "sm_86" | "sm86" | "cuda-ampere" | "ampere" | "a100" | "a30" | "a40"
+        | "rtx3060" | "rtx3070" | "rtx3080" | "rtx3090" => BackendType::CudaAmpere,
+        "sm_89" | "sm89" | "cuda-ada" | "ada" | "4090" | "l40s" => BackendType::CudaAda,
         "sm_90" | "sm90" | "cuda-hopper" | "hopper" | "h100" | "h200" => BackendType::CudaHopper,
         "sm_100" | "sm100" | "cuda-blackwell" | "blackwell" | "b100" | "b200" => {
             BackendType::CudaBlackwell

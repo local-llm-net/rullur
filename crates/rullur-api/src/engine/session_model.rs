@@ -791,17 +791,11 @@ impl ServableModel for SessionBackedModel {
         // input 3) for the current step. Shared with `forward_decode` via
         // `upload_paged_state` so the paged op never reads stale per-step state
         // regardless of which decode entry the serving loop routes through.
-        self.upload_paged_state(
-            input_ids.shape()[0],
-            block_tables,
-            seq_lens,
-            total_seq_len,
-        )?;
+        self.upload_paged_state(input_ids.shape()[0], block_tables, seq_lens, total_seq_len)?;
 
         if is_prefill {
             // ===== BATCHED PREFILL: Process all prompt tokens =====
-            let snapshot = prefill_snapshot
-                .expect("prefill_snapshot is Some iff is_prefill");
+            let snapshot = prefill_snapshot.expect("prefill_snapshot is Some iff is_prefill");
 
             self.session.run().map_err(|e| {
                 rullur_core::RullurError::Backend(format!("Prefill run failed: {}", e))
@@ -973,10 +967,7 @@ impl ServableModel for SessionBackedModel {
             .session
             .prepare_for_decode_batch(batch_size)
             .map_err(|e| {
-                rullur_core::RullurError::Backend(format!(
-                    "prepare_for_decode_batch failed: {}",
-                    e
-                ))
+                rullur_core::RullurError::Backend(format!("prepare_for_decode_batch failed: {}", e))
             })?;
         let t_after_prepare = prof.then(Instant::now);
 
@@ -1032,7 +1023,11 @@ impl ServableModel for SessionBackedModel {
 
         // Use CUDA graph replay when enabled (static-shape decode step)
         // `t0.is_some()` borrows (not moves) so `t0.unwrap()` below is sound.
-        let t_host = if t0.is_some() { Some(Instant::now()) } else { None };
+        let t_host = if t0.is_some() {
+            Some(Instant::now())
+        } else {
+            None
+        };
         // D026 GPU-time split: record a CUDA event BEFORE `run_with_graph` (the
         // GPU stream's position at host-issuance start) and one AFTER. Because
         // `executor.execute` already synchronizes at executor.rs:143, the
@@ -1081,9 +1076,7 @@ impl ServableModel for SessionBackedModel {
                     // borrow outlives the statement (else E0716: the temporary
                     // `&dyn Backend` from `.backend()` is freed mid-expression).
                     let backend = self.session.backend();
-                    let cuda_b = backend
-                        .as_any()
-                        .downcast_ref::<rullur_cuda::CudaBackend>();
+                    let cuda_b = backend.as_any().downcast_ref::<rullur_cuda::CudaBackend>();
                     let ms = cuda_b
                         .and_then(|b| b.event_elapsed_ms(s, e).ok())
                         .unwrap_or(0.0);
@@ -1149,10 +1142,7 @@ impl ServableModel for SessionBackedModel {
         self.session
             .restore_decode_shapes(decode_snapshot)
             .map_err(|e| {
-                rullur_core::RullurError::Backend(format!(
-                    "restore_decode_shapes failed: {}",
-                    e
-                ))
+                rullur_core::RullurError::Backend(format!("restore_decode_shapes failed: {}", e))
             })?;
 
         let output_f32: Vec<f32> = output_bytes

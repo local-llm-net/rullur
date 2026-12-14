@@ -122,11 +122,7 @@ pub trait Backend: Send + Sync {
     /// `run_with_graph()`. Not called for prefill (scalar path stays).
     ///
     /// Default implementation is a no-op (backends without resident KV state).
-    fn set_decode_batch_state(
-        &self,
-        _seq_lens: &[usize],
-        _request_ids: &[u64],
-    ) -> Result<()> {
+    fn set_decode_batch_state(&self, _seq_lens: &[usize], _request_ids: &[u64]) -> Result<()> {
         Ok(())
     }
 

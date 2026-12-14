@@ -38,24 +38,62 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut i = 2;
     while i < args.len() {
         match args[i].as_str() {
-            "--base-url" => { i += 1; if let Some(v) = args.get(i) { base_url = v.clone(); } }
-            "--model" => { i += 1; if let Some(v) = args.get(i) { model = v.clone(); } }
-            "--output" => { i += 1; if let Some(v) = args.get(i) { output = Some(PathBuf::from(v)); } }
-            "--prompts" => { i += 1; if let Some(n) = args.get(i).and_then(|s| s.parse().ok()) { prompts = n; } }
-            "--max-tokens" => { i += 1; if let Some(n) = args.get(i).and_then(|s| s.parse().ok()) { max_tokens = n; } }
-            "--warmup" => { i += 1; if let Some(n) = args.get(i).and_then(|s| s.parse().ok()) { warmup = n; } }
+            "--base-url" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    base_url = v.clone();
+                }
+            }
+            "--model" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    model = v.clone();
+                }
+            }
+            "--output" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    output = Some(PathBuf::from(v));
+                }
+            }
+            "--prompts" => {
+                i += 1;
+                if let Some(n) = args.get(i).and_then(|s| s.parse().ok()) {
+                    prompts = n;
+                }
+            }
+            "--max-tokens" => {
+                i += 1;
+                if let Some(n) = args.get(i).and_then(|s| s.parse().ok()) {
+                    max_tokens = n;
+                }
+            }
+            "--warmup" => {
+                i += 1;
+                if let Some(n) = args.get(i).and_then(|s| s.parse().ok()) {
+                    warmup = n;
+                }
+            }
             _ => {}
         }
         i += 1;
     }
 
-    Ok(CliArgs { base_url, model, output, prompts, max_tokens, warmup })
+    Ok(CliArgs {
+        base_url,
+        model,
+        output,
+        prompts,
+        max_tokens,
+        warmup,
+    })
 }
 
 #[cfg(feature = "serving")]
 fn run_serving_benchmark(args: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
     use rullur_bench::output_schema::{
-        ServingBenchmarkRunner, ScenarioConfig, ServingBenchmarkOutput, BenchmarkMetadata, HardwareLane,
+        BenchmarkMetadata, HardwareLane, ScenarioConfig, ServingBenchmarkOutput,
+        ServingBenchmarkRunner,
     };
 
     println!("rullur-bench: serving benchmark");
@@ -111,8 +149,7 @@ fn run_serving_benchmark(args: &CliArgs) -> Result<(), Box<dyn std::error::Error
             Ok(scenario_result) => {
                 println!(
                     "ttft_p50={:.1}ms tpot_p50={:.1}ms",
-                    scenario_result.ttft.p50_ms,
-                    scenario_result.tpot.p50_ms
+                    scenario_result.ttft.p50_ms, scenario_result.tpot.p50_ms
                 );
                 output.add_scenario(scenario_result);
             }

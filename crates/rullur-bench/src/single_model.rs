@@ -283,7 +283,7 @@ impl Default for SingleModelBench {
 }
 
 #[cfg(feature = "serving")]
-use crate::output_schema::{ServingBenchmarkRunner, ScenarioConfig, ScenarioResult};
+use crate::output_schema::{ScenarioConfig, ScenarioResult, ServingBenchmarkRunner};
 
 /// Real benchmark runner that measures a live rullur server over HTTP.
 ///

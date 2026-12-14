@@ -254,7 +254,10 @@ impl CudaKVCache {
         let dst_elem_offset = (batch_idx * layer.max_seq_len + current_len) * kv_hidden;
 
         // Copy K
-        let k_dst = layer.key_cache.as_raw_ptr().add(dst_elem_offset * elem_size) as *mut u8;
+        let k_dst = layer
+            .key_cache
+            .as_raw_ptr()
+            .add(dst_elem_offset * elem_size) as *mut u8;
         crate::ffi::cudaMemcpyAsync(
             k_dst as *mut std::ffi::c_void,
             k_ptr,
@@ -264,7 +267,10 @@ impl CudaKVCache {
         );
 
         // Copy V
-        let v_dst = layer.value_cache.as_raw_ptr().add(dst_elem_offset * elem_size) as *mut u8;
+        let v_dst = layer
+            .value_cache
+            .as_raw_ptr()
+            .add(dst_elem_offset * elem_size) as *mut u8;
         crate::ffi::cudaMemcpyAsync(
             v_dst as *mut std::ffi::c_void,
             v_ptr,

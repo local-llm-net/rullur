@@ -380,7 +380,9 @@ impl CpuBackend {
         op: &MicroOp,
         buffers: &BufferMap,
     ) -> Result<()> {
-        if let MicroOpType::FusedGateUpProj { intermediate_size, .. } = op.op_type
+        if let MicroOpType::FusedGateUpProj {
+            intermediate_size, ..
+        } = op.op_type
         {
             let gate_up_id = buffers[&op.inputs[0]];
             let gate_out_id = buffers[&op.outputs[0]];
@@ -397,7 +399,9 @@ impl CpuBackend {
             self.set_tensor_f32(up_out_id, up)?;
             Ok(())
         } else {
-            Err(RullurError::Backend("Expected FusedGateUpProj op".to_string()))
+            Err(RullurError::Backend(
+                "Expected FusedGateUpProj op".to_string(),
+            ))
         }
     }
 }

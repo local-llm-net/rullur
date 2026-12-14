@@ -597,8 +597,10 @@ impl InferenceSession {
                             .push((tensor_id, TensorShape::new(vec![batch, 1], shape.dtype)));
                     }
                     [1, hidden] if *hidden > 1 => {
-                        resize_list
-                            .push((tensor_id, TensorShape::new(vec![batch, *hidden], shape.dtype)));
+                        resize_list.push((
+                            tensor_id,
+                            TensorShape::new(vec![batch, *hidden], shape.dtype),
+                        ));
                     }
                     _ => {}
                 }

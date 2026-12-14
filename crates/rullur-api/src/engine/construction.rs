@@ -282,8 +282,8 @@ impl InferenceEngine {
 
                 // Sentinel gate: never auto-enable until the variable-input
                 // capture bug is fixed. sm_version() is at most ~100 today.
-                let auto_on = cuda_backend.backend_type().is_cuda()
-                    && cuda_backend.sm_version() >= 999;
+                let auto_on =
+                    cuda_backend.backend_type().is_cuda() && cuda_backend.sm_version() >= 999;
 
                 if !disabled && (forced || auto_on) {
                     cuda_backend.set_graph_capture_enabled(true);
@@ -527,7 +527,9 @@ impl InferenceEngine {
             }
             // Fused attention path emits FusedRopeFlashAttention; recognize it
             // so num_heads is inferred correctly (see infer_num_layers).
-            if let rullur_micro_ops::MicroOpType::FusedRopeFlashAttention { num_q_heads, .. } = op.op_type {
+            if let rullur_micro_ops::MicroOpType::FusedRopeFlashAttention { num_q_heads, .. } =
+                op.op_type
+            {
                 return num_q_heads;
             }
         }
@@ -548,16 +550,13 @@ impl InferenceEngine {
             }
             // Paged-KV path emits PagedAttentionV2 (not FlashAttention); recognize
             // it so num_kv_heads is inferred correctly (see infer_num_layers).
-            if let rullur_micro_ops::MicroOpType::PagedAttentionV2 {
-                num_kv_heads, ..
-            } = op.op_type
+            if let rullur_micro_ops::MicroOpType::PagedAttentionV2 { num_kv_heads, .. } = op.op_type
             {
                 return num_kv_heads;
             }
             // Fused attention path emits FusedRopeFlashAttention; recognize it.
-            if let rullur_micro_ops::MicroOpType::FusedRopeFlashAttention {
-                num_kv_heads, ..
-            } = op.op_type
+            if let rullur_micro_ops::MicroOpType::FusedRopeFlashAttention { num_kv_heads, .. } =
+                op.op_type
             {
                 return num_kv_heads;
             }
@@ -585,7 +584,9 @@ impl InferenceEngine {
                 return head_dim;
             }
             // Fused attention path emits FusedRopeFlashAttention; recognize it.
-            if let rullur_micro_ops::MicroOpType::FusedRopeFlashAttention { head_dim, .. } = op.op_type {
+            if let rullur_micro_ops::MicroOpType::FusedRopeFlashAttention { head_dim, .. } =
+                op.op_type
+            {
                 return head_dim;
             }
         }

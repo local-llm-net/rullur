@@ -241,7 +241,10 @@ impl ApiServer {
         let openai_routes = Router::new()
             .route("/v1/models", get(list_models))
             .route("/v1/completions", post(create_completion_dispatch))
-            .route("/v1/chat/completions", post(create_chat_completion_dispatch))
+            .route(
+                "/v1/chat/completions",
+                post(create_chat_completion_dispatch),
+            )
             .route("/v1/embeddings", post(create_embedding))
             .route("/v1/completions/stream", post(create_completion_stream))
             .route(

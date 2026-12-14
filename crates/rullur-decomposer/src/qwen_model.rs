@@ -93,9 +93,7 @@ impl QwenModel {
         // dedicated `lm_head` are declared `[vocab, hidden]` = `[out, in]`
         // (HF layout), so the projection is always `x @ W^T` (`trans_b: true`),
         // matching the LLaMA convention. See docs/findings/QWEN_FORWARD_NUMERICS.md.
-        let lm_weight = weights
-            .lm_head
-            .unwrap_or(weights.token_embeddings);
+        let lm_weight = weights.lm_head.unwrap_or(weights.token_embeddings);
         let lm_head_output_shape = TensorShape::new(
             vec![batch_size, seq_len, self.metadata.vocab_size],
             DataType::F32,

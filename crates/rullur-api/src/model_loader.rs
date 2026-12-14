@@ -22,8 +22,8 @@ use rullur_model_loader::{
     GraniteWeightNames, GteQwenWeightNames, InternLMWeightNames, InternVLWeightNames,
     LLaVAWeightNames, Llama4WeightNames, Mamba2WeightNames, MambaWeightNames, MistralWeightNames,
     MixtralWeightNames, ModelArchitecture, ModelMetadata, ModelWeights, MptWeightNames,
-    Phi3VisionWeightNames, Phi4WeightNames, Qwen25WeightNames, Qwen2VLWeightNames,
-    QwenWeightNames, StableLMWeightNames, StarCoderWeightNames, WhisperWeightNames,
+    Phi3VisionWeightNames, Phi4WeightNames, Qwen25WeightNames, Qwen2VLWeightNames, QwenWeightNames,
+    StableLMWeightNames, StarCoderWeightNames, WhisperWeightNames,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -551,15 +551,8 @@ fn phi_weight_srcs(metadata: &ModelMetadata) -> Vec<PhiSrc> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LlamaFusedSrc {
     Direct(String),
-    QkvConcat {
-        q: String,
-        k: String,
-        v: String,
-    },
-    GateUpConcat {
-        gate: String,
-        up: String,
-    },
+    QkvConcat { q: String, k: String, v: String },
+    GateUpConcat { gate: String, up: String },
 }
 
 /// Build the per-graph-tensor-ID source descriptor list for the LLaMA
@@ -574,10 +567,16 @@ enum LlamaFusedSrc {
 /// element size is `PHI_ELEM_BYTES` (4, F32) — the same `convert_to_f32`-forced
 /// F32 landmine applies; see `PHI_ELEM_BYTES`. Respects `tie_word_embeddings`
 /// (no `lm_head` slot when tied, e.g. TinyLlama).
-fn llama_fused_srcs(metadata: &ModelMetadata, fused_qkv: bool, fused_mlp: bool) -> Vec<LlamaFusedSrc> {
+fn llama_fused_srcs(
+    metadata: &ModelMetadata,
+    fused_qkv: bool,
+    fused_mlp: bool,
+) -> Vec<LlamaFusedSrc> {
     let per_layer = 9 - (if fused_qkv { 2 } else { 0 }) - (if fused_mlp { 1 } else { 0 });
     let mut srcs: Vec<LlamaFusedSrc> = Vec::with_capacity(2 + metadata.num_layers * per_layer);
-    srcs.push(LlamaFusedSrc::Direct("model.embed_tokens.weight".to_string()));
+    srcs.push(LlamaFusedSrc::Direct(
+        "model.embed_tokens.weight".to_string(),
+    ));
 
     for layer in 0..metadata.num_layers {
         srcs.push(LlamaFusedSrc::Direct(format!(
@@ -878,14 +877,13 @@ impl ModelLoader {
                 // Single-file models (e.g. TinyLlama) have no index and keep the
                 // single-file path unchanged.
                 let p = std::path::Path::new(path);
-                let sharded_dir: Option<&std::path::Path> = if p.is_dir()
-                    && p.join("model.safetensors.index.json").exists()
-                {
-                    Some(p)
-                } else {
-                    p.parent()
-                        .filter(|d| d.join("model.safetensors.index.json").exists())
-                };
+                let sharded_dir: Option<&std::path::Path> =
+                    if p.is_dir() && p.join("model.safetensors.index.json").exists() {
+                        Some(p)
+                    } else {
+                        p.parent()
+                            .filter(|d| d.join("model.safetensors.index.json").exists())
+                    };
                 let result = match sharded_dir {
                     Some(dir) => ModelWeights::from_safetensors_dir(dir, metadata.clone()),
                     None => ModelWeights::from_safetensors(path, metadata.clone()),
@@ -930,10 +928,8 @@ impl ModelLoader {
         // gpu_max_batch <= pool`). Only consulted when `RULLUR_PAGED_KV=1`;
         // for the default-OFF path `allocate_paged_state` is never called, so
         // `max_batch` is irrelevant and the graph is byte-identical to HEAD.
-        let llama_model = LlamaModel::with_max_batch(
-            metadata.clone(),
-            self.config.runtime.gpu_max_batch.max(1),
-        );
+        let llama_model =
+            LlamaModel::with_max_batch(metadata.clone(), self.config.runtime.gpu_max_batch.max(1));
 
         // Allocate weight tensors
         let weight_ids = llama_model.allocate_weights(&mut builder);
@@ -1796,8 +1792,7 @@ impl ModelLoader {
         tracing::info!(
             "Loading {} Phi-3 weight tensors ({} from disk, splitting fused QKV + gate_up)...",
             srcs.len(),
-            srcs.len()
-                .saturating_sub(2 * metadata.num_layers) // each layer contributes 2 splits (3+2 splits from 2 fused tensors)
+            srcs.len().saturating_sub(2 * metadata.num_layers) // each layer contributes 2 splits (3+2 splits from 2 fused tensors)
         );
 
         let graph = session.graph();
@@ -1949,7 +1944,11 @@ impl ModelLoader {
                     }
                 },
                 LlamaFusedSrc::QkvConcat { q, k, v } => {
-                    let (qkqb, kb, vb) = match (model_weights.get(q), model_weights.get(k), model_weights.get(v)) {
+                    let (qkqb, kb, vb) = match (
+                        model_weights.get(q),
+                        model_weights.get(k),
+                        model_weights.get(v),
+                    ) {
                         (Some(qb), Some(kb), Some(vb)) => (qb, kb, vb),
                         _ => {
                             for n in [q, k, v] {
@@ -1965,8 +1964,7 @@ impl ModelLoader {
                     // so concatenating the byte slices stacks rows contiguously
                     // (no rearrangement). The fused GEMM (trans_b) then yields
                     // [m, q_dim+k_dim+v_dim] and FusedQKVProj splits it back.
-                    let mut fused =
-                        Vec::with_capacity(qkqb.len() + kb.len() + vb.len());
+                    let mut fused = Vec::with_capacity(qkqb.len() + kb.len() + vb.len());
                     fused.extend_from_slice(qkqb);
                     fused.extend_from_slice(kb);
                     fused.extend_from_slice(vb);
@@ -2078,8 +2076,8 @@ impl ModelLoader {
     ) -> ApiResult<()> {
         // TODO: When tensor parallelism size > 1, weights must be sharded per TP rank
         // before being loaded into the session.
-        use rullur_model_loader::LlamaWeightNames;
         use rullur_decomposer::llama_model::{fused_mlp_enabled, fused_qkv_enabled};
+        use rullur_model_loader::LlamaWeightNames;
 
         // Phi-3 ships fused `qkv_proj` and `gate_up_proj` tensors on disk
         // (195 names) but the rullur graph allocates them split (291
@@ -2087,12 +2085,7 @@ impl ModelLoader {
         // dedicated loader that slices the fused bytes on the fly instead
         // of trying to reconcile the counts after the fact.
         if matches!(metadata.architecture, ModelArchitecture::Phi) {
-            return Self::load_phi_weights(
-                session,
-                model_weights,
-                weight_tensor_ids,
-                metadata,
-            );
+            return Self::load_phi_weights(session, model_weights, weight_tensor_ids, metadata);
         }
 
         // #18 + follow-on: LLaMA-family fused path (env-gated,
@@ -2686,10 +2679,17 @@ mod tests {
 
         // 1 embed + 32 layers × (ln, q, k, v, o, ln, gate, up, down) + norm + lm_head
         // = 1 + 32×9 + 2 = 291 — matches the graph's 291 tensor IDs.
-        assert_eq!(srcs.len(), 291, "phi split count must match graph tensor IDs");
+        assert_eq!(
+            srcs.len(),
+            291,
+            "phi split count must match graph tensor IDs"
+        );
 
         // Bookends.
-        assert_eq!(srcs[0], PhiSrc::Direct("model.embed_tokens.weight".to_string()));
+        assert_eq!(
+            srcs[0],
+            PhiSrc::Direct("model.embed_tokens.weight".to_string())
+        );
         assert_eq!(
             srcs[srcs.len() - 2],
             PhiSrc::Direct("model.norm.weight".to_string())
@@ -2717,30 +2717,62 @@ mod tests {
         // Layer 0 starts at index 1 (after the embed) and is 9 entries.
         let l0 = &srcs[1..10];
         // [input_layernorm, q, k, v, o_proj, post_attn_layernorm, gate, up, down_proj]
-        assert_eq!(l0[0], PhiSrc::Direct("model.layers.0.input_layernorm.weight".to_string()));
+        assert_eq!(
+            l0[0],
+            PhiSrc::Direct("model.layers.0.input_layernorm.weight".to_string())
+        );
         assert_eq!(
             l0[1],
-            PhiSrc::Slice { fused: "model.layers.0.self_attn.qkv_proj.weight".to_string(), offset: 0, len: q_bytes }
+            PhiSrc::Slice {
+                fused: "model.layers.0.self_attn.qkv_proj.weight".to_string(),
+                offset: 0,
+                len: q_bytes
+            }
         );
         assert_eq!(
             l0[2],
-            PhiSrc::Slice { fused: "model.layers.0.self_attn.qkv_proj.weight".to_string(), offset: q_bytes, len: kv_bytes }
+            PhiSrc::Slice {
+                fused: "model.layers.0.self_attn.qkv_proj.weight".to_string(),
+                offset: q_bytes,
+                len: kv_bytes
+            }
         );
         assert_eq!(
             l0[3],
-            PhiSrc::Slice { fused: "model.layers.0.self_attn.qkv_proj.weight".to_string(), offset: q_bytes + kv_bytes, len: kv_bytes }
+            PhiSrc::Slice {
+                fused: "model.layers.0.self_attn.qkv_proj.weight".to_string(),
+                offset: q_bytes + kv_bytes,
+                len: kv_bytes
+            }
         );
-        assert_eq!(l0[4], PhiSrc::Direct("model.layers.0.self_attn.o_proj.weight".to_string()));
-        assert_eq!(l0[5], PhiSrc::Direct("model.layers.0.post_attention_layernorm.weight".to_string()));
+        assert_eq!(
+            l0[4],
+            PhiSrc::Direct("model.layers.0.self_attn.o_proj.weight".to_string())
+        );
+        assert_eq!(
+            l0[5],
+            PhiSrc::Direct("model.layers.0.post_attention_layernorm.weight".to_string())
+        );
         assert_eq!(
             l0[6],
-            PhiSrc::Slice { fused: "model.layers.0.mlp.gate_up_proj.weight".to_string(), offset: 0, len: gate_bytes }
+            PhiSrc::Slice {
+                fused: "model.layers.0.mlp.gate_up_proj.weight".to_string(),
+                offset: 0,
+                len: gate_bytes
+            }
         );
         assert_eq!(
             l0[7],
-            PhiSrc::Slice { fused: "model.layers.0.mlp.gate_up_proj.weight".to_string(), offset: gate_bytes, len: gate_bytes }
+            PhiSrc::Slice {
+                fused: "model.layers.0.mlp.gate_up_proj.weight".to_string(),
+                offset: gate_bytes,
+                len: gate_bytes
+            }
         );
-        assert_eq!(l0[8], PhiSrc::Direct("model.layers.0.mlp.down_proj.weight".to_string()));
+        assert_eq!(
+            l0[8],
+            PhiSrc::Direct("model.layers.0.mlp.down_proj.weight".to_string())
+        );
 
         // The qkv slices are contiguous and exactly cover the fused buffer
         // (no gaps, no overlap) — a precondition for the range check in
@@ -2758,7 +2790,10 @@ mod tests {
         assert_eq!(o1 + n1 + n2 + n3, q_bytes + 2 * kv_bytes);
 
         // Layer 1 must start at index 10 and reference `layers.1.*`.
-        assert_eq!(srcs[10], PhiSrc::Direct("model.layers.1.input_layernorm.weight".to_string()));
+        assert_eq!(
+            srcs[10],
+            PhiSrc::Direct("model.layers.1.input_layernorm.weight".to_string())
+        );
     }
 
     /// `llama_fused_srcs` must produce one source per fused-graph weight tensor
@@ -2788,7 +2823,10 @@ mod tests {
         );
 
         // Bookends.
-        assert_eq!(srcs[0], LlamaFusedSrc::Direct("model.embed_tokens.weight".to_string()));
+        assert_eq!(
+            srcs[0],
+            LlamaFusedSrc::Direct("model.embed_tokens.weight".to_string())
+        );
         assert_eq!(
             srcs[srcs.len() - 2],
             LlamaFusedSrc::Direct("model.norm.weight".to_string())
@@ -2927,13 +2965,22 @@ mod tests {
             eos_token_id: None,
         };
         // total = 1 embed + per_layer*L + 1 final_norm + 1 lm_head (untied).
-        for (fqkv, fmlp, per_layer) in [(false, false, 9), (true, false, 7), (false, true, 8), (true, true, 6)] {
+        for (fqkv, fmlp, per_layer) in [
+            (false, false, 9),
+            (true, false, 7),
+            (false, true, 8),
+            (true, true, 6),
+        ] {
             let srcs = super::llama_fused_srcs(&m, fqkv, fmlp);
             let expected = 1 + per_layer * m.num_layers + 1 + 1;
             assert_eq!(
-                srcs.len(), expected,
+                srcs.len(),
+                expected,
                 "combo (qkv={}, mlp={}): expected {} total, got {}",
-                fqkv, fmlp, expected, srcs.len()
+                fqkv,
+                fmlp,
+                expected,
+                srcs.len()
             );
 
             // Per-layer slot kinds for layer 0 (starts at index 1):
@@ -3008,7 +3055,8 @@ mod tests {
                 idx - l0_start + 1,
                 per_layer,
                 "combo (qkv={}, mlp={}): layer-0 slot count mismatch",
-                fqkv, fmlp
+                fqkv,
+                fmlp
             );
         }
     }

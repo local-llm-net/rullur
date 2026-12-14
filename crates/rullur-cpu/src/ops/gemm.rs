@@ -114,7 +114,9 @@ pub fn fused_gate_up_split_f32(
     }
 
     let gate = gate_up.slice(ndarray::s![.., 0..intermediate]).to_owned();
-    let up = gate_up.slice(ndarray::s![.., intermediate..fused]).to_owned();
+    let up = gate_up
+        .slice(ndarray::s![.., intermediate..fused])
+        .to_owned();
 
     Ok((gate, up))
 }

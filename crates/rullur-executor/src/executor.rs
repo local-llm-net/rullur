@@ -149,7 +149,10 @@ impl Executor {
             && !DUMP_DONE.swap(true, std::sync::atomic::Ordering::SeqCst);
         if dump {
             // Startup confirmation so we can verify the env reached this process.
-            eprintln!("DUMP_ACT armed: dumping first {} ops of the first forward", 40.min(end - start));
+            eprintln!(
+                "DUMP_ACT armed: dumping first {} ops of the first forward",
+                40.min(end - start)
+            );
         }
 
         // Execute only the specified range of micro-ops
@@ -171,16 +174,16 @@ impl Executor {
                                 .chunks_exact(4)
                                 .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                                 .collect();
-                            let norm: f64 =
-                                floats.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>().sqrt();
+                            let norm: f64 = floats
+                                .iter()
+                                .map(|&v| (v as f64) * (v as f64))
+                                .sum::<f64>()
+                                .sqrt();
                             let head: Vec<f32> = floats.iter().take(6).copied().collect();
                             // Short op name: the Debug variant up to the first
                             // '{'/'(' (drops the field payload).
                             let dbg = format!("{:?}", micro_op.op_type);
-                            let op_name = dbg
-                                .split([' ', '{', '('])
-                                .next()
-                                .unwrap_or(&dbg);
+                            let op_name = dbg.split([' ', '{', '(']).next().unwrap_or(&dbg);
                             // eprintln! (not tracing) so the line ALWAYS reaches
                             // stderr regardless of the serving log-level filter
                             // (the executor crate's tracing INFO was filtered out

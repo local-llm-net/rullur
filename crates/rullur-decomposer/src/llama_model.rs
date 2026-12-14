@@ -187,7 +187,14 @@ impl LlamaModel {
     /// mutating the process-global `RULLUR_FUSED_QKV` env var from tests).
     pub fn with_fused_qkv(metadata: ModelMetadata, fused_qkv: bool) -> Self {
         let tied = metadata.tie_word_embeddings;
-        Self::construct(metadata, tied, fused_qkv, fused_mlp_enabled(), paged_kv_enabled(), 1)
+        Self::construct(
+            metadata,
+            tied,
+            fused_qkv,
+            fused_mlp_enabled(),
+            paged_kv_enabled(),
+            1,
+        )
     }
 
     /// Create with an explicit `fused_mlp` override (test-friendly — avoids
@@ -195,7 +202,14 @@ impl LlamaModel {
     /// `fused_qkv` follows the `RULLUR_FUSED_QKV` env gate.
     pub fn with_fused_mlp(metadata: ModelMetadata, fused_mlp: bool) -> Self {
         let tied = metadata.tie_word_embeddings;
-        Self::construct(metadata, tied, fused_qkv_enabled(), fused_mlp, paged_kv_enabled(), 1)
+        Self::construct(
+            metadata,
+            tied,
+            fused_qkv_enabled(),
+            fused_mlp,
+            paged_kv_enabled(),
+            1,
+        )
     }
 
     /// Create with explicit `fused_qkv` AND `fused_mlp` overrides (test-friendly
@@ -213,7 +227,14 @@ impl LlamaModel {
     /// for concurrent decode.
     pub fn with_paged_kv(metadata: ModelMetadata, paged_kv: bool) -> Self {
         let tied = metadata.tie_word_embeddings;
-        Self::construct(metadata, tied, fused_qkv_enabled(), fused_mlp_enabled(), paged_kv, 1)
+        Self::construct(
+            metadata,
+            tied,
+            fused_qkv_enabled(),
+            fused_mlp_enabled(),
+            paged_kv,
+            1,
+        )
     }
 
     /// Create with an explicit `max_batch` (the paged-KV pool concurrency).
@@ -513,12 +534,7 @@ impl LlamaModel {
         let num_blocks = self.max_batch * max_num_blocks_per_seq;
 
         let kv_cache_shape = TensorShape::new(
-            vec![
-                self.metadata.num_layers,
-                num_blocks,
-                block_size,
-                kv_hidden,
-            ],
+            vec![self.metadata.num_layers, num_blocks, block_size, kv_hidden],
             DataType::F32,
         );
         let block_tables_shape =
@@ -606,10 +622,7 @@ impl LlamaModel {
         // up, [out, in] convention — pure byte concatenation at load time).
         let gate_up_weight = if fused_mlp {
             let gate_up_rows = 2 * self.metadata.intermediate_size;
-            Some(builder.alloc_tensor(TensorShape::new(
-                vec![gate_up_rows, hidden],
-                DataType::F32,
-            )))
+            Some(builder.alloc_tensor(TensorShape::new(vec![gate_up_rows, hidden], DataType::F32)))
         } else {
             None
         };
@@ -891,9 +904,12 @@ mod tests {
     #[test]
     fn test_fused_mlp_four_combos() {
         // (fused_qkv, fused_mlp, per_layer)
-        for (fqkv, fmlp, per_layer) in
-            [(false, false, 9), (true, false, 7), (false, true, 8), (true, true, 6)]
-        {
+        for (fqkv, fmlp, per_layer) in [
+            (false, false, 9),
+            (true, false, 7),
+            (false, true, 8),
+            (true, true, 6),
+        ] {
             let model = LlamaModel::with_fuses(gqa_metadata(false), fqkv, fmlp);
             let mut builder = GraphBuilder::new();
             let weights = model.allocate_weights(&mut builder);
@@ -903,23 +919,27 @@ mod tests {
                 weights.qkv_weights.len(),
                 2,
                 "combo (qkv={}, mlp={}): qkv_weights len",
-                fqkv, fmlp
+                fqkv,
+                fmlp
             );
             assert_eq!(
                 weights.gate_up_weights.len(),
                 2,
                 "combo (qkv={}, mlp={}): gate_up_weights len",
-                fqkv, fmlp
+                fqkv,
+                fmlp
             );
             assert!(
                 weights.qkv_weights.iter().all(|w| w.is_some() == fqkv),
                 "combo (qkv={}, mlp={}): qkv_weights must be Some iff fused_qkv",
-                fqkv, fmlp
+                fqkv,
+                fmlp
             );
             assert!(
                 weights.gate_up_weights.iter().all(|w| w.is_some() == fmlp),
                 "combo (qkv={}, mlp={}): gate_up_weights must be Some iff fused_mlp",
-                fqkv, fmlp
+                fqkv,
+                fmlp
             );
 
             let weight_ids = model.get_weight_tensor_ids(&weights);
@@ -929,7 +949,10 @@ mod tests {
                 weight_ids.len(),
                 expected,
                 "combo (qkv={}, mlp={}): expected {} weight IDs, got {}",
-                fqkv, fmlp, expected, weight_ids.len()
+                fqkv,
+                fmlp,
+                expected,
+                weight_ids.len()
             );
         }
     }
@@ -1006,7 +1029,10 @@ mod tests {
             .iter()
             .filter(|op| matches!(op.op_type, MicroOpType::FusedQKVProj { .. }))
             .count();
-        assert_eq!(n_gu3, 0, "both off: no FusedGateUpProj (byte-identical to HEAD)");
+        assert_eq!(
+            n_gu3, 0,
+            "both off: no FusedGateUpProj (byte-identical to HEAD)"
+        );
         assert_eq!(n_qkv3, 0, "both off: no FusedQKVProj");
     }
 
@@ -1066,7 +1092,14 @@ mod tests {
         let position_ids = builder.alloc_tensor(input_shape);
         let seq_len = 1usize;
         let _ = model
-            .decompose_model(&mut builder, input_token, position_ids, &weights, 1, seq_len)
+            .decompose_model(
+                &mut builder,
+                input_token,
+                position_ids,
+                &weights,
+                1,
+                seq_len,
+            )
             .unwrap();
         let graph = builder.build().unwrap();
 
@@ -1121,14 +1154,21 @@ mod tests {
         let num_blocks = (metadata.max_seq_len + 16 - 1) / 16;
 
         let k_shape = graph.tensor_shapes.get(&ps.k_cache_4d).unwrap();
-        assert_eq!(k_shape.dims, vec![metadata.num_layers, num_blocks, 16, kv_hidden]);
+        assert_eq!(
+            k_shape.dims,
+            vec![metadata.num_layers, num_blocks, 16, kv_hidden]
+        );
         assert_eq!(k_shape.dtype, DataType::F32, "4D K cache is F32");
         let v_shape = graph.tensor_shapes.get(&ps.v_cache_4d).unwrap();
         assert_eq!(v_shape.dims, k_shape.dims, "V cache shape == K cache shape");
         assert_eq!(v_shape.dtype, DataType::F32);
 
         let bt_shape = graph.tensor_shapes.get(&ps.block_tables).unwrap();
-        assert_eq!(bt_shape.dims, vec![1, num_blocks], "block_tables [batch, max_blocks]");
+        assert_eq!(
+            bt_shape.dims,
+            vec![1, num_blocks],
+            "block_tables [batch, max_blocks]"
+        );
         assert_eq!(bt_shape.dtype, DataType::U32, "block_tables is U32");
 
         let sl_shape = graph.tensor_shapes.get(&ps.seq_lens).unwrap();
@@ -1186,8 +1226,7 @@ mod tests {
     fn test_paged_max_batch_sizes_pool() {
         let metadata = gqa_metadata(false);
         let max_batch = 4usize;
-        let model =
-            LlamaModel::with_paged_kv_and_max_batch(metadata.clone(), true, max_batch);
+        let model = LlamaModel::with_paged_kv_and_max_batch(metadata.clone(), true, max_batch);
         let mut builder = GraphBuilder::new();
         let weights = model.allocate_weights(&mut builder);
         assert!(model.paged_kv());
@@ -1224,7 +1263,11 @@ mod tests {
             "block_tables leading dim = max_batch"
         );
         let sl_shape = graph.tensor_shapes.get(&ps.seq_lens).unwrap();
-        assert_eq!(sl_shape.dims, vec![max_batch], "seq_lens leading dim = max_batch");
+        assert_eq!(
+            sl_shape.dims,
+            vec![max_batch],
+            "seq_lens leading dim = max_batch"
+        );
 
         // The op carries the pool `num_blocks` (for layer_offset) + the
         // per-seq `max_num_blocks_per_seq` (for block_tables stride).
@@ -1241,7 +1284,10 @@ mod tests {
                 ..
             } => {
                 assert_eq!(*nb, num_blocks, "op num_blocks = pool");
-                assert_eq!(*mnbps, max_num_blocks_per_seq, "op max_num_blocks_per_seq = per-seq cap");
+                assert_eq!(
+                    *mnbps, max_num_blocks_per_seq,
+                    "op max_num_blocks_per_seq = per-seq cap"
+                );
             }
             _ => unreachable!(),
         }

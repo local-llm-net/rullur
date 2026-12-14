@@ -69,11 +69,7 @@ impl QwenWeightNames {
     /// - model.layers.{i}.mlp.down_proj.weight
     /// - model.norm.weight
     /// - lm_head.weight
-    pub fn new(
-        num_layers: usize,
-        has_attention_bias: bool,
-        tie_word_embeddings: bool,
-    ) -> Self {
+    pub fn new(num_layers: usize, has_attention_bias: bool, tie_word_embeddings: bool) -> Self {
         let mut layers = Vec::with_capacity(num_layers);
         for layer_idx in 0..num_layers {
             layers.push(QwenLayerWeightNames {
