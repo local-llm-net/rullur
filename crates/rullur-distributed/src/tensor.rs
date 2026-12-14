@@ -132,7 +132,9 @@ impl DistributedTensor {
 
         let values = self
             .data
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
             .collect();
 
@@ -172,7 +174,9 @@ impl DistributedTensor {
                 // Treat F32 as token IDs (cast to usize)
                 let values = self
                     .data
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .map(|chunk| {
                         let f = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
                         f as usize
@@ -248,7 +252,9 @@ impl DistributedTensor {
 
         let values: Vec<f32> = self
             .data
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
             .collect();
 

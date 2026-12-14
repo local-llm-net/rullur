@@ -171,7 +171,9 @@ impl Executor {
                         if self.backend.copy_device_to_host(buf, &mut bytes).is_ok() {
                             // Interpret as f32 (the serving forward is F32).
                             let floats: Vec<f32> = bytes
-                                .chunks_exact(4)
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
                                 .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                                 .collect();
                             let norm: f64 = floats

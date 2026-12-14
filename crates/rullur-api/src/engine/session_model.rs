@@ -241,7 +241,9 @@ impl SessionBackedModel {
                 })?;
 
             let k_data: Vec<f32> = k_bytes
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
                 .collect();
 
@@ -258,7 +260,9 @@ impl SessionBackedModel {
                 })?;
 
             let v_data: Vec<f32> = v_bytes
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
                 .collect();
 
@@ -389,7 +393,9 @@ impl SessionBackedModel {
                         ))
                     })?;
                 k_bytes
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
                     .collect::<Vec<f32>>()
             };
@@ -407,7 +413,9 @@ impl SessionBackedModel {
                         ))
                     })?;
                 v_bytes
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
                     .collect::<Vec<f32>>()
             };
@@ -823,7 +831,9 @@ impl ServableModel for SessionBackedModel {
             })?;
 
             let output_f32: Vec<f32> = output_bytes
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
                 .collect();
 
@@ -910,7 +920,9 @@ impl ServableModel for SessionBackedModel {
                 })?;
 
             let output_f32: Vec<f32> = output_bytes
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
                 .collect();
 
@@ -1146,7 +1158,9 @@ impl ServableModel for SessionBackedModel {
             })?;
 
         let output_f32: Vec<f32> = output_bytes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
             .collect();
 

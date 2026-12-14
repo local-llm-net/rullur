@@ -179,6 +179,8 @@ impl BenchmarkSuite {
     }
 
     /// Run all benchmarks and return results
+    // `config` and `results` are only used by the feature-gated synthetic suites.
+    #[cfg_attr(not(feature = "synthetic"), allow(unused_variables, unused_mut))]
     pub fn run_all(&self, config: BenchmarkConfig) -> Vec<BenchmarkResult> {
         let mut results = Vec::new();
 

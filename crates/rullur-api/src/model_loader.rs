@@ -915,7 +915,7 @@ impl ModelLoader {
     fn build_graph(&self, metadata: &ModelMetadata) -> ApiResult<(ComputeGraph, Vec<TensorId>)> {
         // Currently only supports LLaMA architecture
         if metadata.architecture != ModelArchitecture::Llama {
-            return Err(ApiError::Internal(format!(
+            Err(ApiError::Internal(format!(
                 "Currently only LLaMA architecture is supported, got {:?}",
                 metadata.architecture
             )))?;

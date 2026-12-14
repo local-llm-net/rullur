@@ -24,7 +24,7 @@ fn parse_args() -> Result<CliArgs, String> {
     if args.len() < 2 || !args[1].starts_with("serving") {
         return Err(format!(
             "usage: {} serving-benchmark [--base-url URL] [--model NAME] [--output FILE] [--prompts N] [--max-tokens N] [--warmup N]",
-            args.get(0).map(|s| s.as_str()).unwrap_or("rullur-bench")
+            args.first().map(|s| s.as_str()).unwrap_or("rullur-bench")
         ));
     }
 

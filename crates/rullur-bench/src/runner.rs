@@ -6,7 +6,9 @@ use crate::comparison::{print_comparison_report, BaselineRegistry};
 use crate::profiling::BottleneckAnalyzer;
 use crate::real_workload::RealWorkloadBench;
 use crate::reporting::{export_all_formats, print_summary_table, ReportFormat};
-use crate::{BenchmarkConfig, BenchmarkResult, BenchmarkSuite};
+#[cfg(feature = "synthetic")]
+use crate::BenchmarkSuite;
+use crate::{BenchmarkConfig, BenchmarkResult};
 use rullur_core::RullurError;
 use std::path::Path;
 
@@ -57,6 +59,7 @@ impl Default for RunnerConfig {
 /// Comprehensive benchmark runner
 pub struct BenchmarkRunner {
     config: RunnerConfig,
+    #[cfg(feature = "synthetic")]
     suite: BenchmarkSuite,
     real_workload: Option<RealWorkloadBench>,
     baseline_registry: BaselineRegistry,
@@ -65,7 +68,6 @@ pub struct BenchmarkRunner {
 
 impl BenchmarkRunner {
     pub fn new(config: RunnerConfig) -> Result<Self, RullurError> {
-        let suite = BenchmarkSuite::new();
         let real_workload = if config.enable_real_workloads {
             Some(RealWorkloadBench::new()?)
         } else {
@@ -74,7 +76,8 @@ impl BenchmarkRunner {
 
         Ok(Self {
             config,
-            suite,
+            #[cfg(feature = "synthetic")]
+            suite: BenchmarkSuite::new(),
             real_workload,
             baseline_registry: BaselineRegistry::new(),
             bottleneck_analyzer: BottleneckAnalyzer::new(),

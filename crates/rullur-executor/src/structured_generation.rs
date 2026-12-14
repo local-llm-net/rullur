@@ -474,10 +474,8 @@ impl StructuredGenerator {
                         return false;
                     }
                 }
-                "boolean" => {
-                    if !obj.is_boolean() {
-                        return false;
-                    }
+                "boolean" if !obj.is_boolean() => {
+                    return false;
                 }
                 _ => {}
             }
@@ -500,7 +498,8 @@ impl StructuredGenerator {
                         "boolean" => val.is_boolean(),
                         "object" => val.is_object(),
                         "array" => val.is_array(),
-                        "any" | _ => true,
+                        // "any" and unknown types accept every value
+                        _ => true,
                     };
                     if !type_ok {
                         return false;

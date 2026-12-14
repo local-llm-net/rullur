@@ -96,12 +96,12 @@ impl LoRAWeights {
         let mut lora_b = vec![0.0f32; d * r];
 
         // Parse lora_a
-        for (i, chunk) in data[..r * k * 4].chunks_exact(4).enumerate() {
+        for (i, chunk) in data[..r * k * 4].as_chunks::<4>().0.iter().enumerate() {
             lora_a[i] = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         }
 
         // Parse lora_b
-        for (i, chunk) in data[r * k * 4..].chunks_exact(4).enumerate() {
+        for (i, chunk) in data[r * k * 4..].as_chunks::<4>().0.iter().enumerate() {
             lora_b[i] = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         }
 

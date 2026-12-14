@@ -13,9 +13,14 @@
 //! **deprecated** for production claims. Use `RealBenchmarkRunner` (behind the
 //! `serving` feature) to measure a live rullur server via HTTP.
 
+// Used by the feature-gated `synthetic` and `serving` code below.
+#[cfg(feature = "synthetic")]
 use crate::metrics::{MetricsCollector, Statistics};
+#[cfg(any(feature = "synthetic", feature = "serving"))]
 use crate::{BenchmarkConfig, BenchmarkResult};
+#[cfg(feature = "synthetic")]
 use rullur_core::RullurError;
+#[cfg(feature = "synthetic")]
 use std::time::Instant;
 
 /// Single-model benchmark suite (legacy, synthetic).

@@ -498,11 +498,11 @@ impl SpeculativeGenerator {
         let mut accepted_tokens = Vec::new();
 
         // Add accepted draft tokens
-        for i in 0..verification.n_accepted {
-            accepted_tokens.push(draft_result.tokens[i]);
+        for &token in &draft_result.tokens[..verification.n_accepted] {
+            accepted_tokens.push(token);
 
             // Check for stop token
-            if stop_tokens.contains(&draft_result.tokens[i]) {
+            if stop_tokens.contains(&token) {
                 break;
             }
         }
@@ -718,7 +718,9 @@ impl SpeculativeGenerator {
 
         // Convert bytes to f32 logits
         let logits: Vec<f32> = output_bytes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
             .collect();
 
@@ -748,7 +750,9 @@ impl SpeculativeGenerator {
 
         // Convert bytes to f32 logits
         let logits: Vec<f32> = output_bytes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
             .collect();
 

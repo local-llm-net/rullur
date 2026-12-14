@@ -9,9 +9,14 @@
 //! - Aggregate throughput
 //! - Memory efficiency
 
+// Used only by the `synthetic` suite below.
+#[cfg(feature = "synthetic")]
 use crate::metrics::Statistics;
+#[cfg(feature = "synthetic")]
 use crate::{BenchmarkConfig, BenchmarkResult};
+#[cfg(feature = "synthetic")]
 use rullur_core::RullurError;
+#[cfg(feature = "synthetic")]
 use std::time::Instant;
 
 /// Multi-model benchmark suite (legacy, synthetic).
