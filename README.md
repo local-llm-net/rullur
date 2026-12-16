@@ -17,8 +17,8 @@ Rullur is **early and pre-v1**. Today it serves real traffic correctly on NVIDIA
 From [docs/STATE_OF_THE_PROJECT.md](docs/STATE_OF_THE_PROJECT.md) (snapshot 2026-07-01, single NVIDIA RTX 4090):
 
 - **3 model families verified correct end-to-end on CUDA:** LLaMA-family (TinyLlama-1.1B, SmolLM2-1.7B), Phi-3-mini and Qwen2.5-0.5B (raw-greedy coherent, 6/6 prompts each).
-- **Throughput, TinyLlama-1.1B:** ~159 tok/s at batch 1 vs vLLM ~500 tok/s (about 3x slower per token, traced to ~400 small memory-bound GEMV kernels per decode step). At batch 4, 505 tok/s aggregate (3.17x over batch 1).
-- **Cost:** about $4.20 of total GPU spend across 45 runs to get here.
+- **Throughput, TinyLlama-1.1B:** ~159 tok/s at batch 1, and 505 tok/s aggregate at batch 4 (3.17x over batch 1). The per-token gap to vLLM is traced to ~400 small memory-bound GEMV kernels per decode step. The project's vLLM reference figure is ~500 tok/s at batch 1, but that hasn't been re-measured head to head on the current build: the only logged side-by-side run ([FIRST_CROSS_ENGINE_NUMBERS](docs/findings/FIRST_CROSS_ENGINE_NUMBERS.md)), on an earlier build, measured vLLM at 274–279 tok/s against rullur's 123. A same-harness rerun is tracked in #19.
+- **Cost:** roughly $3.40–$4.20 of total GPU spend across 45 runs to get here (the logged per-run costs sum to $3.41; the status doc's $4.20 includes costs recorded outside the run logs).
 - **v1 is not ready:** 2 of 7 release gates fully met; the rest wait mainly on a GPU CI runner, a datacenter-GPU benchmark and a Llama-3.1-8B run.
 
 ![rullur --help and rullur serve on CPU with SmolLM2-135M: the loader builds a compute graph with 484 ops and 788 tensors (highlighted), loads 272 weights and starts the API server on 127.0.0.1:4409](docs/images/rullur-cli-serve-cpu.png)
@@ -238,7 +238,7 @@ Measured on an RTX 4090 with TinyLlama-1.1B (run `20260625-144719-tl-batch1-thru
 |---------|-------------------|
 | batch=1 | ~159 tok/s |
 | batch=4 (`RULLUR_BUFFER_POOL=1`, `gpu_max_batch=4`) | ~505 tok/s aggregate (×3.17) |
-| vLLM, batch=1 (the project's reference figure on the same GPU class) | ~500 tok/s |
+| vLLM, batch=1 (the project's reference figure on the same GPU class; not yet re-measured on the current build, see #19) | ~500 tok/s |
 
 Rullur is roughly 3× slower per token than vLLM today. Profiling attributes this to kernel efficiency (hundreds of small memory-bound GEMV kernels per decode step), not launch overhead. The investigation, including the hypotheses it ruled out, is written up in [docs/STATE_OF_THE_PROJECT.md](docs/STATE_OF_THE_PROJECT.md#2-the-performance-investigation-arc-d024--d031). No datacenter-GPU (A100/H100) numbers exist yet.
 
