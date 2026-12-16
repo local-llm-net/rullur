@@ -6,11 +6,20 @@
 [![Rust](https://img.shields.io/badge/rust-stable-orange)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
-**[Website](https://rullur.local-llm.net)** · **[Docs](https://docs.local-llm.net/rullur/)** · **[GitHub](https://github.com/local-llm-net/rullur)**
+**[Docs](https://github.com/local-llm-net/rullur/tree/main/documentation/docs)** · **[State of the project](docs/STATE_OF_THE_PROJECT.md)** · **[GitHub](https://github.com/local-llm-net/rullur)** · [local-llm.net](https://www.local-llm.net) (project site and hosted docs coming soon)
 
 Rullur is an LLM inference engine that decomposes every model into explicit micro-operations, routes them through pluggable hardware backends, and lets you read, modify, or replace any layer of the stack. The host side (loader, decomposers, graph executor, scheduler, HTTP server) is Rust; GPU kernels are CUDA / HIP / Metal sources called through FFI.
 
 Rullur is **early and pre-v1**. Today it serves real traffic correctly on NVIDIA CUDA for three model families (LLaMA, Phi-3, Qwen2.5-0.5B), and many more architectures and backends are implemented but not yet verified end-to-end. The [status section](#project-status) below spells out exactly what is verified and what is not.
+
+### Where it stands
+
+From [docs/STATE_OF_THE_PROJECT.md](docs/STATE_OF_THE_PROJECT.md) (snapshot 2026-07-01, single NVIDIA RTX 4090):
+
+- **3 model families verified correct end-to-end on CUDA:** LLaMA-family (TinyLlama-1.1B, SmolLM2-1.7B), Phi-3-mini and Qwen2.5-0.5B (raw-greedy coherent, 6/6 prompts each).
+- **Throughput, TinyLlama-1.1B:** ~159 tok/s at batch 1 vs vLLM ~500 tok/s (about 3x slower per token, traced to ~400 small memory-bound GEMV kernels per decode step). At batch 4, 505 tok/s aggregate (3.17x over batch 1).
+- **Cost:** about $4.20 of total GPU spend across 45 runs to get here.
+- **v1 is not ready:** 2 of 7 release gates fully met; the rest wait mainly on a GPU CI runner, a datacenter-GPU benchmark and a Llama-3.1-8B run.
 
 ![rullur --help and rullur serve on CPU with SmolLM2-135M: the loader builds a compute graph with 484 ops and 788 tensors (highlighted), loads 272 weights and starts the API server on 127.0.0.1:4409](docs/images/rullur-cli-serve-cpu.png)
 
@@ -365,18 +374,36 @@ Apache License 2.0. See [LICENSE](LICENSE).
 
 Rullur builds on ideas from [llama.cpp](https://github.com/ggml-org/llama.cpp), [vLLM](https://github.com/vllm-project/vllm), [SGLang](https://github.com/sgl-project/sglang), and [Modular MAX](https://www.modular.com/max). The micro-op decomposition approach was inspired by MLIR's progressive lowering and traditional compiler IRs.
 
+## Which local-llm.net project should I use?
+
+| If you want to... | Use |
+|---|---|
+| Run local models today: a production server and in-process bindings, backed by llama.cpp | [mullama](https://github.com/local-llm-net/mullama) |
+| Run many model architectures in pure Rust | [unillm](https://github.com/local-llm-net/unillm) |
+| Understand GPU serving, with every inference step an inspectable micro-op | [rullur](https://github.com/local-llm-net/rullur) |
+| Measure honestly: evaluation methodology and AOT-compiled deployment bundles | [smid](https://github.com/local-llm-net/smid) |
+| Run GGUF models from .NET | [llmdot](https://github.com/local-llm-net/llmdot) |
+| Run models on-device in a Flutter / mobile app | [llamafu](https://github.com/local-llm-net/llamafu) |
+| Use a desktop app to chat with local models and your documents | [clowd](https://github.com/local-llm-net/clowd) |
+| Explore an experiment: LLM inference in a bare-metal unikernel | [cllm](https://github.com/local-llm-net/cllm) |
+| Learn how LLMs work by building one | [zigllm](https://github.com/local-llm-net/zigllm) |
+
 ---
 
-## The local-llm.net stack
+## Part of the local-llm.net stack
 
-- [**mullama**](https://github.com/local-llm-net/mullama): local LLM server + library, 6 native language bindings
-- [**unillm**](https://github.com/local-llm-net/unillm): modular Rust inference runtime, 47 architectures
-- **rullur** **(this project)**: transparent inference engine, inspectable micro-ops
-- [**smid**](https://github.com/local-llm-net/smid): compile a known LLM deployment into an immutable bundle
-- [**clowd**](https://github.com/local-llm-net/clowd): CPU-first desktop AI assistant
-- [**llmdot**](https://github.com/local-llm-net/llmdot): local GGUF inference for .NET
-- [**llamafu**](https://github.com/local-llm-net/llamafu): on-device LLMs for Flutter
-- [**cllm**](https://github.com/local-llm-net/cllm): bare-metal C unikernel
-- [**zigllm**](https://github.com/local-llm-net/zigllm): learn LLMs by building one in Zig
+**[local-llm.net](https://www.local-llm.net)** builds open-source LLM inference for every language and every device — *LLM inference, everywhere.* This project is one of nine:
 
-Guides, tool directory and calculators: [local-llm.net](https://www.local-llm.net). Contact: [contact@local-llm.net](mailto:contact@local-llm.net).
+| Project | Language | What it does |
+|---|---|---|
+| [mullama](https://github.com/local-llm-net/mullama) | Python · Node · Go · PHP · Rust · C | Local LLM runtime & server, drop-in Ollama alternative |
+| [unillm](https://github.com/local-llm-net/unillm) | Rust | Modular pure-Rust inference runtime, 47 architectures implemented (LLaMA validated with real weights) |
+| [llamafu](https://github.com/local-llm-net/llamafu) | Dart / Flutter | On-device inference for mobile apps |
+| [llmdot](https://github.com/local-llm-net/llmdot) | C# / .NET | Local GGUF inference for the .NET ecosystem |
+| [cllm](https://github.com/local-llm-net/cllm) | C | Bare-metal unikernel — boots and serves HTTP; linking inference in is in progress |
+| [zigllm](https://github.com/local-llm-net/zigllm) | Zig | Learn LLMs by building one, from tensors to text |
+| [clowd](https://github.com/local-llm-net/clowd) | Rust / Tauri | CPU-first desktop AI assistant with document RAG and MCP tools |
+| rullur **(this project)** | Rust | Transparent inference engine, every step an inspectable micro-op |
+| [smid](https://github.com/local-llm-net/smid) | Rust | Compile a known LLM deployment into an immutable .smid bundle |
+
+[www.local-llm.net](https://www.local-llm.net) · docs.local-llm.net (coming soon) · [github.com/local-llm-net](https://github.com/local-llm-net)
