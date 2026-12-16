@@ -31,7 +31,19 @@ Rullur is **early and pre-v1**. Today it serves real traffic correctly on NVIDIA
 
 ## Quick Start
 
-### Build
+### Download
+
+Prebuilt CPU binaries for Linux (x86_64, aarch64), macOS (Apple Silicon, Intel) and Windows x86_64 are attached to each [GitHub release](https://github.com/local-llm-net/rullur/releases/latest), with `SHA256SUMS.txt` and build provenance (`gh attestation verify <archive> -R local-llm-net/rullur`). For CUDA, build from source as below.
+
+```bash
+# Linux x86_64 example; pick the archive for your platform from the release page
+VERSION=0.1.0
+curl -fsSLO https://github.com/local-llm-net/rullur/releases/download/v$VERSION/rullur-$VERSION-x86_64-unknown-linux-gnu.tar.gz
+tar xzf rullur-$VERSION-x86_64-unknown-linux-gnu.tar.gz
+./rullur-$VERSION-x86_64-unknown-linux-gnu/rullur --help
+```
+
+### Build from source
 
 ```bash
 git clone https://github.com/local-llm-net/rullur.git

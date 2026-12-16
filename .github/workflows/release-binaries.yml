@@ -1,0 +1,141 @@
+name: Release binaries
+
+# On a v* tag: build the rullur CLI for Linux, macOS and Windows, then one
+# job writes SHA256SUMS.txt, attests SLSA build provenance and creates the
+# GitHub release with the archives attached.
+# Pull requests that touch this file and workflow_dispatch run the builds
+# only (dry run); nothing is released.
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths: ['.github/workflows/release-binaries.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-binaries-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, archive: tar.gz }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, archive: tar.gz }
+          - { os: macos-15, target: aarch64-apple-darwin, archive: tar.gz }
+          - { os: macos-15-intel, target: x86_64-apple-darwin, archive: tar.gz }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, archive: zip, cargo-args: '--no-default-features --features mimalloc' }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Version
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=dev-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build
+        shell: bash
+        run: cargo build --release --locked -p rullur-cli --bin rullur --target ${{ matrix.target }} ${{ matrix.cargo-args }}
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAGE="rullur-${{ steps.version.outputs.version }}-${{ matrix.target }}"
+          mkdir -p "$STAGE" dist
+          EXE=""
+          if [ "${{ runner.os }}" = "Windows" ]; then EXE=".exe"; fi
+          cp "target/${{ matrix.target }}/release/rullur${EXE}" "$STAGE/"
+          cp LICENSE README.md "$STAGE/"
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            7z a "dist/${STAGE}.zip" "$STAGE" >/dev/null
+          else
+            tar czf "dist/${STAGE}.tar.gz" "$STAGE"
+          fi
+          ls -la dist
+
+      - name: Smoke test
+        shell: bash
+        run: |
+          EXE=""
+          if [ "${{ runner.os }}" = "Windows" ]; then EXE=".exe"; fi
+          "target/${{ matrix.target }}/release/rullur${EXE}" --help >/dev/null
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rullur-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Checksums, provenance and GitHub release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write      # create the release
+      id-token: write      # sign the provenance attestation
+      attestations: write  # store the attestation
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: rullur-*
+          path: dist
+          merge-multiple: true
+
+      - name: Write SHA256SUMS.txt
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-checksums: dist/SHA256SUMS.txt
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          PRERELEASE=""
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then PRERELEASE="--prerelease"; fi
+          cat > notes.md <<'NOTES'
+          Prebuilt `rullur` binaries (CPU builds) for Linux x86_64/aarch64 (glibc 2.35+), macOS arm64/x86_64 and Windows x86_64.
+
+          Verify a download: `sha256sum -c SHA256SUMS.txt --ignore-missing` and `gh attestation verify <archive> -R local-llm-net/rullur`.
+
+          macOS: the binary is not notarized; if Gatekeeper blocks it, run `xattr -d com.apple.quarantine ./rullur`.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "rullur $GITHUB_REF_NAME" \
+            --notes-file notes.md \
+            --verify-tag \
+            $PRERELEASE
