@@ -14,7 +14,7 @@ rullur-micro-ops = { path = "../rullur-micro-ops" }
 # Metal bindings
 metal = "0.27"
 objc = "0.2"
-cocoa = "0.25"
+cocoa = "0.27"
 core-foundation = "0.9"
 
 # Utilities
