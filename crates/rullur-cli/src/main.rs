@@ -69,8 +69,7 @@ enum Commands {
         #[arg(short, long)]
         output: PathBuf,
 
-        /// Optional quantization (int8, int4, nf4)
-        #[arg(short, long)]
+        #[arg(short, long, help = format!("Quantization (not yet supported): {}", commands::convert::QUANTIZE_VALUES))]
         quantize: Option<String>,
 
         /// Show detailed progress
