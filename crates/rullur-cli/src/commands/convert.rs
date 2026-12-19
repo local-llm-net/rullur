@@ -47,6 +47,15 @@ pub fn run(input: PathBuf, output: PathBuf, quantize: Option<String>, verbose: b
         }
     }
 
+    // Detect input format
+    let format = detect_format(&input)?;
+    println!("{} Detected format: {}", "→".cyan(), format.bold());
+
+    if let Some(q) = quantize {
+        parse_quantize_option(&q)?;
+        bail!("Quantization during conversion is not yet supported. Omit --quantize to convert without quantization.");
+    }
+
     // Check if output file already exists
     if output.exists() {
         println!(
@@ -56,23 +65,9 @@ pub fn run(input: PathBuf, output: PathBuf, quantize: Option<String>, verbose: b
         );
     }
 
-    // Detect input format
-    let format = detect_format(&input)?;
-    println!("{} Detected format: {}", "→".cyan(), format.bold());
-
-    // Parse quantization option
-    let quantize_opt = if let Some(q) = quantize {
-        Some(parse_quantize_option(&q)?)
-    } else {
-        None
-    };
-
     // Show configuration
     println!("{} Input:  {}", "→".cyan(), input.display());
     println!("{} Output: {}", "→".cyan(), output.display());
-    if let Some(ref q) = quantize_opt {
-        println!("{} Quantization: {:?}", "→".cyan(), q);
-    }
     println!();
 
     // Create progress bar if not verbose
@@ -95,26 +90,18 @@ pub fn run(input: PathBuf, output: PathBuf, quantize: Option<String>, verbose: b
         "safetensors" => {
             let options = ConvertOptions {
                 verbose,
-                quantize: quantize_opt,
+                quantize: None,
             };
             convert_safetensors_to_rullur(&input, &output, options)
                 .context(format!("Failed to convert SafeTensors file\n  \n  {}\n  {}",
                     "The file may be corrupted or not a valid SafeTensors file.".yellow(),
                     "Verify the file with: python -c \"from safetensors import safe_open; safe_open('model.safetensors', framework='pt')\"".dimmed()))?
         }
-        "gguf" => {
-            if quantize_opt.is_some() {
-                println!(
-                    "{} Quantization during conversion not yet supported for GGUF",
-                    "⚠".yellow()
-                );
-            }
-            convert_gguf_to_rullur(&input, &output, verbose).context(format!(
-                "Failed to convert GGUF file\n  \n  {}\n  {}",
-                "The file may be corrupted or not a valid GGUF file.".yellow(),
-                "GGUF files should start with 'GGUF' magic bytes.".dimmed()
-            ))?
-        }
+        "gguf" => convert_gguf_to_rullur(&input, &output, verbose).context(format!(
+            "Failed to convert GGUF file\n  \n  {}\n  {}",
+            "The file may be corrupted or not a valid GGUF file.".yellow(),
+            "GGUF files should start with 'GGUF' magic bytes.".dimmed()
+        ))?,
         _ => bail!(
             "Unsupported format: {}\n  \n  {}",
             format,
@@ -192,6 +179,9 @@ fn detect_format(path: &Path) -> Result<String> {
     }
 }
 
+pub const QUANTIZE_VALUES: &str =
+    "int8, int4, nf4, tq4, tq4-64, tq4-128, tq4-256, tq3, tq3-64, tq3-128, tq3-256";
+
 fn parse_quantize_option(s: &str) -> Result<QuantizeOption> {
     match s.to_lowercase().as_str() {
         "int8" => Ok(QuantizeOption::INT8),
@@ -205,9 +195,52 @@ fn parse_quantize_option(s: &str) -> Result<QuantizeOption> {
         "tq3-64" => Ok(QuantizeOption::TQ3 { dim: 64 }),
         "tq3-128" => Ok(QuantizeOption::TQ3 { dim: 128 }),
         "tq3-256" => Ok(QuantizeOption::TQ3 { dim: 256 }),
-        _ => bail!(
-            "Unknown quantization option: {}. Valid options: int8, int4, nf4, tq4, tq3",
-            s
-        ),
+        _ => bail!("Unknown quantization option: {s}. Valid options: {QUANTIZE_VALUES}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use QuantizeOption::*;
+
+    #[test]
+    fn parses_quantize_options_case_insensitively() {
+        assert!(matches!(parse_quantize_option("Int8"), Ok(INT8)));
+        assert!(matches!(
+            parse_quantize_option("int4"),
+            Ok(INT4 { group_size: 128 })
+        ));
+        assert!(matches!(parse_quantize_option("NF4"), Ok(NF4)));
+        for (suffix, expected) in [("", 128), ("-64", 64), ("-128", 128), ("-256", 256)] {
+            assert!(
+                matches!(parse_quantize_option(&format!("tq4{suffix}")), Ok(TQ4 { dim }) if dim == expected)
+            );
+            assert!(
+                matches!(parse_quantize_option(&format!("Tq3{suffix}")), Ok(TQ3 { dim }) if dim == expected)
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_quantize_option() {
+        let err = parse_quantize_option("tq4-32").unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("Unknown quantization option: tq4-32"));
+    }
+
+    #[test]
+    fn quantization_fails_before_conversion_for_both_formats() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out.rullur");
+        std::fs::write(&output, b"keep").unwrap();
+        for ext in ["safetensors", "gguf"] {
+            let input = dir.path().join(format!("in.{ext}"));
+            std::fs::write(&input, b"x").unwrap();
+            let err = run(input, output.clone(), Some("int8".into()), true).unwrap_err();
+            assert!(err.to_string().contains("not yet supported"), "{err}");
+            assert_eq!(std::fs::read(&output).unwrap(), b"keep");
+        }
     }
 }
