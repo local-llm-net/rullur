@@ -88,6 +88,12 @@ The [roadmap board](https://github.com/orgs/local-llm-net/projects/1) has the re
 - No performance or correctness claims without a run to back them. If you ran on a GPU, link or add the run file under `docs/progress/runs/`.
 - `cargo fmt` applied, and no unrelated reformatting or dependency bumps.
 
+## Releasing
+
+1. Move the `## [Unreleased]` entries in [CHANGELOG.md](CHANGELOG.md) under a new `## [X.Y.Z] - YYYY-MM-DD` heading and bump the workspace version in `Cargo.toml`.
+2. Tag the release commit `vX.Y.Z` and push the tag (`git tag vX.Y.Z && git push origin vX.Y.Z`).
+3. The "Release binaries" workflow builds the CLI and creates the GitHub Release; its notes start with that changelog section. If the section is missing, the release job fails and no release is made.
+
 ## Everything else
 
 Claiming issues, becoming a member of the Contributors team, mentorship, design discussions and the code of conduct are covered in the [org-wide contributing guide](https://github.com/local-llm-net/.github/blob/main/CONTRIBUTING.md).
