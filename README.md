@@ -393,7 +393,6 @@ Rullur builds on ideas from [llama.cpp](https://github.com/ggml-org/llama.cpp), 
 | Run local models today: a production server and in-process bindings, backed by llama.cpp | [mullama](https://github.com/local-llm-net/mullama) |
 | Run many model architectures in pure Rust | [unillm](https://github.com/local-llm-net/unillm) |
 | Understand GPU serving, with every inference step an inspectable micro-op | [rullur](https://github.com/local-llm-net/rullur) |
-| Measure honestly: evaluation methodology and AOT-compiled deployment bundles | [smid](https://github.com/local-llm-net/smid) |
 | Run GGUF models from .NET | [llmdot](https://github.com/local-llm-net/llmdot) |
 | Run models on-device in a Flutter / mobile app | [llamafu](https://github.com/local-llm-net/llamafu) |
 | Use a desktop app to chat with local models and your documents | [clowd](https://github.com/local-llm-net/clowd) |
@@ -404,7 +403,7 @@ Rullur builds on ideas from [llama.cpp](https://github.com/ggml-org/llama.cpp), 
 
 ## Part of the local-llm.net stack
 
-**[local-llm.net](https://www.local-llm.net)** builds open-source LLM inference for every language and every device — *LLM inference, everywhere.* This project is one of nine:
+**[local-llm.net](https://www.local-llm.net)** builds open-source LLM inference for every language and every device — *LLM inference, everywhere.* This project is one of eight:
 
 | Project | Language | What it does |
 |---|---|---|
@@ -416,6 +415,7 @@ Rullur builds on ideas from [llama.cpp](https://github.com/ggml-org/llama.cpp), 
 | [zigllm](https://github.com/local-llm-net/zigllm) | Zig | Learn LLMs by building one, from tensors to text |
 | [clowd](https://github.com/local-llm-net/clowd) | Rust / Tauri | CPU-first desktop AI assistant with document RAG and MCP tools |
 | rullur **(this project)** | Rust | Transparent inference engine, every step an inspectable micro-op |
-| [smid](https://github.com/local-llm-net/smid) | Rust | Compile a known LLM deployment into an immutable .smid bundle |
+
+Related: [smid](https://github.com/skelf-labs/smid), from Skelf Labs, compiles a known LLM deployment into an immutable .smid bundle under an exact-quality contract.
 
 [www.local-llm.net](https://www.local-llm.net) · docs.local-llm.net (coming soon) · [github.com/local-llm-net](https://github.com/local-llm-net)
