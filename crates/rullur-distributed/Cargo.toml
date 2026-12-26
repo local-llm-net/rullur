@@ -39,7 +39,7 @@ bytes = "1.5"
 futures = "0.3"
 
 # CUDA/NCCL for GPU-to-GPU communication (optional - requires NVIDIA GPUs)
-cudarc = { version = "0.12", features = ["nccl"], optional = true }
+cudarc = { version = "0.19", features = ["nccl"], optional = true }
 
 # FP16 support for NCCL and Tensor Cores
 half = { version = "2.3", optional = true }
